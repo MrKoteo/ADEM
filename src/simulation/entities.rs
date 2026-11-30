@@ -1387,7 +1387,7 @@ fn pick_target(
             x: (from.x + angle.cos() * radius).clamp(0.0, side),
             y: (from.y + angle.sin() * radius).clamp(0.0, side),
         };
-        if !terrain.passable(pos) {
+        if !terrain.passable(from, pos) {
             continue;
         }
         if terrain.line_avoids_deep_water(from, pos) {
@@ -1429,11 +1429,11 @@ fn step_towards(entity: &mut SimEntity, terrain: &TerrainView<'_>, side: f32) ->
     let before = entity.pos;
 
     let try_x = WorldPos { x: next_x.clamp(0.0, side), y: entity.pos.y };
-    if terrain.passable(try_x) {
+    if terrain.passable(entity.pos, try_x) {
         entity.pos = try_x;
     }
     let try_y = WorldPos { x: entity.pos.x, y: next_y.clamp(0.0, side) };
-    if terrain.passable(try_y) {
+    if terrain.passable(entity.pos, try_y) {
         entity.pos = try_y;
     }
 
@@ -1491,10 +1491,39 @@ impl TerrainView<'_> {
         )
     }
 
-    /// Проходим ли тайл — по общему правилу мира (`movement::blocks_movement`).
-    /// Вода, включая глубокую, проходима вплавь.
-    fn passable(&self, pos: WorldPos) -> bool {
-        !movement::blocks_movement(self.terrain_at(pos))
+    /// Высота тайла; `None` — вне мира.
+    fn height_tile(&self, tx: i32, ty: i32) -> Option<u8> {
+        if tx < 0 || ty < 0 || tx >= self.side || ty >= self.side {
+            return None;
+        }
+        let (chunk, index) = split_tile(TilePos { x: tx, y: ty });
+        Some(
+            self.chunks[(chunk.y * self.chunks_per_side + chunk.x) as usize]
+                .heights
+                .get(index as usize),
+        )
+    }
+
+    /// Проходим ли шаг из `from` в `to` — по общим правилам мира:
+    /// `movement::can_enter` (вода проходима вплавь, лёд — нет) и
+    /// `movement::blocks_climb` (подъём круче 16 уровней блокирует шаг,
+    /// спуск разрешён). В пределах одного тайла высота не меняется.
+    fn passable(&self, from: WorldPos, to: WorldPos) -> bool {
+        let from_tile = (from.x.floor() as i32, from.y.floor() as i32);
+        let to_tile = (to.x.floor() as i32, to.y.floor() as i32);
+        if !movement::can_enter(
+            self.terrain_tile(from_tile.0, from_tile.1),
+            self.terrain_tile(to_tile.0, to_tile.1),
+        ) {
+            return false;
+        }
+        if from_tile == to_tile {
+            return true;
+        }
+        !movement::blocks_climb(
+            self.height_tile(from_tile.0, from_tile.1),
+            self.height_tile(to_tile.0, to_tile.1),
+        )
     }
 
     /// Вода ли под позицией (любая глубина).

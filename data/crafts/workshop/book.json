@@ -1,6 +1,6 @@
 {
   "id": "book",
-  "parent": "crafting_table",
+  "parent": "workshop",
   "ingredients": {
     "0": "paper",
     "1": "string"

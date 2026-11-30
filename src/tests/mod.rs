@@ -5,6 +5,7 @@
 
 mod ai;
 mod armor;
+mod audio;
 mod build;
 mod clothes;
 mod climate;

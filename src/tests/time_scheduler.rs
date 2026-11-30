@@ -26,6 +26,22 @@ fn clock_calendar_transitions() {
     assert_eq!(c.minute_of_hour(), 0);
 }
 
+/// Глубокая ночь — общая граница освещения и эмбиента: 20:00–05:00,
+/// рассвет/день/закат — нет.
+#[test]
+fn deep_night_boundaries_match_lighting() {
+    use crate::simulation::time::{DAWN_END_HOUR, DAWN_START_HOUR, DUSK_START_HOUR, is_deep_night};
+
+    assert!(is_deep_night(0.0));
+    assert!(is_deep_night(4.999));
+    assert!(!is_deep_night(DAWN_START_HOUR));
+    assert!(!is_deep_night(12.0));
+    assert!(!is_deep_night(DUSK_START_HOUR));
+    assert!(is_deep_night(20.0));
+    assert!(is_deep_night(23.999));
+    assert!(!is_deep_night(DAWN_END_HOUR));
+}
+
 /// Границы часа и сезона: следующий тик строго больше текущего и совпадает с календарной сеткой.
 #[test]
 fn calendar_next_boundaries() {

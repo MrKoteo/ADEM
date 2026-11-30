@@ -21,6 +21,7 @@ use crate::app::settings::Settings;
 use crate::app::state::{ClockRes, GameState};
 use crate::rendering::isometric::{WORLD_TILE_SIZE, world_position};
 use crate::simulation::moon;
+use crate::simulation::time::{DAWN_END_HOUR, DAWN_START_HOUR, DUSK_END_HOUR, DUSK_START_HOUR};
 use crate::simulation::{BuildingKind, ChunkPos, ItemKind, ObjectKind, TilePos, World, WorldPos, CHUNK_SIZE};
 
 /// Радиус света костра в тайлах.
@@ -38,12 +39,6 @@ const CAMPFIRE_LIGHT_STRENGTH: f32 = 5.0;
 /// для фонового пересканирования NPC.
 const TORCH_POSITION_INTERVAL_SECS: f32 = 0.1;
 
-/// Границы переходов суток в часах: рассвет 5–7, закат 18–20.
-const DAWN_START_H: f32 = 5.0;
-const DAWN_END_H: f32 = 7.0;
-const DUSK_START_H: f32 = 18.0;
-const DUSK_END_H: f32 = 20.0;
-
 const DARKNESS_SHADER_PATH: &str = "shaders/darkness.wesl";
 
 /// Светлота мира по доле суток [0, 1): 1.0 днём (7:00–18:00),
@@ -52,14 +47,14 @@ const DARKNESS_SHADER_PATH: &str = "shaders/darkness.wesl";
 /// Затенение равно `1 − daylight`.
 pub(crate) fn daylight_factor(day_fraction: f32, night_daylight: f32) -> f32 {
     let hour = day_fraction.fract() * 24.0;
-    let t = if hour >= DUSK_END_H || hour < DAWN_START_H {
+    let t = if hour >= DUSK_END_HOUR || hour < DAWN_START_HOUR {
         0.0
-    } else if hour < DAWN_END_H {
-        smoothstep((hour - DAWN_START_H) / (DAWN_END_H - DAWN_START_H))
-    } else if hour < DUSK_START_H {
+    } else if hour < DAWN_END_HOUR {
+        smoothstep((hour - DAWN_START_HOUR) / (DAWN_END_HOUR - DAWN_START_HOUR))
+    } else if hour < DUSK_START_HOUR {
         1.0
     } else {
-        1.0 - smoothstep((hour - DUSK_START_H) / (DUSK_END_H - DUSK_START_H))
+        1.0 - smoothstep((hour - DUSK_START_HOUR) / (DUSK_END_HOUR - DUSK_START_HOUR))
     };
     night_daylight + (1.0 - night_daylight) * t
 }

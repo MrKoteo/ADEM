@@ -1,6 +1,6 @@
 {
   "id": "hammer_stone",
-  "parent": "crafting_table",
+  "parent": "manual",
   "ingredients": {
     "0": "rock",
     "1": "stick",

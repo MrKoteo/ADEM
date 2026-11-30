@@ -23,6 +23,19 @@ pub const TICKS_PER_MONTH: u64 = TICKS_PER_DAY * DAYS_PER_MONTH as u64;
 #[allow(dead_code)] // используется в тестах и при балансировке
 pub const TICKS_PER_YEAR: u64 = TICKS_PER_MONTH * MONTHS_PER_YEAR as u64;
 
+/// Границы переходов суток в часах: рассвет 5–7, закат 18–20.
+/// Общие для освещения (`rendering/lighting`) и эмбиента (`app/audio`).
+pub const DAWN_START_HOUR: f32 = 5.0;
+pub const DAWN_END_HOUR: f32 = 7.0;
+pub const DUSK_START_HOUR: f32 = 18.0;
+pub const DUSK_END_HOUR: f32 = 20.0;
+
+/// Глубокая ночь: 20:00–05:00, вне рассвета, дня и заката. Ночной эмбиент
+/// включается на тех же границах, что и максимальное затемнение мира.
+pub fn is_deep_night(hour: f32) -> bool {
+    !(DAWN_START_HOUR..DUSK_END_HOUR).contains(&hour)
+}
+
 /// Сезон года.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Season {

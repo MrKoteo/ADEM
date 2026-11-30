@@ -585,3 +585,31 @@ fn entity_dies_of_old_age() {
         "существо должно умереть от старости"
     );
 }
+
+/// Существа подчиняются общему правилу высоты: волк не поднимается на
+/// обрыв круче 16 уровней, даже если цель брожения лежит за ним.
+#[test]
+fn wandering_wolf_cannot_climb_steep_cliff() {
+    use crate::simulation::entities::{EntityKind, EntityState};
+    use crate::simulation::world::WorldPos;
+
+    let mut world = World::new(WorldSize::new(256), 1);
+    world.set_height(TilePos { x: 10, y: 10 }, 0);
+    world.set_height(TilePos { x: 11, y: 10 }, 40);
+    let id = world
+        .entities
+        .spawn(EntityKind::Wolf, WorldPos { x: 10.5, y: 10.5 });
+    {
+        let wolf = world.entities.get_mut(id).unwrap();
+        wolf.state = EntityState::Walking;
+        wolf.state_ticks = 0;
+        wolf.state_duration = u64::MAX;
+        wolf.target = WorldPos { x: 12.5, y: 10.5 };
+        wolf.stuck_ticks = 0;
+    }
+    for tick in 1..=5 {
+        world.tick_entities(tick, None);
+    }
+    let x = world.entities.get(id).unwrap().pos.x;
+    assert!(x < 11.0, "волк не поднялся на обрыв: x = {x}");
+}

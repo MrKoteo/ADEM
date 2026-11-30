@@ -1,7 +1,7 @@
 //! Тултипы предметов: всплывающее название при наведении на слот
 //! инвентаря, клетку крафта или слот хотбара, в котором лежит предмет.
 //!
-//! Названия предметов — данные в `info/items.json` (каталог описаний по
+//! Названия предметов — данные в `data/tooltips/items.json` (каталог описаний по
 //! GAME_DESIGN раздел 4.1): предметов будет много, правки не должны
 //! требовать перекомпиляции. Отсутствующий или битый файл не роняет игру —
 //! остаётся технический идентификатор предмета.
@@ -85,7 +85,7 @@ fn load_item_names(mut commands: Commands) {
         names: vec![None; ITEM_KIND_COUNT],
         lowercase: vec![None; ITEM_KIND_COUNT],
     };
-    match std::fs::read_to_string("info/items.json")
+    match std::fs::read_to_string("data/tooltips/items.json")
         .map_err(|e| e.to_string())
         .and_then(|text| serde_json::from_str::<ItemsFile>(&text).map_err(|e| e.to_string()))
     {
@@ -109,7 +109,7 @@ fn load_item_names(mut commands: Commands) {
             debug!("Загружено названий предметов: {loaded}");
         }
         Err(error) => {
-            warn!("Тултипы: info/items.json не прочитан ({error}); названия предметов = id");
+            warn!("Тултипы: data/tooltips/items.json не прочитан ({error}); названия предметов = id");
         }
     }
     commands.insert_resource(names);

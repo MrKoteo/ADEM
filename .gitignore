@@ -1,6 +1,8 @@
 .vscode
 
 /target
+/.rustup
+/.cargo
 /Release
 tools/*/target
 
@@ -8,9 +10,13 @@ tools/*/target
 *.zip
 *.7z
 *.rar
+*.tar
 *.exe
+*.svg
+*.ignore
 
 /.zcode
+/.opencode
 temp.txt
 exe
 /backups
@@ -27,7 +33,6 @@ achievements.json
 
 
 changes.diff
-*.svg
 generation_times.json
 opencode.json
-/.opencode
+

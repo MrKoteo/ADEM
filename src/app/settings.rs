@@ -47,6 +47,7 @@ pub enum FpsLimit {
     Fps15,
     Fps24,
     Fps30,
+    Fps45,
     Fps60,
     Fps120,
     #[default]
@@ -60,30 +61,31 @@ impl FpsLimit {
             FpsLimit::Fps15 => "15",
             FpsLimit::Fps24 => "24",
             FpsLimit::Fps30 => "30",
+            FpsLimit::Fps45 => "45",
             FpsLimit::Fps60 => "60",
             FpsLimit::Fps120 => "120",
             FpsLimit::Vsync => "VSync",
         }
     }
-
     /// Следующий вариант по клику.
     pub fn next(self) -> Self {
         match self {
             FpsLimit::Fps15 => FpsLimit::Fps24,
             FpsLimit::Fps24 => FpsLimit::Fps30,
-            FpsLimit::Fps30 => FpsLimit::Fps60,
+            FpsLimit::Fps30 => FpsLimit::Fps45,
+            FpsLimit::Fps45 => FpsLimit::Fps60,
             FpsLimit::Fps60 => FpsLimit::Fps120,
             FpsLimit::Fps120 => FpsLimit::Vsync,
             FpsLimit::Vsync => FpsLimit::Fps15,
         }
     }
-
     /// Целевая частота кадров. `None` — без жёсткого лимита (VSync).
     pub fn target_fps(self) -> Option<u32> {
         match self {
             FpsLimit::Fps15 => Some(15),
             FpsLimit::Fps24 => Some(24),
             FpsLimit::Fps30 => Some(30),
+            FpsLimit::Fps45 => Some(45),
             FpsLimit::Fps60 => Some(60),
             FpsLimit::Fps120 => Some(120),
             FpsLimit::Vsync => None,
@@ -98,13 +100,13 @@ impl FpsLimit {
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AntiAlias {
     /// Сглаживание отключено.
-    #[default]
     Off,
     /// FXAA: быстрый постпроцесс, слегка размывает картинку.
     Fxaa,
     /// MSAA 4x: аппаратное сглаживание геометрии.
     Msaa,
     /// SMAA: постпроцесс высокого качества, резче FXAA.
+    #[default]
     Smaa,
 }
 
@@ -118,7 +120,6 @@ impl AntiAlias {
             AntiAlias::Smaa => "SMAA",
         }
     }
-
     /// Следующий режим по клику.
     pub fn next(self) -> Self {
         match self {
@@ -151,7 +152,6 @@ impl WindowModeSetting {
             WindowModeSetting::Exclusive => "Эксклюзивный",
         }
     }
-
     /// Следующий режим по клику.
     pub fn next(self) -> Self {
         match self {

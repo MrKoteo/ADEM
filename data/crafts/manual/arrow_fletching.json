@@ -1,6 +1,6 @@
 {
   "id": "arrow_fletching",
-  "parent": "crafting_table",
+  "parent": "manual",
   "shapeless": true,
   "ingredients": [
     { "item": "feather", "count": 2 }

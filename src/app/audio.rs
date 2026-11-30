@@ -1,133 +1,297 @@
 //! Звук: четыре шины (окружение, эффекты, существа, интерфейс) с
-//! независимой громкостью плюс фоновый эмбиент и звуки UI.
+//! независимой громкостью плюс биомный эмбиент и звуки UI.
 //!
 //! Особенность bevy: изменения в `PlaybackSettings` НЕ влияют на уже
 //! играющий звук. Громкость по ходу воспроизведения меняется только
 //! через `AudioSink`, который Bevy добавляет на сущность, когда звук
 //! начинает играть. Поэтому ползунки применяются системой `apply_volumes`
 //! ко всем играющим источникам, а свежие получают громкость при спавне.
+//! Эмбиентом владеет `ambient_system`: у него своя громкость с кроссфейдом,
+//! поэтому общие системы громкости шину окружения не трогают.
 
-use bevy::audio::{AudioPlayer, AudioSink, AudioSinkPlayback};
+use bevy::audio::{AudioPlayer, AudioSink, AudioSinkPlayback, PlaybackMode, Volume};
 use bevy::prelude::*;
 
+use crate::app::camera::CameraTarget;
 use crate::app::settings::{Settings, SoundBus, volume_for};
+use crate::app::state::{ClockRes, GameState};
+use crate::rendering::isometric::WORLD_TILE_SIZE;
+use crate::simulation::time::is_deep_night;
+use crate::simulation::{TilePos, TileType, World};
 
 /// Какая шина у играющего звука.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Bus(pub SoundBus);
 
-/// Контроллер фонового эмбиента: зацикливает треки из
-/// `assets/sounds/ambient` по очереди, с тишиной между ними.
-#[derive(Resource)]
-pub struct AmbientController {
-    tracks: Vec<Handle<AudioSource>>,
-    /// Таймер тишины между треками. Активен, когда ничего не играет.
-    gap: Option<Timer>,
-    /// Сущность текущего трека, чтобы не запустить второй поверх первого.
-    current: Option<Entity>,
-    /// Последний сыгранный индекс — не повторяем трек подряд.
-    last_index: usize,
-    /// Длительность тишины между треками, сек.
-    gap_secs: f32,
+/// Биом, у которого есть собственный эмбиент.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AmbientBiome {
+    Mountains,
+    Forest,
 }
 
-/// Загружает треки эмбиента из каталога ассетов.
-///
-/// Каталог может отсутствовать (пустая установка) — тогда эмбиента
-/// просто нет, это не ошибка.
-pub fn setup_ambient(mut commands: Commands, asset_server: Res<AssetServer>) {
-    let mut tracks = Vec::new();
-    if let Ok(rd) = std::fs::read_dir("assets/sounds/ambient") {
-        let mut names: Vec<String> = rd
-            .flatten()
-            .filter_map(|entry| {
-                let path = entry.path();
-                let is_audio = path
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|ext| matches!(ext, "ogg" | "wav" | "mp3"));
-                let name = path.file_name()?.to_str()?.to_string();
-                is_audio.then_some(name)
-            })
-            // read_dir отдаёт произвольный порядок — сортируем для
-            // воспроизводимого результата.
-            .collect();
-        names.sort();
-        for name in names {
-            tracks.push(asset_server.load(format!("sounds/ambient/{name}")));
+/// Трек эмбиента: биом плюс время суток (у леса дневной и ночной).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AmbientTrack {
+    Mountains,
+    ForestDay,
+    ForestNight,
+}
+
+impl AmbientBiome {
+    fn track(self, night: bool) -> AmbientTrack {
+        match (self, night) {
+            (AmbientBiome::Mountains, _) => AmbientTrack::Mountains,
+            (AmbientBiome::Forest, true) => AmbientTrack::ForestNight,
+            (AmbientBiome::Forest, false) => AmbientTrack::ForestDay,
         }
     }
+}
 
+/// Радиус пробы биома вокруг камеры в тайлах: квадрат 5×5.
+const BIOME_SAMPLE_RADIUS: i32 = 2;
+/// Минимальная доля биома в пробе (2/5), при которой включается его звук:
+/// отдельные рощи и горные пики в степи эмбиент не запускают.
+const BIOME_MIN_NUM: u32 = 2;
+const BIOME_MIN_DEN: u32 = 5;
+/// Как часто пересчитывать биом под камерой, секунд. 25 тайлов на 4 Гц
+/// достаточно: камера не пересекает биом мгновенно.
+const BIOME_SAMPLE_INTERVAL: f32 = 0.25;
+/// Сколько новый трек должен продержаться, прежде чем переключиться:
+/// защита от дребезга на границе биомов.
+const SWITCH_DEBOUNCE_SECS: f32 = 1.0;
+/// Длительность кроссфейда между треками, секунд.
+const CROSSFADE_SECS: f32 = 1.5;
+
+/// Играющий голос эмбиента.
+struct AmbientVoice {
+    entity: Entity,
+    track: AmbientTrack,
+    /// Текущая громкость 0..1 — множитель к громкости шины окружения.
+    gain: f32,
+    /// Нужно ли применить громкость к `AudioSink`. В установившемся режиме
+    /// sink не трогаем, чтобы не писать громкость каждый кадр.
+    volume_dirty: bool,
+}
+
+/// Контроллер биомного эмбиента: горы — ветер, лес — день/ночь.
+///
+/// Трек выбирается по камере: проба 5×5 тайлов вокруг её центра, затем
+/// дебаунс и кроссфейд. Вне гор и леса — тишина.
+#[derive(Resource)]
+pub struct AmbientController {
+    mountains: Handle<AudioSource>,
+    forest_day: Handle<AudioSource>,
+    forest_night: Handle<AudioSource>,
+    /// Играющий трек, громкость которого растёт.
+    active: Option<AmbientVoice>,
+    /// Уходящий трек, громкость которого падает.
+    fading: Option<AmbientVoice>,
+    /// Кандидат на смену и время (elapsed, сек), когда он появился.
+    candidate: Option<AmbientTrack>,
+    candidate_since: f32,
+    /// Таймер пробы биома: 5×5 тайлов не сканируем каждый кадр.
+    sample_timer: Timer,
+}
+
+impl AmbientController {
+    fn handle(&self, track: AmbientTrack) -> Handle<AudioSource> {
+        match track {
+            AmbientTrack::Mountains => self.mountains.clone(),
+            AmbientTrack::ForestDay => self.forest_day.clone(),
+            AmbientTrack::ForestNight => self.forest_night.clone(),
+        }
+    }
+}
+
+/// Загружает три трека эмбиента: горы и лес (день/ночь).
+///
+/// Остальные файлы каталога (`sounds/ambient`) не используются: у них нет
+/// биома, к которому их можно однозначно привязать.
+pub fn setup_ambient(mut commands: Commands, asset_server: Res<AssetServer>) {
     commands.insert_resource(AmbientController {
-        tracks,
-        // Первый трек стартует сразу: таймер уже «истёк».
-        gap: Some(zero_timer()),
-        current: None,
-        last_index: usize::MAX,
-        gap_secs: 5.0,
+        mountains: asset_server.load("sounds/ambient/горы_ветер_1.mp3"),
+        forest_day: asset_server.load("sounds/ambient/лиственный_лес_1.mp3"),
+        forest_night: asset_server.load("sounds/ambient/ночь_лес_амбиент_2.mp3"),
+        active: None,
+        fading: None,
+        candidate: None,
+        candidate_since: 0.0,
+        sample_timer: Timer::from_seconds(BIOME_SAMPLE_INTERVAL, TimerMode::Repeating),
     });
 }
 
-/// Таймер, «истёкший» в момент создания (нулевой duration не считается
-/// finished до первого tick, поэтому ставим elapsed = duration).
-fn zero_timer() -> Timer {
-    let mut timer = Timer::from_seconds(0.0, TimerMode::Once);
-    timer.set_elapsed(timer.duration());
-    timer
-}
-
-/// Проигрывает треки эмбиента по очереди, с паузой тишины между ними.
-///
-/// Трек запускается только после окончания предыдущего: иначе короткий
-/// трек успевает начаться поверх ещё не закончившегося.
+/// Ведёт биомный эмбиент: выбирает трек по камере, дебаунсит смену и
+/// плавно переводит громкость между старым и новым голосом.
 pub fn ambient_system(
     time: Res<Time>,
     mut commands: Commands,
     settings: Res<Settings>,
+    state: Res<GameState>,
+    clock: Res<ClockRes>,
+    camera: Res<CameraTarget>,
     mut ambient: ResMut<AmbientController>,
-    players: Query<(), With<AudioPlayer>>,
+    mut sinks: Query<&mut AudioSink>,
 ) {
-    // Текущий трек ещё играет — не трогаем ничего.
-    if let Some(entity) = ambient.current {
-        if players.contains(entity) {
-            return;
+    let now = time.elapsed_secs();
+
+    if ambient.sample_timer.tick(time.delta()).just_finished() {
+        let target = state.world.as_ref().and_then(|world| {
+            let center = TilePos {
+                x: (camera.target.x / WORLD_TILE_SIZE).floor() as i32,
+                y: (camera.target.y / WORLD_TILE_SIZE).floor() as i32,
+            };
+            let biome = sample_biome(world, center)?;
+            // Выключенное освещение — вечный день, как и в рендере.
+            let night = settings.lighting && is_deep_night(clock.0.time_of_day_fraction() * 24.0);
+            Some(biome.track(night))
+        });
+
+        if ambient.candidate != target {
+            ambient.candidate = target;
+            ambient.candidate_since = now;
         }
-        ambient.current = None;
-        ambient.gap = Some(Timer::from_seconds(ambient.gap_secs, TimerMode::Once));
+        let current = ambient.active.as_ref().map(|voice| voice.track);
+        // Из тишины запускаем сразу, без секунды ожидания.
+        let silent = current.is_none() && ambient.fading.is_none();
+        let stable = silent || now - ambient.candidate_since >= SWITCH_DEBOUNCE_SECS;
+        if target != current && stable {
+            switch_ambient(&mut ambient, &mut commands, target);
+            ambient.candidate_since = now;
+        }
     }
 
-    let Some(gap) = ambient.gap.as_mut() else {
+    // Кроссфейд: новый голос нарастает, уходящий гаснет и удаляется.
+    let fade = time.delta_secs() / CROSSFADE_SECS;
+    if let Some(active) = ambient.active.as_mut() && active.gain < 1.0 {
+        active.gain = (active.gain + fade).min(1.0);
+        active.volume_dirty = true;
+    }
+    let mut fading_done = false;
+    if let Some(fading) = ambient.fading.as_mut() {
+        fading.gain = (fading.gain - fade).max(0.0);
+        fading.volume_dirty = true;
+        fading_done = fading.gain <= 0.0;
+    }
+    if fading_done && let Some(fading) = ambient.fading.take() {
+        commands.entity(fading.entity).despawn();
+    }
+
+    // Громкость пишем только когда она меняется: после спавна, во время
+    // кроссфейда или при сдвиге ползунка.
+    if settings.is_changed() {
+        if let Some(active) = ambient.active.as_mut() {
+            active.volume_dirty = true;
+        }
+        if let Some(fading) = ambient.fading.as_mut() {
+            fading.volume_dirty = true;
+        }
+    }
+    let base = volume_for(&settings, SoundBus::Ambient);
+    if let Some(active) = ambient.active.as_mut() {
+        apply_voice_volume(active, &mut sinks, base);
+    }
+    if let Some(fading) = ambient.fading.as_mut() {
+        apply_voice_volume(fading, &mut sinks, base);
+    }
+}
+
+/// Начинает переход на `target`: текущий голос уходит в затухание, новый
+/// (если есть) спавнится с нулевой громкостью. Предыдущий затухающий голос
+/// удаляется сразу — больше двух голосов одновременно не держим.
+fn switch_ambient(
+    ambient: &mut AmbientController,
+    commands: &mut Commands,
+    target: Option<AmbientTrack>,
+) {
+    if let Some(old_fading) = ambient.fading.take() {
+        commands.entity(old_fading.entity).despawn();
+    }
+    if let Some(active) = ambient.active.take() {
+        ambient.fading = Some(AmbientVoice {
+            gain: active.gain,
+            volume_dirty: true,
+            ..active
+        });
+    }
+    let Some(track) = target else {
         return;
     };
-    gap.tick(time.delta());
-    if !gap.is_finished() {
-        return;
-    }
-    ambient.gap = None;
-
-    if ambient.tracks.is_empty() {
-        return;
-    }
-
-    // Не играем один и тот же трек дважды подряд: детерминированный
-    // сдвиг по номеру запуска. Для одного трека даёт сам себя.
-    // wrapping_add: стартовый last_index = usize::MAX переполнился бы
-    // обычным сложением на первом же треке.
-    let index = (ambient.last_index.wrapping_add(1)) % ambient.tracks.len();
-    ambient.last_index = index;
-
-    let handle = ambient.tracks[index].clone();
+    let handle = ambient.handle(track);
     let entity = commands
         .spawn((
             AudioPlayer::new(handle),
             PlaybackSettings {
-                volume: volume_for(&settings, SoundBus::Ambient),
-                ..PlaybackSettings::DESPAWN
+                mode: PlaybackMode::Loop,
+                volume: Volume::Linear(0.0),
+                ..default()
             },
             Bus(SoundBus::Ambient),
         ))
         .id();
-    ambient.current = Some(entity);
+    ambient.active = Some(AmbientVoice {
+        entity,
+        track,
+        gain: 0.0,
+        volume_dirty: true,
+    });
+}
+
+/// Пишет громкость голоса в его `AudioSink`, если она изменилась и звук уже
+/// начал играть (sink появляется асинхронно после загрузки ассета).
+fn apply_voice_volume(voice: &mut AmbientVoice, sinks: &mut Query<&mut AudioSink>, base: Volume) {
+    if !voice.volume_dirty {
+        return;
+    }
+    let Ok(mut sink) = sinks.get_mut(voice.entity) else {
+        return;
+    };
+    sink.set_volume(base.scale_to_factor(voice.gain));
+    voice.volume_dirty = false;
+}
+
+/// Биом под точкой камеры: считает горы и лес в квадрате 5×5 тайлов.
+/// `None` — рядом нет выраженного биома (тишина).
+pub(crate) fn sample_biome(world: &World, center: TilePos) -> Option<AmbientBiome> {
+    let side = world.size.tiles() as i32;
+    let mut mountains = 0;
+    let mut forest = 0;
+    let mut sampled = 0;
+    for dy in -BIOME_SAMPLE_RADIUS..=BIOME_SAMPLE_RADIUS {
+        for dx in -BIOME_SAMPLE_RADIUS..=BIOME_SAMPLE_RADIUS {
+            let x = center.x + dx;
+            let y = center.y + dy;
+            if x < 0 || y < 0 || x >= side || y >= side {
+                continue;
+            }
+            sampled += 1;
+            match world.terrain_kind(TilePos { x, y }) {
+                TileType::Mountain => mountains += 1,
+                TileType::ForestGrass | TileType::Moss => forest += 1,
+                _ => {}
+            }
+        }
+    }
+    classify_biome(mountains, forest, sampled)
+}
+
+/// Правило биома по счётчикам пробы: побеждает только заметно
+/// преобладающий биом (не меньше 2/5 тайлов). Ничья и размытая граница —
+/// `None`, тогда звук держится прежним (или молчит).
+pub(crate) fn classify_biome(
+    mountains: u32,
+    forest: u32,
+    sampled: u32,
+) -> Option<AmbientBiome> {
+    if sampled == 0 || mountains == forest {
+        return None;
+    }
+    let (winner, count) = if mountains > forest {
+        (AmbientBiome::Mountains, mountains)
+    } else {
+        (AmbientBiome::Forest, forest)
+    };
+    (count * BIOME_MIN_DEN >= sampled * BIOME_MIN_NUM).then_some(winner)
 }
 
 /// Применяет громкость к уже играющим звукам через `AudioSink`.
@@ -135,7 +299,8 @@ pub fn ambient_system(
 /// `PlaybackSettings` после старта воспроизведения не действует, поэтому
 /// единственный способ изменить громкость «на лету» — AudioSink.
 /// Обход всех плееров нужен только при изменении настроек: пока ползунок
-/// не трогали, система выходит сразу.
+/// не трогали, система выходит сразу. Шину окружения ведёт `ambient_system`:
+/// у неё громкость складывается с кроссфейдом.
 pub fn apply_volumes(
     settings: Res<Settings>,
     mut sinks: Query<(&mut AudioSink, &Bus), With<AudioPlayer>>,
@@ -144,17 +309,24 @@ pub fn apply_volumes(
         return;
     }
     for (mut sink, bus) in &mut sinks {
+        if bus.0 == SoundBus::Ambient {
+            continue;
+        }
         sink.set_volume(volume_for(&settings, bus.0));
     }
 }
 
 /// Ставит громкость при старте звука — на случай, если звук начнёт
-/// играть между тиками `apply_volumes`.
+/// играть между тиками `apply_volumes`. Эмбиент получает громкость от
+/// `ambient_system` (нулевой старт и кроссфейд), поэтому здесь пропускается.
 pub fn set_initial_volume(
     mut players: Query<(&mut PlaybackSettings, &Bus), Added<AudioPlayer>>,
     settings: Res<Settings>,
 ) {
     for (mut playback, bus) in &mut players {
+        if bus.0 == SoundBus::Ambient {
+            continue;
+        }
         playback.volume = volume_for(&settings, bus.0);
     }
 }

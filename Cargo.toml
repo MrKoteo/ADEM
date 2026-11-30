@@ -2,7 +2,7 @@
 name = "ADEM"
 version = "0.5.0"
 edition = "2024"
-# Rust v.1.100.0 (0ef1bc386 2026-11-09)
+# Rust v.1.100.1
 
 
 [build-dependencies]

@@ -94,25 +94,49 @@ pub fn reachable(world: &World, actor: u64, pos: TilePos) -> bool {
     dx * dx + dy * dy <= INTERACT_REACH * INTERACT_REACH
 }
 
+/// Тайл под непрерывной позицией. Движение зажато в [0, side], поэтому
+/// floor корректен и на правой/нижней границе (тайл `side` — вне мира).
+fn tile_of(pos: WorldPos) -> TilePos {
+    TilePos {
+        x: pos.x.floor() as i32,
+        y: pos.y.floor() as i32,
+    }
+}
+
+/// Вид рельефа в тайле. `None` — вне мира (считается сушей).
+fn terrain_at_tile(world: &World, tile: TilePos) -> Option<TileType> {
+    let size = world.size.tiles() as i32;
+    if tile.x < 0 || tile.y < 0 || tile.x >= size || tile.y >= size {
+        return None;
+    }
+    Some(world.terrain_kind(tile))
+}
+
 /// Вид рельефа под позицией. `None` — вне мира (считается сушей:
 /// clamp в движении не даёт выйти за границы, а для тестов это честный
 /// «не вода»).
 pub fn terrain_at(world: &World, pos: WorldPos) -> Option<TileType> {
-    let size = world.size.tiles() as i32;
-    let tx = pos.x.floor() as i32;
-    let ty = pos.y.floor() as i32;
-    if tx < 0 || ty < 0 || tx >= size || ty >= size {
-        return None;
-    }
-    Some(world.terrain_kind(TilePos { x: tx, y: ty }))
+    terrain_at_tile(world, tile_of(pos))
 }
 
-/// Проходим ли тайл для движения. Правило — в `movement::blocks_movement`
-/// (вода проходима вплавь, лёд — нет). Исключение — существо, уже стоящее
-/// на непроходимом тайле («бог» перетащило его туда): движение позволяет
-/// с него выбраться. Вне мира — суша.
-fn passable(world: &World, from: Option<TileType>, pos: WorldPos) -> bool {
-    movement::can_enter(from, terrain_at(world, pos))
+/// Проходим ли шаг из `from` в `to` для движения. Правило рельефа —
+/// в `movement::can_enter` (вода проходима вплавь, лёд — нет; с
+/// непроходимого тайла можно выбраться). Перепад высот — в
+/// `movement::blocks_climb`: подъём круче 16 уровней блокирует шаг,
+/// спуск разрешён. В пределах одного тайла высота не меняется.
+fn passable(world: &World, from: WorldPos, to: WorldPos) -> bool {
+    let from_tile = tile_of(from);
+    let to_tile = tile_of(to);
+    if !movement::can_enter(
+        terrain_at_tile(world, from_tile),
+        terrain_at_tile(world, to_tile),
+    ) {
+        return false;
+    }
+    if from_tile == to_tile {
+        return true;
+    }
+    !movement::blocks_climb(world.height(from_tile), world.height(to_tile))
 }
 
 /// Шаг движения существа за один тик по направлению ввода контроллера.
@@ -177,23 +201,25 @@ pub fn step_direction(world: &mut World, actor: u64, dir: (f32, f32)) {
         x: (pos.x + dx).clamp(0.0, max),
         y: pos.y,
     };
-    if passable(world, here, try_x)
+    if passable(world, pos, try_x)
         && let Some(entity) = world.entities.get_mut(actor)
     {
         entity.pos = try_x;
     }
     // Шаг по Y идёт от уже сдвинутой по X позиции: иначе проход по Y
-    // (в том числе нулевой) затирал бы сделанный шаг по X.
+    // (в том числе нулевой) затирал бы сделанный шаг по X. Высота для
+    // проверки подъёма тоже берётся от фактического тайла после X.
     let current_x = world
         .entities
         .get(actor)
         .map(|entity| entity.pos.x)
         .unwrap_or(pos.x);
+    let from_y = WorldPos { x: current_x, y: pos.y };
     let try_y = WorldPos {
         x: current_x,
         y: (pos.y + dy).clamp(0.0, max),
     };
-    if passable(world, here, try_y)
+    if passable(world, from_y, try_y)
         && let Some(entity) = world.entities.get_mut(actor)
     {
         entity.pos = try_y;

@@ -19,9 +19,25 @@ pub const MOUNTAIN_SLOWDOWN: f32 = 2.0;
 /// Замедление на грязи: вязкая почва вдвое медленнее.
 pub const MUD_SLOWDOWN: f32 = 2.0;
 
+/// Максимальный подъём между тайлами в уровнях высоты: 16 уровней — ровно
+/// один тайл (`HEIGHT_WORLD_UNIT` в рендере). Больший перепад — обрыв:
+/// подняться нельзя, спуститься можно.
+pub const MAX_CLIMB_LEVELS: u8 = 15;
+
 /// Непроходим ли рельеф. `None` (вне мира) — суша.
 pub fn blocks_movement(terrain: Option<TileType>) -> bool {
     matches!(terrain, Some(TileType::Lava))
+}
+
+/// Блокирует ли перепад высот переход между тайлами. Подъём выше
+/// `MAX_CLIMB_LEVELS` запрещён, спуск и ровный ход разрешены. Отсутствующая
+/// высота (позиция вне мира) не блокирует: clamp движения не даёт выйти за
+/// границу, а для тестов это честное «нет перепада».
+pub fn blocks_climb(from_height: Option<u8>, to_height: Option<u8>) -> bool {
+    match (from_height, to_height) {
+        (Some(from), Some(to)) => to.saturating_sub(from) > MAX_CLIMB_LEVELS,
+        _ => false,
+    }
 }
 
 /// Можно ли ступить с рельефа `from` на `to`. Непроходимый тайл можно
