@@ -184,12 +184,16 @@ fn intersect_terrain(origin: Vec3, direction: Vec3, world: &World) -> Option<Ter
         let cell_exit = t_max_x.min(t_max_y).min(t_end);
         // Пустой тайл не рисуется; его стенки никому не принадлежат.
         if world.terrain_kind(tile) != TileType::Empty
-            && let Some((hit_distance, hit_point)) =
-                tile_surface_hit(origin, direction, world, tile, t, cell_exit)
+            && let Some((hit_distance, hit_point)) = tile_surface_hit(origin, direction, world, tile, t, cell_exit)
             && best.is_none_or(|(best_distance, _, _)| hit_distance < best_distance)
         {
             best = Some((hit_distance, hit_point, tile));
         }
+
+        // Прекращаем DDA после первого найденного пересечения
+		if best.is_some_and(|(distance, _, _)| distance <= cell_exit + PICK_EPS) {
+			break;
+		}
 
         if t_max_x <= t_max_y {
             if step_x == 0 {

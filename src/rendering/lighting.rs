@@ -6,7 +6,7 @@
 //!
 //! UI рисуется отдельным проходом поверх мира и не затемняется.
 
-use std::collections::HashSet;
+use bevy::platform::collections::HashSet;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::{Camera2d, Projection};
@@ -117,6 +117,8 @@ pub(crate) struct DarknessOverlay {
     last_fires: Option<FiresKey>,
     /// Последняя затемнённость, записанная в материал.
     last_darkness: Option<f32>,
+    /// Переиспользуемый CPU-вектор для позиций огней.
+    fire_scratch: Vec<(Vec2, f32, f32)>,
 }
 
 /// Ключ содержимого буфера огней: набор огней, камера и видимая область.
@@ -186,8 +188,12 @@ pub(crate) fn update_campfire_positions(
         return;
     };
     if state.pending_rerender {
-        lights.positions = scan_campfires(world);
-        lights.version += 1;
+        let positions = scan_campfires(world);
+        // Не увеличивать версию, если рескан нашёл тот же набор костров
+        if positions != lights.positions {
+            lights.positions = positions;
+            lights.version += 1;
+        }
         return;
     }
     let mut changed = false;
@@ -292,10 +298,6 @@ pub(crate) fn update_darkness_overlay(
     let view_min = -half_size - margin;
     let view_max = half_size + margin;
 
-    // Кадр не изменился (стоячая камера, стабильная тьма, костры те же):
-    // собранный оверлей уже корректен и видим — ничего не трогаем.
-    let world_to_camera = camera_transform.to_matrix().inverse();
-
     // Меш оверлея зависит только от видимого прямоугольника. Камера может
     // двигаться каждый кадр — вершины при этом не меняются.
     if overlay.last_view != Some((view_min, view_max)) {
@@ -322,68 +324,85 @@ pub(crate) fn update_darkness_overlay(
         view_max,
     };
     if overlay.last_fires != Some(fires_key) {
-    // Центры костров в мировых пикселях; костры вне области с запасом
-    // света всё равно не дают вклада — отсекаем их до построения сетки.
-    // Сортировка по X: фрагментный шейдер ищёт окно огней бинарным
-    // поиском, а не перебирает все огни на каждый пиксель экрана.
-    let mut fires: Vec<(Vec2, f32, f32)> = lights
-        .positions
-        .iter()
-        .map(|tile| {
-            let position = world_position(
-                world, Vec2::new(tile.x as f32 + 0.5, tile.y as f32 + 0.5),
-            );
-            (
-                world_to_camera.transform_point3(position).truncate(),
-                LIGHT_RADIUS_PX,
-                CAMPFIRE_LIGHT_STRENGTH,
-            )
-        })
-        .filter(|fire| {
-            fire.0.x >= view_min.x - fire.1
-                && fire.0.x <= view_max.x + fire.1
-                && fire.0.y >= view_min.y - fire.1
-                && fire.0.y <= view_max.y + fire.1
-        })
-        .collect();
-    for position in &lights.torch_positions {
-        let camera_position = world_position(world, Vec2::new(position.x, position.y));
-        let position = world_to_camera.transform_point3(camera_position).truncate();
-        if position.x >= view_min.x - TORCH_LIGHT_RADIUS_PX
-            && position.x <= view_max.x + TORCH_LIGHT_RADIUS_PX
-            && position.y >= view_min.y - TORCH_LIGHT_RADIUS_PX
-            && position.y <= view_max.y + TORCH_LIGHT_RADIUS_PX
-        {
-            fires.push((position, TORCH_LIGHT_RADIUS_PX, CAMPFIRE_LIGHT_STRENGTH));
-        }
-    }
-    fires.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
+        // Кадр не изменился (стоячая камера, стабильная тьма, костры те же):
+        // собранный оверлей уже корректен и видим — ничего не трогаем.
+        let world_to_camera = camera_transform.to_matrix().inverse();
 
-    if overlay.fire_positions.is_none() {
-        overlay.fire_positions = Some(buffers.add(ShaderBuffer::from(vec![[0.0; 4]])));
-    }
-    let fire_positions = overlay
-        .fire_positions
-        .as_ref()
-        .expect("fire position buffer was just initialized")
-        .clone();
-    let mut fire_buffer = buffers
-        .get_mut(&fire_positions)
-        .expect("darkness fire position buffer asset must exist");
-    fire_buffer.clear();
-    if fires.is_empty() {
-        // Storage buffers cannot be bound with zero bytes.
-        fire_buffer.extend([[0.0; 4]]);
-    } else {
-        fire_buffer.extend(
-            fires
+        // Центры костров в мировых пикселях; костры вне области с запасом
+        // света всё равно не дают вклада — отсекаем их до построения сетки.
+        // Сортировка по X: фрагментный шейдер ищёт окно огней бинарным
+        // поиском, а не перебирает все огни на каждый пиксель экрана.
+        {
+            let fires = &mut overlay.fire_scratch;
+            fires.clear();
+
+            for tile in &lights.positions {
+                let position = world_position(
+                    world, Vec2::new(tile.x as f32 + 0.5, tile.y as f32 + 0.5),
+                );
+                let position = world_to_camera.transform_point3(position).truncate();
+
+                if position.x >= view_min.x - LIGHT_RADIUS_PX
+                    && position.x <= view_max.x + LIGHT_RADIUS_PX
+                    && position.y >= view_min.y - LIGHT_RADIUS_PX
+                    && position.y <= view_max.y + LIGHT_RADIUS_PX
+                {
+                    fires.push((
+                        position,
+                        LIGHT_RADIUS_PX,
+                        CAMPFIRE_LIGHT_STRENGTH,
+                    ));
+                }
+            }
+
+            for position in &lights.torch_positions {
+                let camera_position = world_position(world, Vec2::new(position.x, position.y));
+                let position = world_to_camera
+                    .transform_point3(camera_position)
+                    .truncate();
+                if position.x >= view_min.x - TORCH_LIGHT_RADIUS_PX
+                    && position.x <= view_max.x + TORCH_LIGHT_RADIUS_PX
+                    && position.y >= view_min.y - TORCH_LIGHT_RADIUS_PX
+                    && position.y <= view_max.y + TORCH_LIGHT_RADIUS_PX
+                {
+                    fires.push((
+                        position,
+                        TORCH_LIGHT_RADIUS_PX,
+                        CAMPFIRE_LIGHT_STRENGTH,
+                    ));
+                }
+            }
+            fires.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
+        }
+
+        if overlay.fire_positions.is_none() {
+            overlay.fire_positions = Some(buffers.add(ShaderBuffer::from(vec![[0.0; 4]])));
+        }
+        let fire_positions = overlay
+            .fire_positions
+            .as_ref()
+            .expect("fire position buffer was just initialized")
+            .clone();
+        let mut fire_buffer = buffers
+            .get_mut(&fire_positions)
+            .expect("darkness fire position buffer asset must exist");
+        fire_buffer.clear();
+        if overlay.fire_scratch.is_empty() {
+            // Storage buffers cannot be bound with zero bytes.
+            fire_buffer.extend([[0.0; 4]]);
+        } else {
+            fire_buffer.extend(
+            overlay
+                .fire_scratch
                 .iter()
                 .map(|(position, radius, strength)| {
                     [position.x, position.y, *radius, *strength]
                 }),
-        );
-    }
+            );
+        }
 
+        // Запоминать ключ после обновления буфера, иначе условие будет истинным на каждом кадре
+        overlay.last_fires = Some(fires_key);
     }
 
     // Материал создаётся один раз, затем меняются только параметры

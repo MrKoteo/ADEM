@@ -71,7 +71,6 @@ impl Plugin for RenderingPlugin {
             .init_resource::<sprites::ItemEntitySprites>()
             .init_resource::<sprites::WorldSpriteAssets>()
             .init_resource::<EntitySpriteVisuals>()
-            .init_resource::<sprites::HurtFlashes>()
             .init_resource::<sprites::SelectionOutlines>()
             .init_resource::<lighting::CampfireLights>()
             .init_resource::<lighting::DarknessOverlay>()
@@ -81,7 +80,14 @@ impl Plugin for RenderingPlugin {
                     // Атласы собираются до всего, что их читает: пока PNG
                     // грузятся, мир не рисуется (первые кадры).
                     textures::build_texture_atlases,
-                    ensure_ground_material,
+                    // Материалы создаются один раз; после этого система не
+                    // должна каждый кадр держать `ResMut` на ассеты и мешать
+                    // параллелизму планировщика.
+                    ensure_ground_material.run_if(
+                        |render: Res<TerrainRender>, atlases: Option<Res<TextureAtlases>>| {
+                            atlases.is_some() && (render.material.is_none() || render.shade_material.is_none())
+                        },
+                    ),
                     render_world,
                     // Счётчики предметов скрываются/показываются по зуму;
                     // новый LOD мог изменить набор этих сущностей.

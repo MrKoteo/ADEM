@@ -1,7 +1,9 @@
 //! Линзы карты: окраска terrain-мешей целевых чанков без отдельных
 //! рендер-сущностей, поэтому линза не может перекрывать декор или сущности.
 
-use std::collections::{HashMap, HashSet};
+// Тот же тип карт, что в `TerrainRender::lens_tints` (см. terrain.rs):
+// foldhash вместо SipHash — ключи `ChunkPos`/`BlockPos` свои, из симуляции.
+use bevy::platform::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use bevy::prelude::*;

@@ -8,10 +8,15 @@
 //! бы чёрные куски недостроенных блоков. Спрайты объектов/предметов блока
 //! спавнит `sprites.rs`; здесь блоки только собираются и перестраиваются.
 
-use std::collections::{HashMap, HashSet};
+// Bevy-коллекции: hashbrown с детерминированным foldhash вместо SipHash.
+// Ключи - пары `i32` (BlockPos/ChunkPos), приходящие из симуляции, поэтому защита от 
+// HashDoS не нужна, а хэширование на этих картах идёт в hotpath рендера каждый кадр.
+use bevy::platform::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use bevy::asset::RenderAssetUsages;
+use bevy::camera::primitives::Aabb;
+use bevy::camera::visibility::NoAutoAabb;
 use bevy::ecs::system::SystemParam;
 use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
@@ -23,7 +28,7 @@ use bevy::shader::ShaderRef;
 use crate::app::camera::WorldCamera;
 use crate::app::state::{ClockRes, GameState};
 use crate::simulation::dirty::DirtyTiles;
-use crate::simulation::{ChunkPos, TerrainTiles, TilePos, TileType, World, CHUNK_SIZE, TILE_SIZE};
+use crate::simulation::{ChunkPos, Heightmap, TerrainTiles, TilePos, TileType, World, CHUNK_SIZE, TILE_SIZE};
 use crate::ui::UiFont;
 
 use super::isometric::{MAX_WORLD_HEIGHT, WORLD_TILE_SIZE, height_to_world};
@@ -45,17 +50,42 @@ const FLAT_WALL_MAX_WORLD: f32 = TILE_SIZE * 0.1;
 /// (ячейка 16 тайлов, блок 64) видимая область большой карты требовала
 /// больше десяти тысяч отдельных мешей-сущностей.
 pub(crate) fn block_tiles_for_lod(lod: u32) -> i32 {
-    match lod {
-        0 => LOD0_BLOCK_TILES,
-        1 => 32,
-        _ => LOD0_BLOCK_TILES << lod.min(MAX_LOD),
-    }
+    // LOD 0 — 16 тайлов, LOD 1 — 32; это ровно `16 << lod`, поэтому
+    // отдельные ветки не нужны.
+    LOD0_BLOCK_TILES << lod.min(MAX_LOD)
 }
 
-/// Пауза между пересборками dirty-мешей на крупных LOD, секунд (индекс —
-/// LOD минус 3). На LOD ≤ 2 правки видны сразу; дальше частые пересборки
-/// больших мешей на огромном мире давали рывки — обновления разрежаются.
-const DIRTY_FLUSH_INTERVAL_SECS: [f32; 4] = [0.1, 0.2, 0.4, 0.8];
+/// Параметры разрежения dirty-перестроек на крупных LOD: пауза между
+/// окнами и порция тайлов за окно. Оба значения индексируются одинаково
+/// (LOD − 3).
+#[derive(Clone, Copy)]
+struct DirtyFlushRate {
+    /// Пауза между пересборками, секунд.
+    interval_secs: f32,
+    /// Сколько dirty-тайлов обработать за одно окно.
+    tiles: usize,
+}
+
+/// На LOD ≤ 2 правки видны сразу; дальше частые пересборки больших мешей на
+/// огромном мире давали рывки — обновления разрежаются.
+const DIRTY_FLUSH_RATES: [DirtyFlushRate; 4] = [
+    DirtyFlushRate {
+        interval_secs: 0.1,
+        tiles: 64,
+    },
+    DirtyFlushRate {
+        interval_secs: 0.2,
+        tiles: 32,
+    },
+    DirtyFlushRate {
+        interval_secs: 0.4,
+        tiles: 2,
+    },
+    DirtyFlushRate {
+        interval_secs: 0.8,
+        tiles: 1,
+    },
+];
 
 /// Предел очереди dirty-рельефа на дальних LOD. Массовые правки (эрозия,
 /// рост травы на огромном мире на x100) могут порождать тысячи тайлов за
@@ -63,14 +93,6 @@ const DIRTY_FLUSH_INTERVAL_SECS: [f32; 4] = [0.1, 0.2, 0.4, 0.8];
 /// backlog сверх предела сбрасывается, а не копится в ОЗУ. При смене LOD
 /// сцена соберётся заново из актуального мира.
 const MAX_PENDING_DIRTY_TERRAIN: usize = 4096;
-
-/// Сколько dirty-тайлов обрабатывать за одно обновление на крупном LOD.
-/// Ограничение по блокам косвенное: несколько тайлов одного блока дают
-/// одну пересборку. Остаток остаётся в очереди до следующего окна.
-/// На LOD 5–6 блок покрывает сотни тысяч тайлов (16×16 ячеек по 32–64
-/// тайла), поэтому порция срезана до 1–2: одна пересборка там стоит
-/// дороже, чем все ближние вместе.
-const DIRTY_FLUSH_TILES: [usize; 4] = [64, 32, 2, 1];
 
 /// Желаемый размер агрегированной ячейки на экране, в пикселях.
 /// Менялось вручную при тюнинге — тест LOD-порогов берёт значение отсюда.
@@ -155,29 +177,46 @@ pub(crate) enum TerrainMaterialHandle {
     Shade(Handle<TerrainShadeMaterial>),
 }
 
-impl TerrainMaterialHandle {
-    /// Вставляет `MeshMaterial3d` нужного типа в сущность блока.
-    fn insert(&self, entity: &mut EntityCommands) {
-        match self {
-            TerrainMaterialHandle::Lens(handle) => {
-                entity.insert(MeshMaterial3d(handle.clone()));
-            }
-            TerrainMaterialHandle::Shade(handle) => {
-                entity.insert(MeshMaterial3d(handle.clone()));
-            }
-        }
-    }
-}
-
 /// Построенный terrain-блок: сущность и её меш (если в блоке есть тайлы).
 pub(crate) struct BuiltBlock {
     pub(crate) entity: Entity,
+    /// Собственный меш блока. У fallback-заглушки — `None`: её меш общий
+    /// (см. `FallbackQuads`) и не должен удаляться вместе с блоком.
     pub(crate) mesh: Option<Handle<Mesh>>,
     /// Меши декора блока (объекты/предметы, один на атлас). Их нужно
     /// освобождать вручную: Assets<Mesh> не удаляет ассет по дропу Handle.
     pub(crate) decor_meshes: Vec<Handle<Mesh>>,
     pub(crate) lod: u32,
     pub(crate) fallback: bool,
+}
+
+/// Общие меши placeholder-блоков: `[без цвета, с цветом]` × индекс атласа.
+/// Квад единичный (0..1 в плоскости XY), поэтому один меш обслуживает все
+/// заглушки одного вида тайла; размер и высота приходят из `Transform`.
+#[derive(Default)]
+struct FallbackQuads {
+    quads: [Vec<Option<Handle<Mesh>>>; 2],
+}
+
+impl FallbackQuads {
+    /// Меш для вида тайла; создаётся при первом обращении. `with_color`
+    /// меняет только наличие vertex color: без линз атрибут не нужен.
+    fn handle(
+        &mut self,
+        meshes: &mut Assets<Mesh>,
+        index: u8,
+        with_color: bool,
+        tile_uv: &[[f32; 4]],
+    ) -> Handle<Mesh> {
+        let quads = &mut self.quads[usize::from(with_color)];
+        let index = index as usize;
+        if quads.len() <= index {
+            quads.resize(index + 1, None);
+        }
+        quads[index]
+            .get_or_insert_with(|| meshes.add(fallback_quad_mesh(index as u8, with_color, tile_uv)))
+            .clone()
+    }
 }
 
 /// Координаты terrain-блока в сетке блоков.
@@ -207,6 +246,8 @@ pub(crate) struct TerrainRender {
     pub(crate) desired_lod_secs: f32,
     /// Множитель цвета terrain-тайлов по чанкам, задаваемый линзами.
     pub(crate) lens_tints: Arc<HashMap<ChunkPos, [f32; 4]>>,
+    /// Общие меши placeholder-блоков (один единичный квад на вид тайла).
+    fallback_quads: FallbackQuads,
     /// Очередь dirty-рельефа между обновлениями на крупных LOD: на LOD > 2
     /// пересборки больших мешей разрежаются, остаток ждёт следующего окна.
     /// Тайл остаётся здесь до фактической пересборки — потерять правку
@@ -349,13 +390,10 @@ pub(crate) fn render_world(
         render.dirty_flush_secs = 0.0;
     }
 
-    // Изменённые тайлы изымаются до заимствования мира: списки
-    // «расходуются» рендером и возвращаются очищенными (ёмкости множеств
-    // и векторов не теряются — иначе HashSet аллоцировался бы заново
-    // каждый кадр).
-    let mut dirty = std::mem::take(&mut state.dirty_tiles);
-    metrics.terrain_events += dirty.terrain.len() as u32;
-    metrics.decor_events += dirty.decor.len() as u32;
+    // Прямое заимствование полей `GameState`: ниже одновременно живут
+    // `world` (из `state.world`) и запись `state.dirty_tiles`, а через
+    // `ResMut` заимствователь не всегда видит, что поля не пересекаются.
+    let state = &mut *state;
 
     let Some(world) = state.world.as_ref() else {
         // Мир выгружен (идёт генерация нового): сцену тоже освобождаем,
@@ -401,6 +439,15 @@ pub(crate) fn render_world(
     let Projection::Orthographic(ortho) = projection else {
         return;
     };
+    // Изменённые тайлы изымаются только после ранних выходов: если кадр
+    // нельзя отрисовать (нет мира/материала/камеры), правки остаются в
+    // состоянии и обработаются следующим кадром, а не потеряются.
+    // Дальше списки «расходуются» рендером и возвращаются очищенными
+    // (ёмкости множеств и векторов не теряются — иначе HashSet
+    // аллоцировался бы заново каждый кадр).
+    let mut dirty = std::mem::take(&mut state.dirty_tiles);
+    metrics.terrain_events += dirty.terrain.len() as u32;
+    metrics.decor_events += dirty.decor.len() as u32;
     // Тряска деревьев от удара топором: смещения живут в рендере, а
     // прогресс рубки — в симуляции. Кадр точечно пересобирает декор
     // тайлов, у которых смещение изменилось (и вернувшихся в ноль).
@@ -452,11 +499,12 @@ pub(crate) fn render_world(
     let active_lod = render.lod;
     dirty_batch.clear();
     if !render.pending_terrain.terrain.is_empty() {
+        let flush = dirty_flush_rate(active_lod);
         let due = if active_lod <= 2 {
             true
         } else {
             render.dirty_flush_secs += time.delta_secs();
-            render.dirty_flush_secs >= dirty_flush_interval(active_lod)
+            render.dirty_flush_secs >= flush.interval_secs
         };
         if due {
             // На ближних LOD очередь обрабатывается целиком; старое
@@ -465,7 +513,7 @@ pub(crate) fn render_world(
             render.dirty_flush_secs = 0.0;
             render
                 .pending_terrain
-                .take_terrain_batch_into(dirty_flush_tiles(active_lod), &mut dirty_batch);
+                .take_terrain_batch_into(flush.tiles, &mut dirty_batch);
         }
     }
     // Точечная перестройка terrain-блоков (инструменты редактора, добыча
@@ -488,9 +536,11 @@ pub(crate) fn render_world(
         );
     }
     if ortho.area.width() <= 0.0 || ortho.area.height() <= 0.0 {
+        state.dirty_tiles = dirty;
         return;
     }
     let Some(viewport_size) = camera.logical_viewport_size() else {
+        state.dirty_tiles = dirty;
         return;
     };
     // Проверяем проекцию 3D-границ каждого блока, а не пересечения лучей
@@ -575,6 +625,7 @@ pub(crate) fn render_world(
     );
     if visible_caches.active.blocks.is_empty() {
         clear_all_blocks(&mut commands, &mut meshes, &mut render, &mut mesh_pool);
+        state.dirty_tiles = dirty;
         return;
     }
 
@@ -589,6 +640,7 @@ pub(crate) fn render_world(
         }
         let built = build_fallback_block(
             &mut commands,
+            &mut render,
             &mut meshes,
             world,
             &material,
@@ -650,8 +702,8 @@ pub(crate) fn render_world(
             let built = build_block(
                 &mut commands, &mut meshes, &mut materials, &mut sprite_assets, world,
                 &material, with_color, camera_transform.rotation, &atlases, &font,
-                &mut metrics, block, render.lod, &lens_tints, &mut mesh_scratch,
-                &mut mesh_pool,
+                &mut metrics, block, render.lod, Visibility::Visible, &lens_tints,
+                &mut mesh_scratch, &mut mesh_pool,
             );
             render.active.insert(block, built);
             built_now += 1;
@@ -692,7 +744,7 @@ pub(crate) fn render_world(
             .incoming
             .blocks
             .iter()
-            .filter(|block| !blocks.contains_key(block))
+            .filter(|block| !blocks.contains_key(*block))
             .count();
         let mut built_now = 0_usize;
         for block in visible_caches.incoming.blocks.iter().copied() {
@@ -706,9 +758,8 @@ pub(crate) fn render_world(
                 &mut commands, &mut meshes, &mut materials, &mut sprite_assets,
                 world, &material, with_color,
                 camera_transform.rotation, &atlases, &font, &mut metrics, block, incoming_lod,
-                &lens_tints, &mut mesh_scratch, &mut mesh_pool,
+                Visibility::Hidden, &lens_tints, &mut mesh_scratch, &mut mesh_pool,
             );
-            commands.entity(built.entity).insert(Visibility::Hidden);
             blocks.insert(block, built);
             built_now += 1;
             missing -= 1;
@@ -740,7 +791,6 @@ pub(crate) fn render_world(
             .map(|children| children.len() as u32)
             .sum();
     }
-
     // Возвращаем изъятые каналы очищенными, но с ёмкостями: иначе HashSet'ы
     // дедупликации (и векторы) аллоцировались бы заново каждый кадр.
     dirty.clear();
@@ -777,23 +827,18 @@ fn ensure_visible(
     let view_center = camera.translation + forward * (-camera.translation.z / forward.z);
     let view_center = view_center.truncate();
     cache.blocks.clear();
-    collect_visible_blocks(
+    let cull = ViewCull::new(camera, half_view, margin, near, far, world_tiles, step);
+    cull.collect(
         0,
         0,
         blocks_per_side,
         blocks_per_side,
-        world_tiles,
-        step,
-        camera,
-        half_view,
-        margin,
-        near,
-        far,
         &mut cache.blocks,
     );
-    // Строим недостающие блоки от центра экрана наружу.
-    cache.blocks.sort_by(|a, b| {
-        block_distance_sq(*a, view_center, step).total_cmp(&block_distance_sq(*b, view_center, step))
+    // Строим недостающие блоки от центра экрана наружу. Ключ кэшируется:
+    // сравнение идёт по целым битам, без повторного `block_distance_sq`.
+    cache.blocks.sort_by_cached_key(|block| {
+        block_distance_sq(*block, view_center, step).to_bits()
     });
     cache.set.clear();
     cache.set.extend(cache.blocks.iter().copied());
@@ -811,17 +856,16 @@ fn build_budget(step: i32) -> usize {
     (TILES_PER_FRAME / (step * step).max(1)).clamp(1, BUILD_BLOCKS_MAX as i32) as usize
 }
 
-/// Пауза между обновлениями dirty-мешей на LOD > 2.
-fn dirty_flush_interval(lod: u32) -> f32 {
-    DIRTY_FLUSH_INTERVAL_SECS[(lod.saturating_sub(3) as usize).min(DIRTY_FLUSH_INTERVAL_SECS.len() - 1)]
-}
-
-/// Сколько dirty-тайлов обработать за одно окно на LOD > 2.
-fn dirty_flush_tiles(lod: u32) -> usize {
+/// Параметры dirty-обновлений для LOD. На LOD ≤ 2 очередь обрабатывается
+/// целиком и сразу; дальше — по таблице.
+fn dirty_flush_rate(lod: u32) -> DirtyFlushRate {
     if lod <= 2 {
-        usize::MAX
+        DirtyFlushRate {
+            interval_secs: 0.0,
+            tiles: usize::MAX,
+        }
     } else {
-        DIRTY_FLUSH_TILES[(lod as usize - 3).min(DIRTY_FLUSH_TILES.len() - 1)]
+        DIRTY_FLUSH_RATES[((lod - 3) as usize).min(DIRTY_FLUSH_RATES.len() - 1)]
     }
 }
 
@@ -974,9 +1018,7 @@ fn rebuild_dirty_scene(
     // LOD-0 правки рельефа случаются часто, аллокация HashSet на каждую —
     // заметный мусор для аллокатора.
     let mut blocks = std::mem::take(&mut scratch.blocks);
-    let mut stale = std::mem::take(&mut scratch.stale);
     blocks.clear();
-    stale.clear();
     blocks.reserve(dirty.len());
     for tile in dirty {
         let block = BlockPos {
@@ -995,9 +1037,17 @@ fn rebuild_dirty_scene(
             blocks.insert(BlockPos { x: block.x, y: block.y + 1 });
         }
     }
-    stale.extend(scene.keys().copied().filter(|pos| blocks.contains(pos)));
 
-    for &pos in &stale {
+    // Видимость задаётся при спавне: блоки incoming-сцены не должны
+    // показываться до промоушена, а отдельный `insert(Visibility::Hidden)`
+    // после сборки — лишняя команда и лишнее прохождение очереди.
+    let visibility = if hidden {
+        Visibility::Hidden
+    } else {
+        Visibility::Visible
+    };
+
+    for pos in blocks.iter().copied() {
         // Fallback-блок — дешёвый placeholder: его заменит incoming-сцена
         // или бюджетная достройка. Полная сборка здесь вернула бы декор
         // старого LOD посреди отдаления (именно это и давало десятки тысяч
@@ -1009,24 +1059,21 @@ fn rebuild_dirty_scene(
             continue;
         }
         let lod = current.lod;
-        if let Some(block) = scene.remove(&pos) {
-            despawn_block(commands, meshes, pool, block);
-            let built = build_block(
-                commands, meshes, materials, sprite_assets, world, material,
-                with_color, camera_rotation, atlases, font, metrics, pos, lod,
-                lens_tints, scratch, pool,
-            );
-            if hidden {
-                commands.entity(built.entity).insert(Visibility::Hidden);
-            }
-            scene.insert(pos, built);
-            metrics.rebuilds += 1;
-        }
+        let Some(old) = scene.remove(&pos) else { continue };
+
+        despawn_block(commands, meshes, pool, old);
+
+        let built = build_block(
+            commands, meshes, materials, sprite_assets, world, material,
+            with_color, camera_rotation, atlases, font, metrics, pos, lod,
+            visibility, lens_tints, scratch, pool,
+        );
+        scene.insert(pos, built);
+        metrics.rebuilds += 1;
+        
     }
     blocks.clear();
-    stale.clear();
     scratch.blocks = blocks;
-    scratch.stale = stale;
 }
 
 /// Обновляет декор (объекты и предметы) блоков с изменёнными тайлами, не
@@ -1152,7 +1199,7 @@ fn refresh_block_decor(
 }
 
 /// Деспавнит сущность блока, возвращает буферы меша в пул и освобождает
-/// сам меш.
+/// сам меш. У fallback-заглушки `mesh` пуст: её меш общий и живёт в кэше.
 pub(crate) fn despawn_block(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
@@ -1166,16 +1213,46 @@ pub(crate) fn despawn_block(
     let Some(handle) = block.mesh else {
         return;
     };
-    // Fallback-меш имеет RenderAssetUsages::RENDER_WORLD: после extraction
-    // атрибуты в MainWorld уже удалены, забирать их в пул нельзя.
-    if block.fallback {
-        meshes.remove(&handle);
-    } else if let Some(mesh) = meshes.remove(&handle) {
-        // RENDER_WORLD-меши после extraction уже без атрибутов: возвращать
-        // в пул нечего.
+    if let Some(mesh) = meshes.remove(&handle) {
+        // RENDER_WORLD-меши после extraction уже без атрибутов: возвращать в пул нечего.
         if mesh.asset_usage.contains(RenderAssetUsages::MAIN_WORLD) {
             pool.reclaim(mesh);
         }
+    }
+}
+
+/// Спавнит сущность блока одним бандлом: базовые компоненты и, если у блока
+/// есть меш, `Mesh3d` с материалом. Один `spawn` вместо `spawn` + два `insert`: 
+/// сущность сразу попадает в целевой архетип, без промежуточных миграций 
+/// (блоков сотни, на переходах LOD — пачки, + ничем не ограниченные fallback-блоки).
+///
+/// `MeshMaterial3d` типизирован материалом, поэтому ветки Lens/Shade разные.
+/// Без меша материал не нужен: рисовать нечего.
+fn spawn_block_entity<'a>(
+    commands: &'a mut Commands,
+    transform: Transform,
+    mesh: Option<&Handle<Mesh>>,
+    material: &TerrainMaterialHandle,
+    visibility: Visibility,
+    aabb: Aabb,
+) -> EntityCommands<'a> {
+    // Границы блока известны из его геометрии (а не из вершин меша), поэтому
+    // `NoAutoAabb` избавляет `calculate_bounds` от обхода всех вершин при
+    // каждой пересборке. `Aabb` задаётся с запасом по высоте и не может
+    // отсечь видимую геометрию.
+    let base = (transform, visibility, TerrainBlock, aabb, NoAutoAabb);
+    match (mesh, material) {
+        (Some(mesh), TerrainMaterialHandle::Lens(handle)) => commands.spawn((
+            base,
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(handle.clone()),
+        )),
+        (Some(mesh), TerrainMaterialHandle::Shade(handle)) => commands.spawn((
+            base,
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(handle.clone()),
+        )),
+        (None, _) => commands.spawn(base),
     }
 }
 
@@ -1194,6 +1271,7 @@ fn build_block(
     metrics: &mut RenderMetrics,
     block: BlockPos,
     lod: u32,
+    visibility: Visibility,
     lens_tints: &HashMap<ChunkPos, [f32; 4]>,
     scratch: &mut BlockMeshScratch,
     pool: &mut MeshBufferPool,
@@ -1211,16 +1289,23 @@ fn build_block(
     });
     metrics.mesh_build_ms += started.elapsed().as_secs_f32() * 1000.0;
     let origin = block_origin(block, step);
+    // Локальные границы меша: [0, step·тайл] по x/y и [0, MAX_WORLD_HEIGHT]
+    // по z. Верхняя граница с запасом: высоты мира ограничены
+    // `MAX_WORLD_HEIGHT`, поэтому отсечения видимой геометрии не будет.
+    let block_size = step as f32 * WORLD_TILE_SIZE;
+    let aabb = Aabb::from_min_max(
+        Vec3::ZERO,
+        Vec3::new(block_size, block_size, MAX_WORLD_HEIGHT),
+    );
 
-    let mut entity = commands.spawn((
+    let mut entity = spawn_block_entity(
+        commands,
         Transform::from_translation(origin),
-        Visibility::default(),
-        TerrainBlock,
-    ));
-    if let Some(handle) = mesh.clone() {
-        entity.insert(Mesh3d(handle));
-        material.insert(&mut entity);
-    }
+        mesh.as_ref(),
+        material,
+        visibility,
+        aabb,
+    );
     // Объекты рисуются только вплотную к камере: дальше они мельче ячейки
     // сетки, а их количество на большой карте растёт квадратично.
     let decor_meshes = if decor_visible_at(lod) {
@@ -1241,21 +1326,34 @@ fn build_block(
 }
 
 fn block_has_lens_tint(block: BlockPos, step: i32, tints: &HashMap<ChunkPos, [f32; 4]>) -> bool {
-    let chunks_per_block = step / CHUNK_SIZE as i32;
+    let chunks_per_block = (step / CHUNK_SIZE as i32).max(1);
     let chunk_x0 = (block.x * step).div_euclid(CHUNK_SIZE as i32);
     let chunk_y0 = (block.y * step).div_euclid(CHUNK_SIZE as i32);
-    (0..chunks_per_block).any(|y| {
-        (0..chunks_per_block).any(|x| {
-            tints.contains_key(&ChunkPos {
-                x: (chunk_x0 + x) as u32,
-                y: (chunk_y0 + y) as u32,
+    let chunk_x1 = chunk_x0 + chunks_per_block;
+    let chunk_y1 = chunk_y0 + chunks_per_block;
+    if tints.len() < (chunks_per_block * chunks_per_block) as usize {
+        // Ключей меньше, чем ячеек блока: обойти сами ключи дешевле, чем
+        // делать хэш-поиск на каждую ячейку.
+        tints.keys().any(|chunk| {
+            let x = chunk.x as i32;
+            let y = chunk.y as i32;
+            x >= chunk_x0 && x < chunk_x1 && y >= chunk_y0 && y < chunk_y1
+        })
+    } else {
+        (0..chunks_per_block).any(|y| {
+            (0..chunks_per_block).any(|x| {
+                tints.contains_key(&ChunkPos {
+                    x: (chunk_x0 + x) as u32,
+                    y: (chunk_y0 + y) as u32,
+                })
             })
         })
-    })
+    }
 }
 
 fn build_fallback_block(
     commands: &mut Commands,
+    render: &mut TerrainRender,
     meshes: &mut Assets<Mesh>,
     world: &World,
     material: &TerrainMaterialHandle,
@@ -1266,20 +1364,41 @@ fn build_fallback_block(
     counts: &mut Vec<u32>,
 ) -> BuiltBlock {
     let step = block_tiles_for_lod(lod);
-    let mesh = build_fallback_block_mesh(world, block, step, with_color, tile_uv, counts)
-        .map(|mesh| meshes.add(mesh));
-    let mut entity = commands.spawn((
-        Transform::from_translation(block_origin(block, step)),
+    let surface = fallback_block_surface(world, block, step, counts);
+    // Меш общий на вид тайла (единичный квад), поэтому в `BuiltBlock::mesh`
+    // его нет: `despawn_block` не должен удалять ассет из кэша.
+    let mesh = surface.as_ref().map(|surface| {
+        render
+            .fallback_quads
+            .handle(meshes, surface.index, with_color, tile_uv)
+    });
+    // Размер и высота заглушки — в Transform: сам меш единичный.
+    let transform = match &surface {
+        Some(surface) => Transform::from_translation(
+            block_origin(block, step) + Vec3::Z * surface.elevation,
+        )
+        .with_scale(Vec3::new(
+            surface.width_tiles * WORLD_TILE_SIZE,
+            surface.height_tiles * WORLD_TILE_SIZE,
+            1.0,
+        )),
+        None => Transform::from_translation(block_origin(block, step)),
+    };
+    // Fallback-блок всегда принадлежит активной сцене: видимость по умолчанию
+    // (`Inherited` для root-сущности = видима).
+    // Заглушка — единичный квад [0,1]² на z = 0; масштаб задаёт Transform.
+    let aabb = Aabb::from_min_max(Vec3::ZERO, Vec3::new(1.0, 1.0, 0.0));
+    let entity = spawn_block_entity(
+        commands,
+        transform,
+        mesh.as_ref(),
+        material,
         Visibility::default(),
-        TerrainBlock,
-    ));
-    if let Some(handle) = mesh.clone() {
-        entity.insert(Mesh3d(handle));
-        material.insert(&mut entity);
-    }
+        aabb,
+    );
     BuiltBlock {
         entity: entity.id(),
-        mesh,
+        mesh: None,
         decor_meshes: Vec::new(),
         // LOD fallback-блока — реальный LOD сетки: по нему выводится размер
         // блока (шаг) и решается, нужна ли полная пересборка.
@@ -1288,14 +1407,21 @@ fn build_fallback_block(
     }
 }
 
-fn build_fallback_block_mesh(
+/// Данные плоской заглушки блока, не зависящие от меша: доминирующий вид
+/// тайла, средняя высота и размер участка у края мира.
+struct FallbackSurface {
+    index: u8,
+    elevation: f32,
+    width_tiles: f32,
+    height_tiles: f32,
+}
+
+fn fallback_block_surface(
     world: &World,
     block: BlockPos,
     step: i32,
-    with_color: bool,
-    tile_uv: &[[f32; 4]],
     counts: &mut Vec<u32>,
-) -> Option<Mesh> {
+) -> Option<FallbackSurface> {
     let sample_step = (step / 8).max(1);
     let base_x = block.x * step;
     let base_y = block.y * step;
@@ -1320,39 +1446,45 @@ fn build_fallback_block_mesh(
             }
         }
     }
-    let kind = kind_for_atlas_index(dominant_atlas_index(counts)?)?;
-    let index = tile_atlas_index(kind)?;
-    let elevation = height_to_world(cell_height(world, base_x, base_y, step, world_tiles));
-    let width_tiles = (world_tiles - base_x).clamp(0, step) as f32;
-    let height_tiles = (world_tiles - base_y).clamp(0, step) as f32;
-    let points = [
-        [0.0, 0.0, elevation],
-        [width_tiles * WORLD_TILE_SIZE, 0.0, elevation],
-        [
-            width_tiles * WORLD_TILE_SIZE,
-            height_tiles * WORLD_TILE_SIZE,
-            elevation,
-        ],
-        [0.0, height_tiles * WORLD_TILE_SIZE, elevation],
-    ];
+    // `dominant_atlas_index` уже возвращает индекс атласа: обратное
+    // превращение в `TileType` и снова в индекс было лишним round-trip.
+    let index = dominant_atlas_index(counts)?;
+    Some(FallbackSurface {
+        index,
+        elevation: height_to_world(cell_height(world, base_x, base_y, step, world_tiles)),
+        width_tiles: (world_tiles - base_x).clamp(0, step) as f32,
+        height_tiles: (world_tiles - base_y).clamp(0, step) as f32,
+    })
+}
+
+/// Единичный квад заглушки: UV вида тайла, `UV_1 = [0,1]` (верхняя грань,
+/// контактная тень выключена). Масштаб и высота задаются Transform'ом.
+fn fallback_quad_mesh(index: u8, with_color: bool, tile_uv: &[[f32; 4]]) -> Mesh {
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::RENDER_WORLD,
     );
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, points.to_vec());
+    mesh.insert_attribute(
+        Mesh::ATTRIBUTE_POSITION,
+        vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ],
+    );
     if with_color {
-        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0; 4]; points.len()]);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0; 4]; 4]);
     }
     mesh.insert_attribute(
         Mesh::ATTRIBUTE_UV_0,
         atlas_uv_coordinates(tile_uv[index as usize]).to_vec(),
     );
-    // Верхняя грань: wall_t = 1, контактная тень выключена.
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, vec![[0.0, 1.0]; points.len()]);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, vec![[0.0, 1.0]; 4]);
     mesh.insert_indices(Indices::U16([0, 1, 2, 0, 2, 3].into()));
     // Нормали не считаем: материал terrain unlit (см. ensure_ground_material),
     // шейдер без атрибута нормали компилируется без VERTEX_NORMALS.
-    Some(mesh)
+    mesh
 }
 
 /// Сколько блоков по стороне нужно для мира из `tiles` тайлов.
@@ -1360,100 +1492,143 @@ fn blocks_per_side(tiles: i32, step: i32) -> i32 {
     (tiles + step - 1) / step
 }
 
-fn collect_visible_blocks(
-    bx0: i32,
-    by0: i32,
-    bx1: i32,
-    by1: i32,
-    world_tiles: i32,
-    step: i32,
-    camera: &Transform,
+/// Предпосчитанные данные отсечения видимой области. Оси камеры и границы
+/// вида одинаковы для всех узлов квадродерева, поэтому считаются один раз
+/// на `ensure_visible`.
+struct ViewCull {
+    cam: Vec3,
+    right: Vec3,
+    up: Vec3,
+    forward: Vec3,
+    /// Покомпонентные `abs` осей: полуразмер AABB проецируется ими без выбора углов.
+    right_abs: Vec3,
+    up_abs: Vec3,
+    forward_abs: Vec3,
     half_view: Vec2,
     margin: f32,
     near: f32,
     far: f32,
-    visible: &mut Vec<BlockPos>,
-) {
-    if bx0 >= bx1 || by0 >= by1 || !block_region_intersects_view( bx0, by0, bx1, by1, world_tiles, step, camera, half_view, margin, near, far ) {
-        return;
-    }
-    if bx1 - bx0 == 1 && by1 - by0 == 1 {
-        visible.push(BlockPos { x: bx0, y: by0 });
-        return;
-    }
-
-    let mid_x = bx0 + (bx1 - bx0 + 1) / 2;
-    let mid_y = by0 + (by1 - by0 + 1) / 2;
-    let x_ranges = if bx1 - bx0 > 1 {
-        [(bx0, mid_x), (mid_x, bx1)]
-    } else {
-        [(bx0, bx1), (bx1, bx1)]
-    };
-    let y_ranges = if by1 - by0 > 1 {
-        [(by0, mid_y), (mid_y, by1)]
-    } else {
-        [(by0, by1), (by1, by1)]
-    };
-
-    for (x0, x1) in x_ranges {
-        for (y0, y1) in y_ranges {
-            collect_visible_blocks(
-                x0, y0, x1, y1, world_tiles, step, camera, half_view, margin, near, far, visible,
-            );
-        }
-    }
+    world_tiles: i32,
+    step: i32,
 }
 
-fn block_region_intersects_view(
-    bx0: i32,
-    by0: i32,
-    bx1: i32,
-    by1: i32,
-    world_tiles: i32,
-    step: i32,
-    camera: &Transform,
-    half_view: Vec2,
-    margin: f32,
-    near: f32,
-    far: f32,
-) -> bool {
-    let min = Vec3::new(
-        (bx0 * step) as f32 * WORLD_TILE_SIZE,
-        (by0 * step) as f32 * WORLD_TILE_SIZE,
-        0.0,
-    );
-    let max = Vec3::new(
-        (bx1 * step).min(world_tiles) as f32 * WORLD_TILE_SIZE,
-        (by1 * step).min(world_tiles) as f32 * WORLD_TILE_SIZE,
-        MAX_WORLD_HEIGHT,
-    );
-    let camera_position = camera.translation;
-    let rotation = camera.rotation;
-    let right = rotation * Vec3::X;
-    let up = rotation * Vec3::Y;
-    let forward = rotation * -Vec3::Z;
+impl ViewCull {
+    fn new(
+        camera: &Transform,
+        half_view: Vec2,
+        margin: f32,
+        near: f32,
+        far: f32,
+        world_tiles: i32,
+        step: i32,
+    ) -> Self {
+        let right = camera.rotation * Vec3::X;
+        let up = camera.rotation * Vec3::Y;
+        let forward = camera.rotation * -Vec3::Z;
+        Self {
+            cam: camera.translation,
+            right,
+            up,
+            forward,
+            right_abs: right.abs(),
+            up_abs: up.abs(),
+            forward_abs: forward.abs(),
+            half_view,
+            margin,
+            near,
+            far,
+            world_tiles,
+            step,
+        }
+    }
+    /// Проекция AABB участка на ось камеры: `(low, high)`. Центр и
+    /// полуразмер дают тот же диапазон, что выбор min/max по знаку оси,
+    /// но без ветвлений.
+    fn projected(&self, axis: Vec3, axis_abs: Vec3, offset: Vec3, half: Vec3) -> (f32, f32) {
+        let mid = axis.dot(offset);
+        let radius = axis_abs.dot(half);
+        (mid - radius, mid + radius)
+    }
 
-    let projected_range = |axis: Vec3| {
-        let low = axis.x * if axis.x >= 0.0 { min.x } else { max.x }
-            + axis.y * if axis.y >= 0.0 { min.y } else { max.y }
-            + axis.z * if axis.z >= 0.0 { min.z } else { max.z }
-            - axis.dot(camera_position);
-        let high = axis.x * if axis.x >= 0.0 { max.x } else { min.x }
-            + axis.y * if axis.y >= 0.0 { max.y } else { min.y }
-            + axis.z * if axis.z >= 0.0 { max.z } else { min.z }
-            - axis.dot(camera_position);
-        (low, high)
-    };
-    let (screen_left, screen_right) = projected_range(right);
-    let (screen_bottom, screen_top) = projected_range(up);
-    let (depth_near, depth_far) = projected_range(forward);
+    /// Пересечение участка с видом и признак «целиком внутри». Второй флаг
+    /// позволяет добавить весь прямоугольник без обхода потомков.
+    fn region(&self, bx0: i32, by0: i32, bx1: i32, by1: i32) -> (bool, bool) {
+        let min = Vec3::new(
+            (bx0 * self.step) as f32 * WORLD_TILE_SIZE,
+            (by0 * self.step) as f32 * WORLD_TILE_SIZE,
+            0.0,
+        );
+        let max = Vec3::new(
+            (bx1 * self.step).min(self.world_tiles) as f32 * WORLD_TILE_SIZE,
+            (by1 * self.step).min(self.world_tiles) as f32 * WORLD_TILE_SIZE,
+            MAX_WORLD_HEIGHT,
+        );
+        let center = (min + max) * 0.5;
+        let half = (max - min) * 0.5;
+        let offset = center - self.cam;
 
-    screen_right >= -half_view.x - margin
-        && screen_left <= half_view.x + margin
-        && screen_top >= -half_view.y - margin
-        && screen_bottom <= half_view.y + margin
-        && depth_far >= near
-        && depth_near <= far
+        let (screen_left, screen_right) = self.projected(self.right, self.right_abs, offset, half);
+        let (screen_bottom, screen_top) = self.projected(self.up, self.up_abs, offset, half);
+        let (depth_near, depth_far) = self.projected(self.forward, self.forward_abs, offset, half);
+
+        let left = -self.half_view.x - self.margin;
+        let right = self.half_view.x + self.margin;
+        let bottom = -self.half_view.y - self.margin;
+        let top = self.half_view.y + self.margin;
+
+        let intersects = screen_right >= left
+            && screen_left <= right
+            && screen_top >= bottom
+            && screen_bottom <= top
+            && depth_far >= self.near
+            && depth_near <= self.far;
+        let fully_inside = screen_left >= left
+            && screen_right <= right
+            && screen_bottom >= bottom
+            && screen_top <= top
+            && depth_near >= self.near
+            && depth_far <= self.far;
+        (intersects, fully_inside)
+    }
+
+    fn collect(&self, bx0: i32, by0: i32, bx1: i32, by1: i32, visible: &mut Vec<BlockPos>) {
+        if bx0 >= bx1 || by0 >= by1 {
+            return;
+        }
+        let (intersects, fully_inside) = self.region(bx0, by0, bx1, by1);
+        if !intersects {
+            return;
+        }
+        // Участок целиком в виде — все его блоки видимы, обход не нужен.
+        if fully_inside {
+            for by in by0..by1 {
+                for bx in bx0..bx1 {
+                    visible.push(BlockPos { x: bx, y: by });
+                }
+            }
+            return;
+        }
+        if bx1 - bx0 == 1 && by1 - by0 == 1 {
+            visible.push(BlockPos { x: bx0, y: by0 });
+            return;
+        }
+
+        let mid_x = bx0 + (bx1 - bx0 + 1) / 2;
+        let mid_y = by0 + (by1 - by0 + 1) / 2;
+        // Пустые диапазоны (сторона 1) не рекурсируют: их проверка заведомо
+        // дала бы false.
+        for (x0, x1) in [(bx0, mid_x), (mid_x, bx1)] {
+            if x0 >= x1 {
+                continue;
+            }
+            for (y0, y1) in [(by0, mid_y), (mid_y, by1)] {
+                if y0 >= y1 {
+                    continue;
+                }
+                self.collect(x0, y0, x1, y1, visible);
+            }
+        }
+    }
 }
 
 /// Начало блока в координатах 3D-сетки. `step` — сторона блока в тайлах
@@ -1520,14 +1695,18 @@ pub(crate) fn lod_transition_for(
 #[derive(Default)]
 pub(crate) struct BlockMeshScratch {
     counts: Vec<u32>,
-    kinds: Vec<Option<TileType>>,
-    /// Высоты ячеек блока (в уровнях 0..255), параллельно `kinds`.
-    heights: Vec<u8>,
+    /// Индекс атласа ячейки (`tile_atlas_index`), `None` — пусто/не рисуется.
+    /// Хранится сразу индексом: второй проход не гоняет его через `TileType`.
+    kinds: Vec<Option<u8>>,
+    /// Высоты ячеек блока в мировых единицах с рамкой по левому/нижнему краю:
+    /// `stride = cells + 1`, ячейка `(cx, cy)` лежит в
+    /// `(cy + 1) * stride + (cx + 1)`. Рамка заранее хранит высоту соседа за
+    /// границей блока (море/пусто/рельеф), чтобы горячий проход не ходил в
+    /// мир повторно. Угол рамки не используется.
+    elev: Vec<f32>,
     /// Множество затронутых блоков при dirty-перестройке (не выделяется
     /// на каждую правку тайла).
     blocks: HashSet<BlockPos>,
-    /// Буфер списка блоков для удаления/перестройки.
-    stale: Vec<BlockPos>,
 }
 
 /// Пул вершинных буферов terrain-мешей. `Mesh` владеет своими `Vec`, поэтому
@@ -1648,6 +1827,7 @@ pub(crate) fn build_block_mesh_cached(
     // полную копию вершин — на большой карте это десятки и сотни МБ.
     let keep_main = with_color || lod == 0;
     let cells = (step >> lod) as usize;
+    let stride = cells + 1;
     let cell_tiles = 1_i32 << lod;
     let world_tiles = world.size.tiles() as i32;
     let base_x = block.x * step;
@@ -1659,21 +1839,91 @@ pub(crate) fn build_block_mesh_cached(
     scratch.counts.resize(tile_kinds, 0);
     scratch.kinds.clear();
     scratch.kinds.resize(cells * cells, None);
-    scratch.heights.clear();
-    scratch.heights.resize(cells * cells, 0);
+    scratch.elev.clear();
+    scratch.elev.resize(stride * stride, 0.0);
     let counts = &mut scratch.counts;
     let kinds = &mut scratch.kinds;
-    let heights = &mut scratch.heights;
+    let elev = &mut scratch.elev;
 
-    for cy in 0..cells {
-        for cx in 0..cells {
-            let x0 = base_x + cx as i32 * cell_tiles;
-            let y0 = base_y + cy as i32 * cell_tiles;
-            let idx = cy * cells + cx;
-            let (kind, height) = cell_surface(world, x0, y0, cell_tiles, world_tiles, counts);
-            kinds[idx] = kind;
-            heights[idx] = height;
+    // LOD 0: блок ровно совпадает с чанком (16×16), значит индексы ячеек
+    // совпадают с линейными индексами тайлов чанка. Пер-ячеечный
+    // `cell_surface` (поиск чанка, проверки границ, `counts.fill` по всем
+    // видам и `dominant_atlas_index`) для 256 ячеек-однотайловок — лишняя
+    // работа, а LOD 0 пересобирается чаще всех.
+    const _: () = assert!(LOD0_BLOCK_TILES == CHUNK_SIZE as i32);
+    let chunk_aligned = lod == 0
+        && step == LOD0_BLOCK_TILES
+        && base_x >= 0  &&  base_y >= 0
+        && base_x + step <= world_tiles  &&  base_y + step <= world_tiles;
+
+    // Высота ячейки в мировых единицах; пустая ячейка — 0.0 (в стенках она
+    // не участвует, но как сосед даёт нулевую высоту).
+    let elevation_of = |index: Option<u8>, height: u8| {
+        if index.is_some() {
+            height_to_world(height)
+        } else {
+            0.0
         }
+    };
+
+    if chunk_aligned {
+        // Мир выровнен на чанк (`WorldSize`), поэтому блок целиком внутри
+        // мира — это ровно один существующий чанк.
+        let chunk = world.chunk(ChunkPos {
+            x: block.x as u32,
+            y: block.y as u32,
+        });
+        // `get` у `TerrainTiles`/`Heightmap` корректно отдаёт и `Uniform`
+        // (см. chunk.rs/heightmap.rs), поэтому оба пути безопасны.
+        if let (TerrainTiles::Uniform(kind), Some(height)) = (&chunk.terrain, chunk.heights.uniform_value()) {
+            let index = tile_atlas_index(*kind);
+            kinds.fill(index);
+            let elevation = elevation_of(index, height);
+            for cy in 0..cells {
+                let row = (cy + 1) * stride + 1;
+                elev[row..row + cells].fill(elevation);
+            }
+        } else {
+            for cy in 0..cells {
+                for cx in 0..cells {
+                    let idx = cy * cells + cx;
+                    let index = tile_atlas_index(chunk.terrain.get(idx));
+                    kinds[idx] = index;
+                    elev[(cy + 1) * stride + cx + 1] = elevation_of(index, chunk.heights.get(idx));
+                }
+            }
+        }
+    } else {
+        for cy in 0..cells {
+            for cx in 0..cells {
+                let x0 = base_x + cx as i32 * cell_tiles;
+                let y0 = base_y + cy as i32 * cell_tiles;
+                let (index, height) = cell_surface(world, x0, y0, cell_tiles, world_tiles, counts);
+                kinds[cy * cells + cx] = index;
+                elev[(cy + 1) * stride + cx + 1] = elevation_of(index, height);
+            }
+        }
+    }
+    // Рамка: левый столбец (cx = −1) и нижняя строка (cy = −1).
+    for cy in 0..cells {
+        elev[(cy + 1) * stride] = border_elevation(
+            world,
+            base_x - cell_tiles,
+            base_y + cy as i32 * cell_tiles,
+            cell_tiles,
+            world_tiles,
+            counts,
+        );
+    }
+    for cx in 0..cells {
+        elev[cx + 1] = border_elevation(
+            world,
+            base_x + cx as i32 * cell_tiles,
+            base_y - cell_tiles,
+            cell_tiles,
+            world_tiles,
+            counts,
+        );
     }
     // Буферы берутся из пула: при пересборке блоков их ёмкость переходит
     // от удалённых мешей, а не выделяется заново. Мешам без MainWorld-копии
@@ -1695,10 +1945,29 @@ pub(crate) fn build_block_mesh_cached(
     uv_b.clear();
     indices.clear();
     colors.clear();
-    positions.reserve(cells * cells * 4);
-    uvs.reserve(cells * cells * 4);
-    uv_b.reserve(cells * cells * 4);
-    indices.reserve(cells * cells * 6);
+    // Точный размер буферов: без него Vec растёт реаллокациями (квад на
+    // ячейку + до двух стенок), а при сборке новой сцены пул почти пуст.
+    let mut quads = 0_usize;
+    for cy in 0..cells {
+        for cx in 0..cells {
+            if kinds[cy * cells + cx].is_none() {
+                continue;
+            }
+            let idx = (cy + 1) * stride + cx + 1;
+            let elevation = elev[idx];
+            quads += 1;
+            if elev[idx - 1] < elevation {
+                quads += 1;
+            }
+            if elev[idx - stride] < elevation {
+                quads += 1;
+            }
+        }
+    }
+    positions.reserve(quads * 4);
+    uvs.reserve(quads * 4);
+    uv_b.reserve(quads * 4);
+    indices.reserve(quads * 6);
     let mut push_quad = |points: [[f32; 3]; 4], texture_uvs: [[f32; 2]; 4], is_wall: bool| {
         let base = positions.len() as u16;
         positions.extend(points);
@@ -1717,20 +1986,15 @@ pub(crate) fn build_block_mesh_cached(
     };
     for cy in 0..cells {
         for cx in 0..cells {
-            let cell_index = cy * cells + cx;
-            let Some(kind) = kinds[cell_index] else {
+            let Some(index) = kinds[cy * cells + cx] else {
                 continue;
             };
-            let Some(index) = tile_atlas_index(kind) else {
-                continue;
-            };
-            let x0 = (base_x + cx as i32 * cell_tiles) as f32;
-            let y0 = (base_y + cy as i32 * cell_tiles) as f32;
+            let cell_elev = (cy + 1) * stride + cx + 1;
+            let elevation = elev[cell_elev];
             let lx0 = cx as f32 * cell_tiles as f32;
             let ly0 = cy as f32 * cell_tiles as f32;
             let lx1 = lx0 + cell_tiles as f32;
             let ly1 = ly0 + cell_tiles as f32;
-            let elevation = height_to_world(heights[cell_index]);
             let top_uv = atlas_uv_coordinates(tile_uv[index as usize]);
 
             push_quad(
@@ -1743,54 +2007,14 @@ pub(crate) fn build_block_mesh_cached(
                 top_uv,
                 false,
             );
-
             // Очень низкие стенки (< 0.3 тайла) заливаем основным цветом
-            // тайла: текстура на такой высоте всё равно не читается, а
-            // выборка одного текселя дешевле растянутого атласа.
-            let solid_uv = {
-                let [u0, v0, u1, v1] = tile_uv[index as usize];
-                let center = [(u0 + u1) * 0.5, (v0 + v1) * 0.5];
-                [center; 4]
-            };
-
-            let edges = [
-                (cx as i32 - 1, cy as i32, x0 as i32 - cell_tiles, y0 as i32, 0_u8),
-                (cx as i32, cy as i32 - 1, x0 as i32, y0 as i32 - cell_tiles, 2),
-            ];
-            for (nx, ny, neighbor_x, neighbor_y, edge) in edges {
-                let inside_block = nx >= 0 && ny >= 0 && nx < cells as i32 && ny < cells as i32;
-                let neighbor_elevation = if inside_block {
-                    let neighbor_index = ny as usize * cells + nx as usize;
-                    if kinds[neighbor_index].is_some() {
-                        height_to_world(heights[neighbor_index])
-                    } else {
-                        0.0
-                    }
-                } else {
-                    // За краем мира — уровень моря: у берега не появляется
-                    // искусственный обрыв высотой в целый тайл.
-                    let inside_world = neighbor_x < world_tiles
-                        && neighbor_y < world_tiles
-                        && neighbor_x + cell_tiles > 0
-                        && neighbor_y + cell_tiles > 0;
-                    if !inside_world {
-                        super::isometric::SEA_WORLD_HEIGHT
-                    } else {
-                        let (neighbor_kind, neighbor_height) = cell_surface(
-                            world,
-                            neighbor_x,
-                            neighbor_y,
-                            cell_tiles,
-                            world_tiles,
-                            counts,
-                        );
-                        if neighbor_kind.is_some() {
-                            height_to_world(neighbor_height)
-                        } else {
-                            0.0
-                        }
-                    }
-                };
+            // тайла: выборка одного текселя дешевле растянутого атласа. UV центра
+            // считаем лениво — у большинства ячеек плоских стенок нет.
+            // Соседи уже посчитаны в рамке: левый (col −1) и нижний (row −1).
+            for (neighbor_elevation, edge) in [
+                (elev[cell_elev - 1], 0_u8),
+                (elev[cell_elev - stride], 2),
+            ] {
                 if neighbor_elevation >= elevation {
                     continue;
                 }
@@ -1809,7 +2033,9 @@ pub(crate) fn build_block_mesh_cached(
                     ],
                 };
                 let wall_uv = if elevation - neighbor_elevation < FLAT_WALL_MAX_WORLD {
-                    solid_uv
+                    let [u0, v0, u1, v1] = tile_uv[index as usize];
+                    let center = [(u0 + u1) * 0.5, (v0 + v1) * 0.5];
+                    [center; 4]
                 } else {
                     top_uv
                 };
@@ -1852,11 +2078,10 @@ pub(crate) fn build_block_mesh_cached(
         colors.resize(vertex_count, [1.0; 4]);
         mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
     } else if !colors.is_empty() {
-        // Буфер цвета не понадобился — возвращаем его в пул.
-        pool.give(MeshBuffers {
-            colors,
-            ..default()
-        });
+        // Цветовой буфер не понадобился. Не кладём его в пул в обёртке с
+        // пустыми позициями: следующий `take` (LIFO) получил бы бесполезный
+        // набор и аллоцировал positions/uvs заново. Просто отпускаем.
+        drop(colors);
     }
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, uv_b);
@@ -1885,14 +2110,8 @@ pub(crate) fn set_block_lens_colors(
     let block_y = (block.y * step) as f32;
     let mut colors = Vec::with_capacity(positions.len());
     for quad in positions.as_chunks::<4>().0 {
-        let center_x = quad.iter().map(|point| point[0]).sum::<f32>()
-            / (4.0 * WORLD_TILE_SIZE)
-            + block_x
-            + 1e-4;
-        let center_y = quad.iter().map(|point| point[1]).sum::<f32>()
-            / (4.0 * WORLD_TILE_SIZE)
-            + block_y
-            + 1e-4;
+        let center_x = quad.iter().map(|point| point[0]).sum::<f32>() / (4.0 * WORLD_TILE_SIZE) + block_x + 1e-4;
+        let center_y = quad.iter().map(|point| point[1]).sum::<f32>() / (4.0 * WORLD_TILE_SIZE) + block_y + 1e-4;
         let tile = TilePos {
             x: center_x.floor() as i32,
             y: center_y.floor() as i32,
@@ -1917,33 +2136,57 @@ fn atlas_uv_coordinates(uv: [f32; 4]) -> [[f32; 2]; 4] {
 /// каждую плоскую заглушку. Для заглушки достаточно сетки 8×8 по участку.
 /// За пределами мира — уровень моря, чтобы у края не появлялся обрыв.
 fn cell_height(world: &World, x0: i32, y0: i32, cell: i32, world_tiles: i32) -> u8 {
-    // На ближних LOD (блок 16/32 тайла) высота точная — заглушка стоит
-    // считанные кадры и «прыжок» был бы заметен; дальше достаточно сетки 8×8.
-    let sample = if cell > 32 { cell / 8 } else { 1 };
+    let sample = if cell > 32 { (cell / 8) as usize } else { 1 };
     let mut sum = 0_u32;
     let mut count = 0_u32;
-    for y in 0..cell {
-        for x in 0..cell {
-            if sample > 1 && (x % sample != 0 || y % sample != 0) {
-                continue;
-            }
-            let tile = TilePos { x: x0 + x, y: y0 + y };
-            if tile.x < 0 || tile.y < 0 || tile.x >= world_tiles || tile.y >= world_tiles {
-                continue;
-            }
-            if let Some(height) = world.height(tile) {
-                sum += u32::from(height);
+    for y in (0..cell).step_by(sample) {
+        let ty = y0 + y;
+        if ty < 0 || ty >= world_tiles { continue; }
+        for x in (0..cell).step_by(sample) {
+            let tx = x0 + x;
+            if tx < 0 || tx >= world_tiles { continue; }
+            if let Some(h) = world.height(TilePos { x: tx, y: ty }) {
+                sum += u32::from(h);
                 count += 1;
             }
         }
     }
     sum.checked_div(count)
-        .map(|average| average as u8)
+        .map(|a| a as u8)
         .unwrap_or(crate::simulation::SEA_LEVEL)
 }
-/// Вид и средняя высота ячейки LOD. Оба слоя читаются одним проходом:
-/// на дальних LOD это вдвое меньше чтений тайлов, чем два независимых
-/// обхода (`cell_kind` + `cell_height`). За пределами мира высота — море.
+
+/// Высота соседа за границей блока: за краем мира — уровень моря, пустая
+/// ячейка — 0.0, иначе средняя высота участка.
+fn border_elevation(
+    world: &World,
+    x0: i32,
+    y0: i32,
+    cell: i32,
+    world_tiles: i32,
+    counts: &mut [u32],
+) -> f32 {
+    let inside_world = x0 < world_tiles
+        && y0 < world_tiles
+        && x0 + cell > 0
+        && y0 + cell > 0;
+    if !inside_world {
+        return super::isometric::SEA_WORLD_HEIGHT;
+    }
+    let (index, height) = cell_surface(world, x0, y0, cell, world_tiles, counts);
+    if index.is_some() {
+        height_to_world(height)
+    } else {
+        0.0
+    }
+}
+
+/// Индекс атласа и средняя высота ячейки LOD. Оба слоя читаются одним
+/// проходом: на дальних LOD это вдвое меньше чтений тайлов, чем два
+/// независимых обхода (`cell_kind` + `cell_height`). За пределами мира
+/// высота — море. Возвращается именно индекс атласа, а не `TileType`:
+/// второй проход сборки меша рисует по индексу, и промежуточный тип был
+/// бы лишним round-trip'ом на каждую ячейку.
 fn cell_surface(
     world: &World,
     x0: i32,
@@ -1951,68 +2194,94 @@ fn cell_surface(
     cell: i32,
     world_tiles: i32,
     counts: &mut [u32],
-) -> (Option<TileType>, u8) {
+) -> (Option<u8>, u8) {
     let chunk_side = CHUNK_SIZE as i32;
     // Ячейка LOD 0–4 (1–16 тайлов) целиком лежит в одном чанке: берём
     // `TerrainTiles`/`Heightmap` один раз и читаем тайлы напрямую.
     if cell <= chunk_side
-        && x0 >= 0
-        && y0 >= 0
-        && x0 + cell <= world_tiles
-        && y0 + cell <= world_tiles
-        && x0.rem_euclid(chunk_side) + cell <= chunk_side
-        && y0.rem_euclid(chunk_side) + cell <= chunk_side
+        && x0 >= 0  &&  y0 >= 0
+        && x0 + cell <= world_tiles  &&  y0 + cell <= world_tiles
+        && x0 % chunk_side + cell <= chunk_side  &&  y0 % chunk_side + cell <= chunk_side
     {
-        let cpos = ChunkPos {
-            x: x0.div_euclid(chunk_side) as u32,
-            y: y0.div_euclid(chunk_side) as u32,
-        };
-        let chunk = world.chunk(cpos);
-        let local_x = x0.rem_euclid(chunk_side) as usize;
-        let local_y = y0.rem_euclid(chunk_side) as usize;
+        // После проверки границ координаты неотрицательны: беззнаковые
+        // деление/остаток на степень двойки компилируются в сдвиг и маску.
+        let wx = x0 as u32;
+        let wy = y0 as u32;
+        let chunk_size = CHUNK_SIZE as u32;
+        let chunk = world.chunk(ChunkPos {
+            x: wx / chunk_size,
+            y: wy / chunk_size,
+        });
+        let local_x = (wx % chunk_size) as usize;
+        let local_y = (wy % chunk_size) as usize;
+        let height_uniform = chunk.heights.uniform_value();
+
+        // Ячейка из одного тайла (LOD 0 и соседние клетки по краю блока):
+        // счётчики видов и выбор доминанты не нужны — сразу индекс атласа.
+        if cell == 1 {
+            let idx = local_y * CHUNK_SIZE + local_x;
+            let height = height_uniform.unwrap_or_else(|| chunk.heights.get(idx));
+            return (tile_atlas_index(chunk.terrain.get(idx)), height);
+        }
         let terrain_uniform = match &chunk.terrain {
             TerrainTiles::Uniform(kind) => Some(*kind),
             TerrainTiles::Full(_) => None,
         };
-        let height_uniform = chunk.heights.uniform_value();
-
         if let (Some(kind), Some(height)) = (terrain_uniform, height_uniform) {
-            return (tile_atlas_index(kind).map(|_| kind), height);
+            return (tile_atlas_index(kind), height);
         }
         if let Some(kind) = terrain_uniform {
             // Вид один на всю ячейку; нужна только средняя высота.
+            let width = cell as usize;
             let mut sum = 0_u32;
-            for y in 0..cell as usize {
-                let row = (local_y + y) * chunk_side as usize;
-                for x in 0..cell as usize {
-                    sum += u32::from(chunk.heights.get(row + local_x + x));
+            match &chunk.heights {
+                Heightmap::Uniform(height) => return (tile_atlas_index(kind), *height),
+                Heightmap::Full(tiles) => {
+                    for y in 0..width {
+                        let row = (local_y + y) * CHUNK_SIZE + local_x;
+                        for &value in &tiles[row..row + width] {
+                            sum += u32::from(value);
+                        }
+                    }
                 }
             }
-            let count = (cell * cell) as u32;
-            return (tile_atlas_index(kind).map(|_| kind), (sum / count.max(1)) as u8);
+            return (
+                tile_atlas_index(kind),
+                (sum / (width * width) as u32) as u8,
+            );
         }
 
+        // Вид неоднородный. Читаем срезы `Full`-слоёв напрямую: `get` в
+        // цикле делал match и проверку границ на каждый тайл.
+        let TerrainTiles::Full(kind_tiles) = &chunk.terrain else {
+            unreachable!("terrain is Full after the uniform branch");
+        };
+        let width = cell as usize;
         counts.fill(0);
-        let mut sum = 0_u32;
-        let mut count = 0_u32;
-        let need_heights = height_uniform.is_none();
-        for y in 0..cell as usize {
-            let row = (local_y + y) * chunk_side as usize;
-            for x in 0..cell as usize {
-                let idx = row + local_x + x;
-                let kind = chunk.terrain.get(idx);
+        for y in 0..width {
+            let row = (local_y + y) * CHUNK_SIZE + local_x;
+            for &kind in &kind_tiles[row..row + width] {
                 if let Some(index) = tile_atlas_index(kind) {
                     counts[index as usize] += 1;
                 }
-                if need_heights {
-                    sum += u32::from(chunk.heights.get(idx));
-                }
-                count += 1;
             }
         }
-        let kind = dominant_atlas_index(counts).and_then(kind_for_atlas_index);
-        let height = height_uniform.unwrap_or_else(|| (sum / count.max(1)) as u8);
-        return (kind, height);
+        let height = if let Some(height) = height_uniform {
+            height
+        } else {
+            let Heightmap::Full(height_tiles) = &chunk.heights else {
+                unreachable!("heightmap is Full when not uniform");
+            };
+            let mut sum = 0_u32;
+            for y in 0..width {
+                let row = (local_y + y) * CHUNK_SIZE + local_x;
+                for &value in &height_tiles[row..row + width] {
+                    sum += u32::from(value);
+                }
+            }
+            (sum / (width * width) as u32) as u8
+        };
+        return (dominant_atlas_index(counts), height);
     }
 
     // Крупная ячейка (LOD 3+) пересекает чанки: идём по чанкам и читаем
@@ -2026,20 +2295,22 @@ fn cell_surface(
     let y_start = y0.max(0);
     let x_end = (x0 + cell).min(world_tiles);
     let y_end = (y0 + cell).min(world_tiles);
+    let chunk_size = CHUNK_SIZE as u32;
     let mut y = y_start;
     while y < y_end {
-        let chunk_y = y.div_euclid(chunk_side);
-        let y_stop = y_end.min((chunk_y + 1) * chunk_side);
+        let wy = y as u32;
+        let chunk_y = wy / chunk_size;
+        let y_stop = y_end.min((chunk_y as i32 + 1) * chunk_side);
         let mut x = x_start;
         while x < x_end {
-            let chunk_x = x.div_euclid(chunk_side);
-            let x_stop = x_end.min((chunk_x + 1) * chunk_side);
+            let wx = x as u32;
+            let chunk_x = wx / chunk_size;
+            let x_stop = x_end.min((chunk_x as i32 + 1) * chunk_side);
             let chunk = world.chunk(ChunkPos {
-                x: chunk_x as u32,
-                y: chunk_y as u32,
+                x: chunk_x,  y: chunk_y,
             });
-            let local_x = x.rem_euclid(chunk_side) as usize;
-            let local_y = y.rem_euclid(chunk_side) as usize;
+            let local_x = (wx % chunk_size) as usize;
+            let local_y = (wy % chunk_size) as usize;
             let width = (x_stop - x) as usize;
             let height = (y_stop - y) as usize;
             let area = (width * height) as u32;
@@ -2049,24 +2320,35 @@ fn cell_surface(
             };
             let height_uniform = chunk.heights.uniform_value();
             // Однородный вид/высоты чанка умножаются на площадь сразу.
-            if let Some(kind) = terrain_uniform
-                && let Some(index) = tile_atlas_index(kind)
-            {
+            if let Some(kind) = terrain_uniform && let Some(index) = tile_atlas_index(kind) {
                 counts[index as usize] += area;
             }
             if let Some(height) = height_uniform {
                 sum += u32::from(height) * area;
             }
             if terrain_uniform.is_none() || height_uniform.is_none() {
+                // Срезы `Full`-слоёв — без match и проверки индекса на каждый тайл.
+                let kinds = match &chunk.terrain {
+                    TerrainTiles::Full(tiles) => Some(&tiles[..]),
+                    TerrainTiles::Uniform(_) => None,
+                };
+                let heights = match &chunk.heights {
+                    Heightmap::Full(tiles) => Some(&tiles[..]),
+                    Heightmap::Uniform(_) => None,
+                };
                 for row in 0..height {
-                    let base = (local_y + row) * chunk_side as usize + local_x;
-                    for column in 0..width {
-                        let idx = base + column;
-                        if terrain_uniform.is_none() && let Some(index) = tile_atlas_index(chunk.terrain.get(idx)) {
-                            counts[index as usize] += 1;
+                    let base = (local_y + row) * CHUNK_SIZE + local_x;
+                    let end = base + width;
+                    if let Some(kinds) = kinds {
+                        for &kind in &kinds[base..end] {
+                            if let Some(index) = tile_atlas_index(kind) {
+                                counts[index as usize] += 1;
+                            }
                         }
-                        if height_uniform.is_none() {
-                            sum += u32::from(chunk.heights.get(idx));
+                    }
+                    if let Some(heights) = heights {
+                        for &value in &heights[base..end] {
+                            sum += u32::from(value);
                         }
                     }
                 }
@@ -2076,12 +2358,12 @@ fn cell_surface(
         }
         y = y_stop;
     }
-    let kind = dominant_atlas_index(counts).and_then(kind_for_atlas_index);
+    let index = dominant_atlas_index(counts);
     let height = sum
         .checked_div(count)
         .map(|average| average as u8)
         .unwrap_or(crate::simulation::SEA_LEVEL);
-    (kind, height)
+    (index, height)
 }
 
 /// Выбирает самый частый индекс тайла; при равенстве — меньший индекс.
@@ -2110,10 +2392,69 @@ pub(crate) fn tile_atlas_index(kind: TileType) -> Option<u8> {
     }
 }
 
-/// Обратное преобразование индекса атласа в тип тайла. Индексы идут
-/// подряд за `Empty` (`tile_atlas_index` = дискриминант − 1), поэтому
-/// обратное отображение выводится из `TileType::from_discriminant` —
-/// новый вид тайла не требует правки здесь.
-fn kind_for_atlas_index(index: u8) -> Option<TileType> {
-    TileType::from_discriminant(index + 1)
+#[cfg(test)]
+mod visible_cull_tests {
+    use super::*;
+
+    /// Ранний выход «участок целиком в виде» не должен менять набор
+    /// видимых блоков по сравнению с проверкой каждого листа.
+    #[test]
+    fn fully_inside_shortcut_matches_leaf_culling() {
+        let world_tiles = 1024;
+        let step = 16;
+        let blocks_per_side = blocks_per_side(world_tiles, step);
+        let target = Vec3::new(
+            512.0 * WORLD_TILE_SIZE,
+            512.0 * WORLD_TILE_SIZE,
+            100.0,
+        );
+        let offsets = [
+            Vec3::new(5_000.0, 0.0, 5_000.0),
+            Vec3::new(20_000.0, 20_000.0, 20_000.0),
+            Vec3::new(40_000.0, -2_000.0, 500.0),
+        ];
+
+        for offset in offsets {
+            let transform =
+                Transform::from_translation(target + offset).looking_at(target, Vec3::Z);
+            // Малый вид — только пересечения; крупный — участок целиком в
+            // кадре, то есть ранний выход по `fully_inside`.
+            for half_view in [Vec2::new(1600.0, 900.0), Vec2::splat(50_000.0)] {
+                let cull = ViewCull::new(
+                    &transform,
+                    half_view,
+                    160.0,
+                    0.0,
+                    100_000.0,
+                    world_tiles,
+                    step,
+                );
+
+                let mut fast = Vec::new();
+                cull.collect(
+                    0,
+                    0,
+                    blocks_per_side,
+                    blocks_per_side,
+                    &mut fast,
+                );
+
+                let mut slow = Vec::new();
+                for by in 0..blocks_per_side {
+                    for bx in 0..blocks_per_side {
+                        if cull.region(bx, by, bx + 1, by + 1).0 {
+                            slow.push(BlockPos { x: bx, y: by });
+                        }
+                    }
+                }
+
+                fast.sort_by_key(|block| (block.x, block.y));
+                slow.sort_by_key(|block| (block.x, block.y));
+                assert_eq!(
+                    fast, slow,
+                    "набор видимых блоков разошёлся: {offset}, {half_view}"
+                );
+            }
+        }
+    }
 }

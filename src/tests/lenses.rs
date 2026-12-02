@@ -1,6 +1,6 @@
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Mesh, PrimitiveTopology, VertexAttributeValues};
-use std::collections::HashMap;
+use bevy::platform::collections::HashMap;
 
 use crate::rendering::isometric::WORLD_TILE_SIZE;
 use crate::rendering::lenses::lens_color;

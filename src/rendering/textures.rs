@@ -12,7 +12,7 @@
 //! после асинхронной сборки атласа. Исходники всё равно нужны для контуров
 //! выделения и alpha-bounds существ, так что отдельной копии памяти нет.
 
-use std::collections::HashMap;
+use bevy::platform::collections::HashMap;
 
 use bevy::asset::{AssetId, LoadState, RenderAssetUsages};
 use bevy::image::{
@@ -232,8 +232,7 @@ impl GameTextures {
         let cherry_bush_empty_position = sprite_sources.len();
         sprite_sources.push(cherry_bush_empty.clone());
         for kind in BuildingKind::ALL {
-            object_positions[ObjectKind::Building(kind).discriminant() as usize] =
-                sprite_sources.len();
+            object_positions[ObjectKind::Building(kind).discriminant() as usize] = sprite_sources.len();
             sprite_sources.push(buildings[kind as usize].clone());
         }
         let mut entity_positions: [EntityFramePositions; 3] = std::array::from_fn(|_| {
@@ -976,8 +975,7 @@ fn texture_path(key: TextureKey) -> String {
             TileType::Podzol => "textures/tiles/podzol.png",
             TileType::Gravel => "textures/tiles/gravel.png",
             TileType::Ice => "textures/tiles/ice.png",
-            // Река использует ту же текстуру, что мелководье.
-            TileType::River => "textures/tiles/water.png",
+            TileType::River => "textures/tiles/river.png",
             TileType::Lava => "textures/tiles/lava.png",
             TileType::Cobblestone => "textures/tiles/cobblestone.png",
         },
@@ -1009,8 +1007,7 @@ fn texture_path(key: TextureKey) -> String {
             (EntityKind::Wolf, EntitySlot::Walk(frame)) => {
                 WOLF_WALK[(frame as usize).min(WOLF_WALK.len() - 1)]
             }
-            // Человек временно рисуется одним кадром (`human.png`) во всех
-            // состояниях; отдельного спрайта игрока больше нет.
+            // Человек временно рисуется одним кадром (`human.png`) во всех состояниях.
             (EntityKind::Human, _) => "textures/entities/human/human.png",
             (EntityKind::Rabbit, EntitySlot::Standing) => {
                 "textures/entities/rabbit/rabbit_sit.png"

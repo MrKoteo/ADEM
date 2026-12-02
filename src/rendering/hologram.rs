@@ -106,7 +106,6 @@ pub(crate) fn update_build_hologram(
     // Пересборка целиком: геометрия зависит от вида, цвет — от допустимости.
     let anchor = world_position(world, Vec2::new(tile.x as f32 + 0.5, tile.y as f32 + 0.5));
     for entity in &existing {
-        commands.entity(entity).despawn_related::<Children>();
         commands.entity(entity).despawn();
     }
     commands

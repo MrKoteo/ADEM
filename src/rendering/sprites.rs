@@ -5,7 +5,7 @@
 //! предметов. Общие ассеты (квад, материалы, контуры) кэшируются в
 //! `WorldSpriteAssets`.
 
-use std::collections::{HashMap, HashSet};
+use bevy::platform::collections::HashMap;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::ImageSampler;
@@ -14,7 +14,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 use crate::app::state::{EditorSelection, GameMode, GameState, TickAccumulator, interpolate_pos};
-use crate::simulation::{BuildingKind, ChunkPos, EntityKind, Facing, ObjectKind, TilePos, World, WorldPos, CHUNK_SIZE, TILE_SIZE};
+use crate::simulation::{BuildingKind, ChunkPos, EntityKind, Facing, ObjectKind, TilePos, World, CHUNK_SIZE, TILE_SIZE};
 
 use super::isometric::{MAX_WORLD_HEIGHT, WORLD_TILE_SIZE, height_to_world, world_position};
 use super::terrain::{BlockPos, lod_for_scale};
@@ -30,27 +30,54 @@ pub(crate) struct EntitySprite;
 #[derive(Component)]
 pub(crate) struct ItemCountLabel;
 
-/// Соответствие «id существа симуляции → Bevy-сущность спрайта».
-/// Спрайты создаются только для видимых существ и удаляются, когда
-/// существо уходит с экрана. `textures` хранит текстуру текущего
-/// материала: она меняется только со сменой состояния/кадра анимации,
-/// поэтому `MeshMaterial3d` пере-инсертится лишь тогда.
-#[derive(Resource, Default)]
-pub(crate) struct EntitySprites {
-    map: HashMap<u64, Entity>,
-    textures: HashMap<u64, AtlasTexture>,
+/// Состояние спрайта одного видимого существа. Все поля живут и умирают
+/// вместе: одна запись вместо согласованных `map`/`textures`/`transforms`
+/// и отдельных карт `HurtFlashes` избавляет от шести хэш-поисков на
+/// существо за кадр и держит данные рядом в памяти.
+struct SpriteState {
+    /// Bevy-сущность спрайта.
+    entity: Entity,
+    /// Текстура текущего материала: меняется только со сменой состояния/
+    /// кадра анимации, поэтому `MeshMaterial3d` пере-инсертится лишь тогда.
+    texture: AtlasTexture,
     /// Последний применённый к Bevy-сущности трансформ: стоящие/лежащие
     /// существа не двигаются, и переинсёрт `Transform` каждый кадр — лишняя
     /// работа для тысяч статичных спрайтов (и лишние change-detection лучи).
-    transforms: HashMap<u64, Transform>,
+    transform: Transform,
+    /// HP на прошлом кадре — для детекта удара.
+    prev_hp: f32,
+    /// Остаток подсветки урона; `<= 0.0` — вспышки нет.
+    hurt_timer: f32,
+    /// Overlay-спрайт «краснее» поверх основной текстуры.
+    overlay: Option<Entity>,
+    /// Существо было видно в текущем кадре (сбрасывается в `retain`).
+    seen: bool,
 }
 
-/// Соответствие «id item-сущности дропа → (спрайт, последняя позиция)».
+/// Соответствие «id существа симуляции → состояние его спрайта».
+/// Спрайты создаются только для видимых существ и удаляются, когда
+/// существо уходит с экрана.
+#[derive(Resource, Default)]
+pub(crate) struct EntitySprites {
+    map: HashMap<u64, SpriteState>,
+}
+
+/// Состояние спрайта одной item-сущности дропа: сама Bevy-сущность,
+/// последняя позиция (тайл-координаты) для детекта движения и флаг
+/// «предмет виден в текущем кадре». Одна запись вместо `map` + `HashSet`
+/// видимых id + `Vec` stale и двух проходов по предметам.
+struct ItemSpriteState {
+    entity: Entity,
+    last_pos: [f32; 2],
+    seen: bool,
+}
+
+/// Соответствие «id item-сущности дропа → состояние её спрайта».
 /// Лежащий дроп статичен, брошенный летит — позиция спрайта обновляется
 /// при изменении координат сущности.
 #[derive(Resource, Default)]
 pub(crate) struct ItemEntitySprites {
-    map: HashMap<u64, (Entity, [f32; 2])>,
+    map: HashMap<u64, ItemSpriteState>,
 }
 
 /// Общий quad и материалы для world-space спрайтов с depth test.
@@ -84,6 +111,10 @@ pub(crate) struct WorldSpriteAssets {
     /// Заполняется из `World::tree_chops` на кадре, поэтому пересборка
     /// декора не трогает симуляцию.
     tree_shake: HashMap<TilePos, Vec3>,
+    /// Смещения прошлого вызова: сравнение с новыми даёт только реально
+    /// изменившиеся тайлы. Карта переиспользуется через `swap` с
+    /// `tree_shake`, поэтому аллокации между кадрами не теряются.
+    tree_shake_prev: HashMap<TilePos, Vec3>,
     /// Тайлы, где смещение тряски изменилось в текущем кадре, — рендер
     /// пересобирает их декор. Вектор переиспользуется между кадрами.
     tree_shake_dirty: Vec<TilePos>,
@@ -149,8 +180,9 @@ impl WorldSpriteAssets {
         if self.tree_shake.is_empty() && world.tree_chops.is_empty() {
             return false;
         }
-        // Прошлые смещения тоже возвращаем к нулю — их блоки грязные.
-        self.tree_shake_dirty.extend(self.tree_shake.keys().copied());
+        // `tree_shake` становится картой прошлого кадра, а аллокация
+        // прошлого кадра — новой картой: обе переиспользуются.
+        std::mem::swap(&mut self.tree_shake, &mut self.tree_shake_prev);
         self.tree_shake.clear();
         let right = camera_rotation * Vec3::X;
         for (&pos, chop) in &world.tree_chops {
@@ -160,11 +192,20 @@ impl WorldSpriteAssets {
             }
             let t = age as f32 / TREE_SHAKE_TICKS as f32;
             let wobble = (t * std::f32::consts::TAU * 2.0).sin() * (1.0 - t);
-            self.tree_shake.insert(pos, right * (TREE_SHAKE_PX * wobble));
-            self.tree_shake_dirty.push(pos);
+            let offset = right * (TREE_SHAKE_PX * wobble);
+            // Смещение считается из тика детерминированно: равное значение
+            // не меняет геометрию, и блок пересобирать незачем.
+            if self.tree_shake_prev.get(&pos) != Some(&offset) {
+                self.tree_shake_dirty.push(pos);
+            }
+            self.tree_shake.insert(pos, offset);
         }
-        // Пересборка нужна, только если смещение у какого-то тайла изменилось:
-        // у дерева с давно сброшенным прогрессом тряски уже нет.
+        // Тайлы, переставшие трястись, нужно вернуть в ноль.
+        for pos in self.tree_shake_prev.keys() {
+            if !self.tree_shake.contains_key(pos) {
+                self.tree_shake_dirty.push(*pos);
+            }
+        }
         !self.tree_shake_dirty.is_empty()
     }
 
@@ -195,25 +236,25 @@ const HURT_TINT: Color = Color::srgba(1.0, 0.0, 0.0, 0.6);
 const TREE_SHAKE_TICKS: u64 = 8;
 const TREE_SHAKE_PX: f32 = 2.5;
 
-/// Вспышки урона существ: предыдущие HP (для детекта удара), таймеры
-/// подсветки и overlay-спрайты «краснее» поверх основной текстуры.
-#[derive(Resource, Default)]
-pub(crate) struct HurtFlashes {
-    prev_hp: HashMap<u64, f32>,
-    timers: HashMap<u64, f32>,
-    overlays: HashMap<u64, Entity>,
+/// Состояние контура одного существа: Bevy-сущность квадрата, текстура,
+/// из которой собран материал силуэта, и последний применённый трансформ.
+struct OutlineState {
+    entity: Entity,
+    /// Смена состояния/кадра анимации меняет текстуру спрайта — без
+    /// трекинга силуэт оставался бы от прежнего состояния и
+    /// рассинхронизировался с целью.
+    texture: AtlasTexture,
+    /// Последний записанный в Bevy трансформ: статичные существа не
+    /// должны каждый кадр помечать `Transform` изменённым.
+    transform: Transform,
 }
 
 /// Контур выделения существа в редакторе (белая рамка): соответствие
-/// «id существа → Bevy-сущность квадрата-контура». Контуры живут, пока
+/// «id существа → состояние квадрата-контура». Контуры живут, пока
 /// сущность подсвечена (`EditorSelection`) и видна.
 #[derive(Resource, Default)]
 pub(crate) struct SelectionOutlines {
-    map: HashMap<u64, Entity>,
-    /// Текстура, из которой собран материал контура. Смена состояния/кадра
-    /// анимации меняет текстуру спрайта — без трекинга силуэт оставался бы
-    /// от прежнего состояния и рассинхронизировался с целью.
-    textures: HashMap<u64, AtlasTexture>,
+    map: HashMap<u64, OutlineState>,
 }
 
 /// Толщина белого контура выделения в мировых пикселях (с каждой стороны).
@@ -307,25 +348,43 @@ pub(crate) fn scan_alpha_bounds(image: &Image) -> Option<SpriteAlphaBounds> {
     if image.texture_descriptor.format != TextureFormat::Rgba8UnormSrgb {
         return None;
     }
-    let pixels = image.data.as_deref()?;
     let width = image.width();
+    let height = image.height();
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let pixels = image.data.as_deref()?;
+    // Уровень 0: у изображения с мипами `data` длиннее и содержит цепочку
+    // уровней, границы считаются только по основному.
+    let level_len = width as usize * height as usize * 4;
+    if pixels.len() < level_len {
+        return None;
+    }
+    let pixels = &pixels[..level_len];
+    let row_len = width as usize * 4;
     let (mut min_x, mut min_y, mut max_x, mut max_y) = (u32::MAX, u32::MAX, 0, 0);
-    for (index, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
-        if pixel[3] < 128 {
+    // Построчный обход вместо `index % width` и `index / width` на каждый
+    // непрозрачный пиксель: границы строки даёт `position`/`rposition`,
+    // экстремумы по X обновляются один раз на строку.
+    for (y, row) in pixels.chunks_exact(row_len).enumerate() {
+        let row = row.as_chunks::<4>().0;
+        let Some(first) = row.iter().position(|pixel| pixel[3] >= 128) else {
             continue;
-        }
-        let x = index as u32 % width;
-        let y = index as u32 / width;
-        min_x = min_x.min(x);
-        max_x = max_x.max(x);
-        min_y = min_y.min(y);
-        max_y = max_y.max(y);
+        };
+        let last = row
+            .iter()
+            .rposition(|pixel| pixel[3] >= 128)
+            .unwrap_or(first);
+        min_x = min_x.min(first as u32);
+        max_x = max_x.max(last as u32);
+        min_y = min_y.min(y as u32);
+        max_y = max_y.max(y as u32);
     }
     (max_x >= min_x).then(|| SpriteAlphaBounds {
         left: min_x as f32 / width as f32,
-        top: min_y as f32 / image.height() as f32,
+        top: min_y as f32 / height as f32,
         right: (max_x + 1) as f32 / width as f32,
-        bottom: (max_y + 1) as f32 / image.height() as f32,
+        bottom: (max_y + 1) as f32 / height as f32,
     })
 }
 
@@ -379,8 +438,17 @@ pub(crate) fn world_sprite_quad(
 ) -> Handle<Mesh> {
     sprite_assets
         .quad
-        .get_or_insert_with(|| meshes.add(Rectangle::new(1.0, 1.0)))
+        .get_or_insert_with(|| meshes.add(unit_quad_mesh()))
         .clone()
+}
+
+/// Единичный квад в том же формате вершин, что и батчи декора: только
+/// POSITION + UV_0. `Rectangle` добавляет ещё и нормали, из-за чего меши
+/// попадают в другой вариант пайплайна и слэб аллокатора.
+fn unit_quad_mesh() -> Mesh {
+    let mut batch = QuadBatch::default();
+    batch.push([0.0, 0.0, 1.0, 1.0], &Transform::IDENTITY);
+    batch.into_mesh().expect("квад всегда непустой")
 }
 
 /// Меш спрайта с UV, запечёнными в ячейку атласа. Один материал на атлас
@@ -396,14 +464,10 @@ pub(crate) fn sprite_mesh(
         .meshes
         .entry(texture)
         .or_insert_with(|| {
-            let mut mesh = Mesh::from(Rectangle::new(1.0, 1.0));
             let [u0, v0, u1, v1] = atlases.uv(texture);
-            mesh.insert_attribute(
-                Mesh::ATTRIBUTE_UV_0,
-                vec![[u1, v0], [u0, v0], [u0, v1], [u1, v1]],
-            );
-            mesh.asset_usage = RenderAssetUsages::RENDER_WORLD;
-            meshes.add(mesh)
+            let mut batch = QuadBatch::default();
+            batch.push([u0, v0, u1, v1], &Transform::IDENTITY);
+            meshes.add(batch.into_mesh().expect("квад всегда непустой"))
         })
         .clone()
 }
@@ -472,23 +536,38 @@ pub(crate) fn build_outline_image(source: &Image, radius_x: u32, radius_y: u32) 
     let pixels = source.data.as_deref()?;
     let width = source.width();
     let height = source.height();
-    let mut mask = Vec::with_capacity((width * height) as usize);
-    for pixel in pixels.as_chunks::<4>().0 {
-        mask.push(pixel[3] >= 128);
+    if width == 0 || height == 0 {
+        return None;
     }
+    // Канвас строится по основному уровню; хвост мипов в `data` не трогаем.
+    let level_len = width as usize * height as usize * 4;
+    if pixels.len() < level_len {
+        return None;
+    }
+    let pixels = &pixels[..level_len];
+    let mask: Vec<bool> = pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|pixel| pixel[3] >= 128)
+        .collect();
     let dilated = dilate_mask(&mask, width, height, radius_x, radius_y);
 
     let canvas_width = width + 2 * radius_x;
     let canvas_height = height + 2 * radius_y;
     let mut data = vec![0_u8; (canvas_width * canvas_height * 4) as usize];
-    for (index, &set) in dilated.iter().enumerate() {
-        if !set {
-            continue;
+    // Построчная запись канваса: без `% width`/`/ width` на каждый
+    // закрашенный пиксель и с последовательным доступом к памяти.
+    let row_len = width as usize;
+    let canvas_row_len = canvas_width as usize * 4;
+    for (y, source_row) in dilated.chunks_exact(row_len).enumerate() {
+        let start = (y + radius_y as usize) * canvas_row_len + radius_x as usize * 4;
+        let dst = &mut data[start..start + row_len * 4];
+        for (pixel, &set) in dst.chunks_exact_mut(4).zip(source_row) {
+            if set {
+                pixel.copy_from_slice(&[255, 255, 255, 255]);
+            }
         }
-        let x = index as u32 % width;
-        let y = index as u32 / width;
-        let offset = ((y + radius_y) * canvas_width + x + radius_x) as usize * 4;
-        data[offset..offset + 4].copy_from_slice(&[255, 255, 255, 255]);
     }
     let mut outline = Image::new(
         Extent3d {
@@ -499,7 +578,9 @@ pub(crate) fn build_outline_image(source: &Image, radius_x: u32, radius_y: u32) 
         TextureDimension::D2,
         data,
         TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::default(),
+        // Канвас нужен только GPU: `default()` держал бы копию пикселей
+        // в основной мир-памяти до конца жизни ассета.
+        RenderAssetUsages::RENDER_WORLD,
     );
     // Рисунок пиксель-арта: жёсткие края кольца без размытия.
     outline.sampler = ImageSampler::nearest();
@@ -540,20 +621,33 @@ pub(crate) fn dilate_mask(mask: &[bool], width: u32, height: u32, radius_x: u32,
         }
     }
 
-    // Вертикальный проход: то же окно по столбцу результата.
+    // Вертикальный проход: счётчики по столбцам, обход построчный.
+    // Идём по памяти последовательно (старый обход по столбцам прыгал
+    // через `width` байт и не векторизовался), семантика та же.
     let mut dilated = vec![false; mask.len()];
-    for x in 0..width {
-        let mut count = (0..=ry.min(height - 1))
-            .filter(|offset| horizontal[offset * width + x])
-            .count();
-        for y in 0..height {
-            dilated[y * width + x] = count > 0;
-            if y >= ry && horizontal[(y - ry) * width + x] {
-                count -= 1;
+    let mut counts = vec![0_u32; width];
+    for row in 0..=ry.min(height - 1) {
+        let row = &horizontal[row * width..][..width];
+        for (count, &opaque) in counts.iter_mut().zip(row) {
+            *count += opaque as u32;
+        }
+    }
+    for y in 0..height {
+        let row = y * width;
+        for (pixel, &count) in dilated[row..][..width].iter_mut().zip(&counts) {
+            *pixel = count > 0;
+        }
+        if y >= ry {
+            let row = &horizontal[(y - ry) * width..][..width];
+            for (count, &opaque) in counts.iter_mut().zip(row) {
+                *count -= opaque as u32;
             }
-            let added = y + ry + 1;
-            if added < height && horizontal[added * width + x] {
-                count += 1;
+        }
+        let added = y + ry + 1;
+        if added < height {
+            let row = &horizontal[added * width..][..width];
+            for (count, &opaque) in counts.iter_mut().zip(row) {
+                *count += opaque as u32;
             }
         }
     }
@@ -666,12 +760,10 @@ impl GroundCull {
     }
 }
 
-/// Спрайт игрока больше не нужен отдельной сущностью: по целевому формату
-/// игрок — это захваченное существо мира и рисуется общим кодом спрайтов
-/// существ (`update_entity_sprites`), текстура — `human.png`.
 /// Синхронизирует спрайты item-сущностей дропа с `world.item_entities`:
-/// новый дроп — спрайт, подбор/исчезновение — снятие спрайта. Позиция
-/// статична (дроп не двигается),Billboard повёрнут к камере при спавне.
+/// новый дроп — спрайт, подбор/исчезновение — снятие спрайта. Лежащий
+/// предмет статичен, брошенный летит — позиция спрайта обновляется при
+/// изменении координат сущности.
 pub(crate) fn update_item_entity_sprites(
     mut commands: Commands,
     state: Res<GameState>,
@@ -681,9 +773,7 @@ pub(crate) fn update_item_entity_sprites(
     mut sprite_assets: ResMut<WorldSpriteAssets>,
     mut sprites: ResMut<ItemEntitySprites>,
     camera: Query<(&Camera, &Transform, &Projection), (With<Camera2d>, Without<EntitySprite>)>,
-    sprite_transforms: Query<&mut Transform, With<EntitySprite>>,
-    mut visible: Local<HashSet<u64>>,
-    mut stale: Local<Vec<u64>>,
+    mut sprite_transforms: Query<&mut Transform, With<EntitySprite>>,
 ) {
     let Some(world) = state.world.as_ref() else {
         // Во время фонового сохранения мир временно в потоке: спрайты не
@@ -691,8 +781,8 @@ pub(crate) fn update_item_entity_sprites(
         if state.saving {
             return;
         }
-        for (_, (entity, _)) in sprites.map.drain() {
-            commands.entity(entity).despawn();
+        for (_, sprite) in sprites.map.drain() {
+            commands.entity(sprite.entity).despawn();
         }
         return;
     };
@@ -710,13 +800,15 @@ pub(crate) fn update_item_entity_sprites(
     };
     let camera_global = GlobalTransform::from(*camera_transform);
     let margin_px = (TILE_SIZE * 2.0) / ortho.scale;
-    let mut sprite_transforms: Query<&mut Transform, With<EntitySprite>> = sprite_transforms;
     // Спрайты создаются только для видимых предметов: дроп может лежать
     // в любом месте мира, и Bevy-сущность на каждый предмет не нужна.
     // Грубый отсекатель по плоскости земли снимает матрицу и поиск чанка
-    // с подавляющего большинства предметов; множество переиспользуется.
+    // с подавляющего большинства предметов.
     let cull = GroundCull::new(camera_transform, ortho, viewport_size, margin_px);
-    visible.clear();
+    let camera_up = camera_transform.rotation * Vec3::Y;
+    let height = TILE_SIZE * 0.3;
+    // Один проход: отсекаем невидимые, обновляем существующие спрайты и
+    // спавним новые. Отсечение и `world_position` считаются по разу.
     for entity in &world.item_entities.items {
         let ground = Vec2::new(entity.pos.x, entity.pos.y) * WORLD_TILE_SIZE;
         if !cull.contains(ground) {
@@ -733,55 +825,50 @@ pub(crate) fn update_item_entity_sprites(
         {
             continue;
         }
-        visible.insert(entity.id);
-    }
-    // Снятие спрайтов подобранных/исчезнувших/ушедших с экрана предметов.
-    stale.clear();
-    stale.extend(
-        sprites
-            .map
-            .keys()
-            .copied()
-            .filter(|id| !visible.contains(id)),
-    );
-    for id in stale.drain(..) {
-        if let Some((entity, _)) = sprites.map.remove(&id) {
-            commands.entity(entity).despawn();
-        }
-    }
-    let camera_up = camera_transform.rotation * Vec3::Y;
-    let height = TILE_SIZE * 0.3;
-    for entity in &world.item_entities.items {
-        if !visible.contains(&entity.id) {
-            continue;
-        }
         let pos_xy = [entity.pos.x, entity.pos.y];
-        if let Some(&(sprite, last_pos)) = sprites.map.get(&entity.id) {
+        if let Some(sprite) = sprites.map.get_mut(&entity.id) {
+            sprite.seen = true;
             // Лежащий предмет не двигается; летящий — обновляем позицию
             // спрайта (интерполяция не нужна: шаг тика и так плавный).
-            if (last_pos[0] - entity.pos.x).abs() > 1e-4 || (last_pos[1] - entity.pos.y).abs() > 1e-4 {
-                if let Ok(mut transform) = sprite_transforms.get_mut(sprite) {
-                    transform.translation = world_position(world, Vec2::new(entity.pos.x, entity.pos.y)) + camera_up * height;
+            if (sprite.last_pos[0] - pos_xy[0]).abs() > 1e-4
+            || (sprite.last_pos[1] - pos_xy[1]).abs() > 1e-4
+            {
+                if let Ok(mut transform) = sprite_transforms.get_mut(sprite.entity) {
+                    transform.translation = item_world + camera_up * height;
                 }
-                sprites.map.insert(entity.id, (sprite, pos_xy));
+                sprite.last_pos = pos_xy;
             }
             continue;
         }
-        let pos = world_position(world, Vec2::new(entity.pos.x, entity.pos.y))
-            + camera_up * height;
         let texture = atlases.item(entity.stack.kind);
         let mesh = sprite_mesh(&atlases, texture, &mut meshes, &mut sprite_assets);
         let material =
             world_sprite_material(&atlases, texture, false, &mut sprite_assets, &mut materials);
         let size = Vec2::splat(TILE_SIZE * 0.5 * GROUND_ITEM_SCALE);
-        let mut transform = Transform::from_translation(pos)
+        let mut transform = Transform::from_translation(item_world + camera_up * height)
             .with_rotation(camera_transform.rotation);
         transform.scale = Vec3::new(size.x, size.y, 1.0);
-        let sprite = commands
+        let bevy_entity = commands
             .spawn((Mesh3d(mesh), MeshMaterial3d(material), transform, EntitySprite))
             .id();
-        sprites.map.insert(entity.id, (sprite, pos_xy));
+        sprites.map.insert(
+            entity.id,
+            ItemSpriteState {
+                entity: bevy_entity,
+                last_pos: pos_xy,
+                seen: true,
+            },
+        );
     }
+    // Подобранные/исчезнувшие/ушедшие с экрана предметы снимаются в том же
+    // кадре; `seen` сбрасывается у переживших кадр записей.
+    sprites.map.retain(|_, sprite| {
+        if std::mem::take(&mut sprite.seen) {
+            return true;
+        }
+        commands.entity(sprite.entity).despawn();
+        false
+    });
 }
 
 /// Обновляет спрайты животных: создаёт их для видимых существ, двигает
@@ -799,25 +886,21 @@ pub(crate) fn update_entity_sprites(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut sprite_assets: ResMut<WorldSpriteAssets>,
     mut sprites: ResMut<EntitySprites>,
-    mut flashes: ResMut<HurtFlashes>,
     camera: Query<(&Camera, &Transform, &Projection), With<Camera2d>>,
-    mut visible: Local<HashSet<u64>>,
-    mut stale: Local<Vec<u64>>,
+    mut transforms: Query<&mut Transform, Without<Camera2d>>,
+    mut mesh_handles: Query<&mut Mesh3d>,
+    mut material_handles: Query<&mut MeshMaterial3d<StandardMaterial>>,
 ) {
     let Some(world) = state.world.as_ref() else {
         if state.saving {
             return;
         }
-        for (_, entity) in sprites.map.drain() {
-            commands.entity(entity).despawn();
+        for (_, sprite) in sprites.map.drain() {
+            commands.entity(sprite.entity).despawn();
+            if let Some(overlay) = sprite.overlay {
+                commands.entity(overlay).despawn();
+            }
         }
-        sprites.textures.clear();
-        sprites.transforms.clear();
-        for (_, overlay) in flashes.overlays.drain() {
-            commands.entity(overlay).despawn();
-        }
-        flashes.prev_hp.clear();
-        flashes.timers.clear();
         return;
     };
     let Some(atlases) = atlases else {
@@ -834,15 +917,11 @@ pub(crate) fn update_entity_sprites(
     };
     let sprite_margin_px = WOLF_SPRITE_PX / ortho.scale;
     let camera_global = GlobalTransform::from(*camera_transform);
+    let camera_up = camera_transform.rotation * Vec3::Y;
 
     // Таймеры вспышек урона гаснут по реальному времени.
     let delta = time.delta_secs();
-    flashes.timers.retain(|_, timer| {
-        *timer -= delta;
-        *timer > 0.0
-    });
 
-    visible.clear();
     let cull = GroundCull::new(camera_transform, ortho, viewport_size, sprite_margin_px);
     for entity in world.entities.iter() {
         let pos = interpolate_pos(entity.prev_pos, entity.pos, &acc);
@@ -861,54 +940,81 @@ pub(crate) fn update_entity_sprites(
         {
             continue;
         }
-        visible.insert(entity.id);
-
-        // Детект удара: HP стало меньше, чем на прошлом кадре — вспышка.
-        let previous = flashes.prev_hp.insert(entity.id, entity.hp);
-        if previous.is_some_and(|prev| entity.hp < prev) {
-            flashes.timers.insert(entity.id, HURT_FLASH_SECS);
-        }
 
         let texture = atlases.entity(entity);
-        let mesh = sprite_mesh(&atlases, texture, &mut meshes, &mut sprite_assets);
         let transform = entity_transform(
-            &pos,
-            world,
+            world_pos,
             camera_transform.rotation,
+            camera_up,
             entity_sprite_size(entity.kind),
             visuals.bottom_offset(texture),
             entity.facing == Facing::Left,
         );
+        let Some(sprite) = sprites.map.get_mut(&entity.id) else {
+            // Новое видимое существо: спрайт создаётся с текущими текстурой и трансформом.
+            let mesh = sprite_mesh(&atlases, texture, &mut meshes, &mut sprite_assets);
+            let material = world_sprite_material(
+                &atlases,
+                texture,
+                false,
+                &mut sprite_assets,
+                &mut materials,
+            );
+            let bevy_entity = commands
+                .spawn((
+                    Mesh3d(mesh),
+                    MeshMaterial3d(material),
+                    transform,
+                    EntitySprite,
+                ))
+                .id();
+            sprites.map.insert(
+                entity.id,
+                SpriteState {
+                    entity: bevy_entity,
+                    texture,
+                    transform,
+                    prev_hp: entity.hp,
+                    hurt_timer: 0.0,
+                    overlay: None,
+                    seen: true,
+                },
+            );
+            continue;
+        };
+
+        sprite.seen = true;
+        // Таймер гаснет до детекта удара — как прежний `retain` перед циклом.
+        if sprite.hurt_timer > 0.0 {
+            sprite.hurt_timer -= delta;
+        }
+        // Детект удара: HP стало меньше, чем на прошлом кадре — вспышка.
+        if entity.hp < sprite.prev_hp {
+            sprite.hurt_timer = HURT_FLASH_SECS;
+        }
+        sprite.prev_hp = entity.hp;
+
+        let hurt = sprite.hurt_timer > 0.0;
         // Статичные (стоящие/лежащие) существа не двигаются: сравниваем
         // готовый трансформ с прошлым кадром и не трогаем Transform, если
         // ничего не изменилось. При тысячах существ это снимает
         // переинсёрт компонента и лишние change-detection лучи каждый кадр.
-        let texture_changed = sprites.textures.get(&entity.id) != Some(&texture);
-        let transform_changed = sprites
-            .transforms
-            .get(&entity.id)
-            .is_none_or(|last| !same_transform(last, &transform));
+        let texture_changed = sprite.texture != texture;
+        let transform_changed = !same_transform(&sprite.transform, &transform);
+        // Материал зависит только от атласа (UV запечены в меш), а у существ
+        // это всегда `AtlasKind::Sprites` — после спавна он не меняется.
+        // Проверка оставлена на случай спрайтов из разных атласов.
+        let material_changed = texture_changed && sprite.texture.kind != texture.kind;
 
-        match sprites.map.get(&entity.id).copied() {
-            Some(bevy_entity) => {
-                // Материал меняется только со сменой текстуры (состояние/кадр
-                // анимации): без смены — двигаем спрайт, не трогая компонент.
-                if texture_changed {
-                    let material = world_sprite_material(
-                        &atlases,
-                        texture,
-                        false,
-                        &mut sprite_assets,
-                        &mut materials,
-                    );
-                    commands
-                        .entity(bevy_entity)
-                        .insert((Mesh3d(mesh.clone()), MeshMaterial3d(material), transform));
-                } else if transform_changed {
-                    commands.entity(bevy_entity).insert(transform);
-                }
+        // Пишем компоненты через `Query`, а не через очередь `Commands`: для
+        // тысяч существ поиск сущности/архетипа на каждый `insert` заметен,
+        // а меш нужен только при смене текстуры.
+        if texture_changed {
+            let mesh = sprite_mesh(&atlases, texture, &mut meshes, &mut sprite_assets);
+            if let Ok(mut current) = mesh_handles.get_mut(sprite.entity) {
+                current.0 = mesh;
             }
-            None => {
+            if material_changed {
                 let material = world_sprite_material(
                     &atlases,
                     texture,
@@ -916,49 +1022,53 @@ pub(crate) fn update_entity_sprites(
                     &mut sprite_assets,
                     &mut materials,
                 );
-                let bevy_entity = commands
-                    .spawn((
-                        Mesh3d(mesh.clone()),
-                        MeshMaterial3d(material),
-                        transform,
-                        EntitySprite,
-                    ))
-                    .id();
-                sprites.map.insert(entity.id, bevy_entity);
+                if let Ok(mut current) = material_handles.get_mut(sprite.entity) {
+                    current.0 = material;
+                }
             }
-        }
-        if texture_changed {
-            sprites.textures.insert(entity.id, texture);
+            sprite.texture = texture;
         }
         if transform_changed {
-            sprites.transforms.insert(entity.id, transform);
+            if let Ok(mut current) = transforms.get_mut(sprite.entity) {
+                *current = transform;
+            }
+            sprite.transform = transform;
         }
 
         // Красная подсветка: копия текстуры с красной 30% альфой поверх —
         // краснеет именно рисунок, а не прямоугольник спрайта.
-        let hurt = flashes.timers.contains_key(&entity.id);
-        match flashes.overlays.get(&entity.id).copied() {
+        match sprite.overlay {
             Some(overlay) if hurt => {
                 // Overlay — тоже статичный квад: обновляем его только при
                 // смене текстуры/позы, а не каждый кадр.
-                if texture_changed || transform_changed {
-                    let material = world_sprite_material(
-                        &atlases,
-                        texture,
-                        true,
-                        &mut sprite_assets,
-                        &mut materials,
-                    );
-                    commands
-                        .entity(overlay)
-                        .insert((Mesh3d(mesh.clone()), MeshMaterial3d(material), transform));
+                if texture_changed {
+                    let mesh = sprite_mesh(&atlases, texture, &mut meshes, &mut sprite_assets);
+                    if let Ok(mut current) = mesh_handles.get_mut(overlay) {
+                        current.0 = mesh;
+                    }
+                    if material_changed {
+                        let material = world_sprite_material(
+                            &atlases,
+                            texture,
+                            true,
+                            &mut sprite_assets,
+                            &mut materials,
+                        );
+                        if let Ok(mut current) = material_handles.get_mut(overlay) {
+                            current.0 = material;
+                        }
+                    }
+                }
+                if transform_changed && let Ok(mut current) = transforms.get_mut(overlay) {
+                    *current = transform;
                 }
             }
             Some(overlay) => {
-                flashes.overlays.remove(&entity.id);
+                sprite.overlay = None;
                 commands.entity(overlay).despawn();
             }
             None if hurt => {
+                let mesh = sprite_mesh(&atlases, texture, &mut meshes, &mut sprite_assets);
                 let material = world_sprite_material(
                     &atlases,
                     texture,
@@ -967,35 +1077,26 @@ pub(crate) fn update_entity_sprites(
                     &mut materials,
                 );
                 let overlay = commands
-                    .spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material), transform))
+                    .spawn((Mesh3d(mesh), MeshMaterial3d(material), transform))
                     .id();
-                flashes.overlays.insert(entity.id, overlay);
+                sprite.overlay = Some(overlay);
             }
             None => {}
         }
     }
 
-    stale.clear();
-    stale.extend(
-        sprites
-            .map
-            .keys()
-            .copied()
-            .filter(|id| !visible.contains(id)),
-    );
-    for id in stale.drain(..) {
-        if let Some(entity) = sprites.map.remove(&id) {
-            commands.entity(entity).despawn();
+    // Невидимые существа (ушли с экрана или умерли) удаляются вместе со
+    // спрайтом и overlay. `seen` сбрасывается у переживших кадр записей.
+    sprites.map.retain(|_, sprite| {
+        if std::mem::take(&mut sprite.seen) {
+            return true;
         }
-        sprites.textures.remove(&id);
-        sprites.transforms.remove(&id);
-        // Существо покинуло экран или умерло: вспышка и overlay не нужны.
-        flashes.prev_hp.remove(&id);
-        flashes.timers.remove(&id);
-        if let Some(overlay) = flashes.overlays.remove(&id) {
+        commands.entity(sprite.entity).despawn();
+        if let Some(overlay) = sprite.overlay.take() {
             commands.entity(overlay).despawn();
         }
-    }
+        false
+    });
 }
 
 /// Белый контур выделения существа в редакторе: подсветка под курсором
@@ -1018,40 +1119,40 @@ pub(crate) fn update_selection_outlines(
     mut sprite_assets: ResMut<WorldSpriteAssets>,
     mut outlines: ResMut<SelectionOutlines>,
     camera: Query<(&Camera, &Transform), With<Camera2d>>,
+    mut outline_transforms: Query<&mut Transform, Without<Camera2d>>,
+    mut outline_materials: Query<&mut MeshMaterial3d<StandardMaterial>>,
 ) {
     let Some(world) = state.world.as_ref() else {
         if state.saving {
             return;
         }
-        for (_, entity) in outlines.map.drain() {
-            commands.entity(entity).despawn();
+        for (_, outline) in outlines.map.drain() {
+            commands.entity(outline.entity).despawn();
         }
-        outlines.textures.clear();
         return;
     };
     // Список существ с контуром: hovered и selected (без дубликатов),
-    // только живые и только в режиме редактора.
-    let mut want: Vec<u64> = Vec::new();
-    if state.mode == GameMode::Observer {
-        for id in [selection.hovered, selection.selected].into_iter().flatten() {
-            if world.entities.get(id).is_some() && !want.contains(&id) {
-                want.push(id);
-            }
+    // только живые и только в режиме редактора. Максимум два id — массив
+    // вместо `Vec` не аллоцирует.
+    let ids = if state.mode == GameMode::Observer {
+        let hovered = selection
+            .hovered
+            .filter(|&id| world.entities.get(id).is_some());
+        let selected = selection.selected.filter(|&id| {
+            world.entities.get(id).is_some() && Some(id) != hovered
+        });
+        [hovered, selected]
+    } else {
+        [None, None]
+    };
+    outlines.map.retain(|id, outline| {
+        if ids.iter().flatten().any(|&want| want == *id) {
+            return true;
         }
-    }
-    let stale: Vec<u64> = outlines
-        .map
-        .keys()
-        .copied()
-        .filter(|id| !want.contains(id))
-        .collect();
-    for id in stale {
-        if let Some(entity) = outlines.map.remove(&id) {
-            commands.entity(entity).despawn();
-        }
-        outlines.textures.remove(&id);
-    }
-    if want.is_empty() {
+        commands.entity(outline.entity).despawn();
+        false
+    });
+    if ids[0].is_none() && ids[1].is_none() {
         return;
     }
     let Some(atlases) = atlases else {
@@ -1064,11 +1165,13 @@ pub(crate) fn update_selection_outlines(
     // Контур рисуется чуть глубже сцены: он за спрайтом существа, но
     // перед рельефом.
     let back = camera_transform.rotation * -Vec3::Z * 0.05;
-    for id in want {
+    let camera_up = camera_transform.rotation * Vec3::Y;
+    for id in ids.into_iter().flatten() {
         let Some(entity) = world.entities.get(id) else {
             continue;
         };
         let pos = interpolate_pos(entity.prev_pos, entity.pos, &acc);
+        let location = world_position(world, Vec2::new(pos.x, pos.y));
         let texture = atlases.entity(entity);
         // Трансформ ровно тот же, что у спрайта; масштаб домножается на
         // пад-факторы канваса контура (перевод текселей канваса в тексели
@@ -1076,47 +1179,19 @@ pub(crate) fn update_selection_outlines(
         // а кольцо везде ровно OUTLINE_THICKNESS_PX.
         let size = entity_sprite_size(entity.kind);
         let mut transform = entity_transform(
-            &pos,
-            world,
+            location,
             camera_transform.rotation,
+            camera_up,
             size,
             visuals.bottom_offset(texture),
             entity.facing == Facing::Left,
         );
         transform.translation += back;
-        match outlines.map.get(&id).copied() {
-            Some(bevy_entity) => {
-                // Материал меняется вместе с текстурой (состояние/кадр
-                // анимации): волк лёг — силуэт обязан смениться на лежачего,
-                // иначе контур останется от прежнего состояния.
-                if outlines.textures.get(&id) != Some(&texture) {
-                    let Some(asset) = world_outline_asset(
-                        &mut images,
-                        &atlases,
-                        texture,
-                        size,
-                        &mut sprite_assets,
-                        &mut materials,
-                    ) else {
-                        continue;
-                    };
-                    transform.scale.x *= asset.pad.x;
-                    transform.scale.y *= asset.pad.y;
-                    commands
-                        .entity(bevy_entity)
-                        .insert((MeshMaterial3d(asset.material), transform));
-                    outlines.textures.insert(id, texture);
-                } else {
-                    if let Some(asset) = sprite_assets.outlines.get(&texture) {
-                        transform.scale.x *= asset.pad.x;
-                        transform.scale.y *= asset.pad.y;
-                    }
-                    commands.entity(bevy_entity).insert(transform);
-                }
-            }
-            None => {
-                // Текстура не загружена — силуэт построить не из чего:
-                // контур появится на следующем кадре выделения.
+        if let Some(outline) = outlines.map.get_mut(&id) {
+            // Материал меняется вместе с текстурой (состояние/кадр
+            // анимации): волк лёг — силуэт обязан смениться на лежачего,
+            // иначе контур останется от прежнего состояния.
+            if outline.texture != texture {
                 let Some(asset) = world_outline_asset(
                     &mut images,
                     &atlases,
@@ -1129,12 +1204,54 @@ pub(crate) fn update_selection_outlines(
                 };
                 transform.scale.x *= asset.pad.x;
                 transform.scale.y *= asset.pad.y;
-                let bevy_entity = commands
-                    .spawn((Mesh3d(quad.clone()), MeshMaterial3d(asset.material), transform))
-                    .id();
-                outlines.map.insert(id, bevy_entity);
-                outlines.textures.insert(id, texture);
+                if let Ok(mut current) = outline_materials.get_mut(outline.entity) {
+                    current.0 = asset.material;
+                }
+                if let Ok(mut current) = outline_transforms.get_mut(outline.entity) {
+                    *current = transform;
+                    outline.transform = transform;
+                }
+                outline.texture = texture;
+            } else {
+                if let Some(asset) = sprite_assets.outlines.get(&texture) {
+                    transform.scale.x *= asset.pad.x;
+                    transform.scale.y *= asset.pad.y;
+                }
+                // Статичное существо не должно каждый кадр писать
+                // `Transform` и запускать propagation/change detection.
+                if !same_transform(&outline.transform, &transform) {
+                    if let Ok(mut current) = outline_transforms.get_mut(outline.entity) {
+                        *current = transform;
+                        outline.transform = transform;
+                    }
+                }
             }
+        } else {
+            // Текстура не загружена — силуэт построить не из чего:
+            // контур появится на следующем кадре выделения.
+            let Some(asset) = world_outline_asset(
+                &mut images,
+                &atlases,
+                texture,
+                size,
+                &mut sprite_assets,
+                &mut materials,
+            ) else {
+                continue;
+            };
+            transform.scale.x *= asset.pad.x;
+            transform.scale.y *= asset.pad.y;
+            let bevy_entity = commands
+                .spawn((Mesh3d(quad.clone()), MeshMaterial3d(asset.material), transform))
+                .id();
+            outlines.map.insert(
+                id,
+                OutlineState {
+                    entity: bevy_entity,
+                    texture,
+                    transform,
+                },
+            );
         }
     }
 }
@@ -1146,21 +1263,23 @@ fn same_transform(a: &Transform, b: &Transform) -> bool {
 }
 
 /// Спрайт существа развёрнут к камере и стоит на поверхности тайла.
+/// `location` — уже спроецированная мировая позиция существа, `camera_up` —
+/// направление «вверх по экрану»: оба считаются один раз на кадр/цикл, чтобы
+/// не повторять `world_position` и поворот камеры на каждое существо.
 /// `bottom_offset` опускает квадрат, если у текстуры снизу прозрачная
 /// полоса (видимые пиксели должны касаться земли).
 fn entity_transform(
-    pos: &WorldPos,
-    world: &World,
+    location: Vec3,
     camera_rotation: Quat,
+    camera_up: Vec3,
     size: Vec2,
     bottom_offset: f32,
     flip_x: bool,
 ) -> Transform {
-    let location = world_position(world, Vec2::new(pos.x, pos.y));
-    let camera_up = camera_rotation * Vec3::Y;
-    let mut transform =
-        Transform::from_translation(location + camera_up * (size.y * (0.5 - bottom_offset)))
-            .with_rotation(camera_rotation);
+    let mut transform = Transform::from_translation(
+        location + camera_up * (size.y * (0.5 - bottom_offset)),
+    )
+    .with_rotation(camera_rotation);
     transform.scale = Vec3::new(if flip_x { -size.x } else { size.x }, size.y, 1.0);
     transform
 }
@@ -1169,8 +1288,6 @@ fn entity_transform(
 pub(crate) fn entity_sprite_size(kind: EntityKind) -> Vec2 {
     match kind {
         EntityKind::Wolf => Vec2::splat(WOLF_SPRITE_PX),
-        // Человек временно рисуется текстурой игрока (решение автора):
-        // квадрат в один тайл, как раньше был спрайт игрока.
         EntityKind::Human => Vec2::splat(PLAYER_SPRITE_PX),
         EntityKind::Rabbit => Vec2::splat(RABBIT_SPRITE_PX),
     }
@@ -1199,7 +1316,9 @@ pub(crate) fn update_item_count_labels(
         Visibility::Hidden
     };
     for mut label in &mut labels {
-        *label = visibility;
+        // `set_if_neq` не ставит `Changed<Visibility>`, если значение прежнее:
+        // иначе propagation и extraction счётчиков шли бы каждый кадр.
+        label.set_if_neq(visibility);
     }
 }
 
@@ -1229,21 +1348,21 @@ impl QuadBatch {
     /// `Rectangle` + `sprite_mesh`, поэтому картинка не сдвигается.
     fn push(&mut self, uv: [f32; 4], transform: &Transform) {
         let base = self.positions.len() as u32;
-        let rotation = transform.rotation;
-        let scale = transform.scale;
-        let translation = transform.translation;
-        let corner = |x: f32, y: f32| {
-            let point = rotation * Vec3::new(x * scale.x, y * scale.y, 0.0) + translation;
-            [point.x, point.y, point.z]
-        };
+        // Квад — центр плюс две полуоси: два вращения вместо четырёх
+        // (по одному на каждый угол).
+        let half_x = transform.rotation * Vec3::new(transform.scale.x * 0.5, 0.0, 0.0);
+        let half_y = transform.rotation * Vec3::new(0.0, transform.scale.y * 0.5, 0.0);
+        let left = transform.translation - half_x;
+        let right = transform.translation + half_x;
+        let point = |v: Vec3| [v.x, v.y, v.z];
         // Порядок вершин как у Bevy `Rectangle`: (+h,+h), (−h,+h),
-        // (−h,−h), (+h,−h). Это важно: `sprite_mesh` назначает UV именно
-        // в этом порядке, иначе рисунок развернулся бы.
+        // (−h,−h), (+h,−h). Это важно: UV назначаются именно в этом
+        // порядке, иначе рисунок развернулся бы.
         self.positions.extend([
-            corner(0.5, 0.5),
-            corner(-0.5, 0.5),
-            corner(-0.5, -0.5),
-            corner(0.5, -0.5),
+            point(right + half_y),
+            point(left + half_y),
+            point(left - half_y),
+            point(right - half_y),
         ]);
         let [u0, v0, u1, v1] = uv;
         self.uvs
@@ -1294,8 +1413,7 @@ impl BlockDecor {
         // Вторая стена довёрнута вокруг Z на 90° — вдоль другой оси тайла.
         let second = Transform::from_translation(center)
             .with_rotation(
-                Quat::from_rotation_z(std::f32::consts::FRAC_PI_2)
-                    * Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+                Quat::from_rotation_z(std::f32::consts::FRAC_PI_2) * Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
             )
             .with_scale(Vec3::new(edge, height, 1.0));
         self.push(texture, uv, first);
@@ -1601,14 +1719,12 @@ fn collect_items(
                 let uv = atlases.uv(texture);
                 let item_size = Vec2::splat(TILE_SIZE * 0.6 * GROUND_ITEM_SCALE);
                 let mut transform =
-                    Transform::from_translation(item_anchor + offsets.item_offset)
-                        .with_rotation(camera_rotation);
+                    Transform::from_translation(item_anchor + offsets.item_offset) .with_rotation(camera_rotation);
                 transform.scale = Vec3::new(item_size.x, item_size.y, 1.0);
                 decor.push(texture, uv, transform);
                 if stack.count > 1 {
                     let label_anchor = item_anchor
-                        + offsets.item_offset
-                        + Vec3::new(TILE_SIZE * 0.25, -TILE_SIZE * 0.25, 2.0);
+                        + offsets.item_offset + Vec3::new(TILE_SIZE * 0.25, -TILE_SIZE * 0.25, 2.0);
                     decor.labels.push((
                         Transform::from_translation(label_anchor)
                             .with_rotation(camera_rotation)
@@ -1627,20 +1743,16 @@ mod ground_item_tests {
 
     #[test]
     fn ground_item_offset_moves_down_on_screen_without_changing_height() {
-        let camera_rotation =
-            Quat::from_rotation_z(0.4) * Quat::from_rotation_x(-std::f32::consts::FRAC_PI_6);
+        let camera_rotation = Quat::from_rotation_z(0.4) * Quat::from_rotation_x(-std::f32::consts::FRAC_PI_6);
         let camera_up = camera_rotation * Vec3::Y;
         let camera_right = camera_rotation * Vec3::X;
-        let offset =
-            ground_screen_vertical_offset(camera_rotation, GROUND_ITEM_SCREEN_OFFSET);
-
+        let offset = ground_screen_vertical_offset(camera_rotation, GROUND_ITEM_SCREEN_OFFSET);
         assert!(offset.z.abs() < f32::EPSILON);
         assert!((offset.dot(camera_up) - GROUND_ITEM_SCREEN_OFFSET).abs() < 1e-4);
         assert!(offset.dot(camera_right).abs() < 1e-4);
     }
 
-    /// Батчинг декора: квад даёт 4 вершины и 6 индексов, UV идут в том же
-    /// порядке, что у `Rectangle`-спрайта (визуал не меняется).
+    /// Батчинг декора: квад даёт 4 вершины и 6 индексов, UV идут в том же порядке, что у `Rectangle`-спрайта (визуал не меняется).
     #[test]
     fn quad_batch_bakes_transform_and_uv_order() {
         let mut batch = QuadBatch::default();
@@ -1656,5 +1768,99 @@ mod ground_item_tests {
         assert_eq!(batch.positions[2], [1.0, 1.0, 4.0]);
         assert_eq!(batch.uvs[0], [0.3, 0.2]);
         assert_eq!(batch.uvs[2], [0.1, 0.4]);
+    }
+
+    /// Полуоси квада должны давать те же углы, что и старое вращение
+    /// каждого угла, включая отрицательный масштаб (flip_x).
+    #[test]
+    fn quad_batch_rotated_matches_per_corner_formula() {
+        let rotation = Quat::from_rotation_z(0.37) * Quat::from_rotation_x(0.21);
+        let scale = Vec3::new(-2.0, 3.0, 1.0);
+        let transform = Transform::from_translation(Vec3::new(1.5, -2.0, 0.25))
+            .with_rotation(rotation)
+            .with_scale(scale);
+        let mut batch = QuadBatch::default();
+        batch.push([0.0, 0.0, 1.0, 1.0], &transform);
+
+        let corners = [(0.5, 0.5), (-0.5, 0.5), (-0.5, -0.5), (0.5, -0.5)];
+        for (i, (x, y)) in corners.into_iter().enumerate() {
+            let expected = rotation * Vec3::new(x * scale.x, y * scale.y, 0.0)
+                + transform.translation;
+            let actual = Vec3::from_array(batch.positions[i]);
+            assert!((actual - expected).length() < 1e-5);
+        }
+    }
+
+    /// Общий квад контура должен иметь тот же формат вершин, что и декор:
+    /// без нормалей, только POSITION + UV_0.
+    #[test]
+    fn unit_quad_has_decor_vertex_layout() {
+        let mesh = unit_quad_mesh();
+        assert!(mesh.attribute(Mesh::ATTRIBUTE_POSITION).is_some());
+        assert!(mesh.attribute(Mesh::ATTRIBUTE_UV_0).is_some());
+        assert!(mesh.attribute(Mesh::ATTRIBUTE_NORMAL).is_none());
+        assert_eq!(mesh.count_vertices(), 4);
+    }
+}
+
+#[cfg(test)]
+mod sprite_system_tests {
+    use super::*;
+
+    /// Проверка, что запросы систем не конфликтуют по доступу: Bevy паникует
+    /// при инициализации таких систем, а `cargo check` это не ловит.
+    #[test]
+    fn sprite_systems_have_no_query_conflicts() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let mut world = bevy::ecs::world::World::new();
+        world.init_resource::<GameState>();
+        world.init_resource::<TickAccumulator>();
+        world.init_resource::<Time>();
+        world.init_resource::<EntitySpriteVisuals>();
+        world.init_resource::<WorldSpriteAssets>();
+        world.init_resource::<EntitySprites>();
+        world.init_resource::<ItemEntitySprites>();
+        world.init_resource::<SelectionOutlines>();
+        world.init_resource::<EditorSelection>();
+        world.init_resource::<Assets<Mesh>>();
+        world.init_resource::<Assets<StandardMaterial>>();
+        world.init_resource::<Assets<Image>>();
+
+        world.run_system_once(update_item_entity_sprites).unwrap();
+        world.run_system_once(update_entity_sprites).unwrap();
+        world.run_system_once(update_selection_outlines).unwrap();
+    }
+
+    /// Тряска помечает тайл грязным только при реальном изменении смещения,
+    /// а после затухания возвращает его в ноль ровно один раз.
+    #[test]
+    fn tree_shake_dirty_only_on_change() {
+        use crate::simulation::world::{TreeChop, WorldSize};
+
+        let pos = TilePos { x: 1, y: 1 };
+        let mut sim = World::new(WorldSize::new(16), 0);
+        sim.tree_chops.insert(pos, TreeChop { hits: 1, last_tick: 10 });
+        let mut assets = WorldSpriteAssets::default();
+        let rotation = Quat::IDENTITY;
+
+        // Первый кадр: смещение появилось из нуля — тайл грязный.
+        assert!(assets.update_tree_shakes(&sim, 10, rotation));
+        assert_eq!(assets.shaken_tiles(), &[pos]);
+        // Тот же тик: смещение не изменилось, пересборка не нужна.
+        assert!(!assets.update_tree_shakes(&sim, 10, rotation));
+        assert!(assets.shaken_tiles().is_empty());
+        // Новый тик: смещение изменилось.
+        assert!(assets.update_tree_shakes(&sim, 11, rotation));
+        assert_eq!(assets.shaken_tiles(), &[pos]);
+
+        // Тряска закончилась: тайл ещё раз грязный, смещение сброшено.
+        let end_tick = 10 + TREE_SHAKE_TICKS;
+        assert!(assets.update_tree_shakes(&sim, end_tick, rotation));
+        assert_eq!(assets.shaken_tiles(), &[pos]);
+        assert_eq!(assets.tree_shake(pos), Vec3::ZERO);
+        // Дальше прогресс рубки есть, но тряски уже нет — тишина.
+        assert!(!assets.update_tree_shakes(&sim, end_tick + 1, rotation));
+        assert!(assets.shaken_tiles().is_empty());
     }
 }

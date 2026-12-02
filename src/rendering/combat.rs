@@ -5,7 +5,7 @@
 //! (дуга лезвия и выпад уходят и на промахе). Снаряды и воткнутые копья
 //! рисуются только для видимой области — как существа.
 
-use std::collections::{HashMap, HashSet};
+use bevy::platform::collections::{HashMap, HashSet};
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::{Camera, Camera2d, Projection};
