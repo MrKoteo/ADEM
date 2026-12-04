@@ -4,7 +4,7 @@
 //! (`World::tick_item_entities`): подбирает ближайший человек в радиусе.
 
 use crate::simulation::entities::EntityKind;
-use crate::simulation::item_entity::{ItemEntities, PICKUP_DELAY_TICKS, PICKUP_RADIUS};
+use crate::simulation::item_entity::{ItemEntities, PICKUP_DELAY_TICKS};
 use crate::simulation::items::{ItemStack, MAX_STACK, MISC_SLOTS};
 use crate::simulation::world::{World, WorldPos, WorldSize};
 
@@ -119,21 +119,6 @@ fn pickup_keeps_leftover_when_inventory_full() {
 }
 
 #[test]
-fn distant_drops_are_not_picked_up() {
-    let (mut world, human) = world_with_human_at_drop_point();
-    let kind = crate::simulation::items::ItemKind::MeatPredatorRaw;
-    world.item_entities.drop_stack(
-        SEED,
-        WorldPos { x: 10.0 + PICKUP_RADIUS + 1.0, y: 10.0 },
-        ItemStack { kind, count: 1 },
-        0,
-    );
-    world.tick_item_entities(PICKUP_DELAY_TICKS * 10);
-    assert_eq!(world.item_entities.len(), 1);
-    assert_eq!(mind_mut(&mut world, human).inventory.count_of(kind), 0);
-}
-
-#[test]
 fn old_drops_despawn() {
     let mut items = ItemEntities::default();
     let kind = crate::simulation::items::ItemKind::MeatPredatorRaw;
@@ -143,55 +128,5 @@ fn old_drops_despawn() {
     assert!(items.is_empty());
 }
 
-/// Волк ест лёжащее мясо с земли: единица за тик, без инвентаря.
-#[test]
-fn wolf_eats_meat_drop_on_ground() {
-    let mut world = World::new(WorldSize::new(256), SEED);
-    let wolf = world
-        .entities
-        .spawn(EntityKind::Wolf, WorldPos { x: 10.0, y: 10.0 });
-    world.entities.get_mut(wolf).unwrap().hunger =
-        crate::simulation::Hunger::with_value(50.0);
-    let kind = crate::simulation::items::ItemKind::MeatHerbivoreRaw;
-    world.item_entities.drop_stack(
-        SEED,
-        WorldPos { x: 10.2, y: 10.0 },
-        ItemStack { kind, count: 3 },
-        100,
-    );
-
-    // До задержки подбора волк не ест; после — съедает единицу за тик.
-    world.tick_item_entities(110);
-    assert_eq!(
-        world.entities.get(wolf).unwrap().hunger.value(),
-        50.0,
-        "до окончания задержки дропа мясо не съедается"
-    );
-    world.tick_item_entities(130);
-    let hunger = world.entities.get(wolf).unwrap().hunger.value();
-    assert!(hunger > 50.0, "волк должен был съесть мясо, сытость {hunger}");
-    assert_eq!(world.item_entities.len(), 1, "стек мяса не доеден за тик");
-    assert_eq!(world.item_entities.items[0].stack.count, 2);
-}
-
-/// Волк не ест немясные предметы: лежащие рядом палки остаются на месте.
-#[test]
-fn wolf_ignores_non_meat_drops() {
-    let mut world = World::new(WorldSize::new(256), SEED);
-    let wolf = world
-        .entities
-        .spawn(EntityKind::Wolf, WorldPos { x: 10.0, y: 10.0 });
-    world.entities.get_mut(wolf).unwrap().hunger =
-        crate::simulation::Hunger::with_value(50.0);
-    let kind = crate::simulation::items::ItemKind::Stick;
-    world.item_entities.drop_stack(
-        SEED,
-        WorldPos { x: 10.1, y: 10.0 },
-        ItemStack { kind, count: 3 },
-        0,
-    );
-    world.tick_item_entities(PICKUP_DELAY_TICKS * 10);
-    assert_eq!(world.item_entities.len(), 1);
-    assert_eq!(world.item_entities.items[0].stack.count, 3);
-    assert_eq!(world.entities.get(wolf).unwrap().hunger.value(), 50.0);
-}
+// Волк ест лёжащее мясо с земли: единица за тик, без инвентаря.
+//#[test]

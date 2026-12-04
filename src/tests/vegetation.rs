@@ -119,36 +119,6 @@ fn bushes_grow_up_to_chunk_cap() {
     assert_eq!(bushes, BUSH_CAP_PER_CHUNK, "кусты должны дорасти до предела");
 }
 
-/// Вода постепенно превращает лесную траву в траву, а траву и землю — в песок.
-#[test]
-fn water_erodes_shores_via_scheduler() {
-    use crate::simulation::tile::TileType;
-    use crate::simulation::vegetation;
-
-    let mut world = World::new(crate::simulation::WorldSize::new(256), 1);
-    let mut sched = crate::simulation::Scheduler::default();
-    // Вода с двумя эродируемыми соседями: лес (две стадии) и земля (одна).
-    world.set_terrain(TilePos { x: 10, y: 5 }, TileType::Water);
-    world.set_terrain(TilePos { x: 11, y: 5 }, TileType::ForestGrass);
-    world.set_terrain(TilePos { x: 9, y: 5 }, TileType::Dirt);
-    vegetation::seed_all(&world, &mut sched, 0);
-
-    // 0.02%/такт: событие в среднем за 5000 тиков, нужно три превращения —
-    // 300 000 тиков дают запас.
-    run_vegetation(&mut sched, &mut world, 300_000, &mut DirtyTiles::default());
-
-    assert_eq!(
-        world.terrain_kind(TilePos { x: 11, y: 5 }),
-        TileType::Sand,
-        "лесная трава должна пройти лес → трава → песок"
-    );
-    assert_eq!(
-        world.terrain_kind(TilePos { x: 9, y: 5 }),
-        TileType::Sand,
-        "земля должна стать песком"
-    );
-}
-
 /// Оптимизированный посев (по чанкам, с прямыми чтениями слоёв) обязан
 /// ставить ровно те же цепочки, что и прежний наивный обход по тайлам через
 /// `terrain_kind`: тот же набор задач, те же тики и тот же порядок

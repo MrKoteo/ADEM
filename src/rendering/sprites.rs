@@ -563,9 +563,10 @@ pub(crate) fn build_outline_image(source: &Image, radius_x: u32, radius_y: u32) 
     for (y, source_row) in dilated.chunks_exact(row_len).enumerate() {
         let start = (y + radius_y as usize) * canvas_row_len + radius_x as usize * 4;
         let dst = &mut data[start..start + row_len * 4];
-        for (pixel, &set) in dst.chunks_exact_mut(4).zip(source_row) {
+        let (pixels, _) = dst.as_chunks_mut::<4>();
+        for (pixel, &set) in pixels.iter_mut().zip(source_row) {
             if set {
-                pixel.copy_from_slice(&[255, 255, 255, 255]);
+                *pixel = [255, 255, 255, 255];
             }
         }
     }
@@ -1217,13 +1218,10 @@ pub(crate) fn update_selection_outlines(
                     transform.scale.x *= asset.pad.x;
                     transform.scale.y *= asset.pad.y;
                 }
-                // Статичное существо не должно каждый кадр писать
-                // `Transform` и запускать propagation/change detection.
-                if !same_transform(&outline.transform, &transform) {
-                    if let Ok(mut current) = outline_transforms.get_mut(outline.entity) {
-                        *current = transform;
-                        outline.transform = transform;
-                    }
+                // Статичное существо не должно каждый кадр писать `Transform` и запускать propagation/change detection.
+                if !same_transform(&outline.transform, &transform) && let Ok(mut current) = outline_transforms.get_mut(outline.entity) {
+                    *current = transform;
+                    outline.transform = transform;
                 }
             }
         } else {

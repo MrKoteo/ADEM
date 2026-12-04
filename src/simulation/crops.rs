@@ -60,7 +60,6 @@ impl CropKind {
     /// Число стадий роста вида: стадия 0 — всходы, последняя — зрелость.
     pub fn stage_count(self) -> usize {
         match self {
-            // У пшеницы текстур стадий вдвое больше — растёт визуально плавнее.
             CropKind::Wheat => 8,
             CropKind::Beetroot | CropKind::Carrot | CropKind::Potato | CropKind::Cherry => 4,
         }
@@ -136,8 +135,7 @@ impl Crop {
 
 /// Событие роста культуры: следующая стадия, если культура ещё на тайле
 /// и не зрелая. Зимой цепочка замирает — событие переносится на начало
-/// весны (сезонность, ROADMAP «Земледелие»). Вызывается из app-слоя
-/// по исполненной задаче `TaskKind::CropGrowth`.
+/// весны. Вызывается из app-слоя по исполненной задаче `TaskKind::CropGrowth`.
 pub fn apply_growth(
     world: &mut World,
     sched: &mut Scheduler,

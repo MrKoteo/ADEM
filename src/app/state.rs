@@ -262,9 +262,8 @@ pub struct GameState {
     pub loading: bool,
     /// Роль игрока: наблюдатель (редактор) или существо в мире.
     pub mode: GameMode,
-    /// Захваченное существо (игра за существо, GAME_DESIGN 4.1): id в
-    /// `world.entities`. `None` — наблюдатель. Инвариант: `mode == Player`
-    /// ⇔ `controlled.is_some()`, менять только через `set_controlled`.
+    /// Захваченное существо: id в `world.entities`. `None` — наблюдатель. 
+    /// Инвариант: `mode == Player` ⇔ `controlled.is_some()`, менять через `set_controlled`.
     pub controlled: Option<u64>,
     /// Автономность захваченного существа (кнопка «ИИ» в HUD): `true` —
     /// существо живёт само (FSM брожения у животных, ИИ выживания у людей),
@@ -343,8 +342,7 @@ impl GameState {
             .and_then(|world| world.entities.get(self.controlled?))
     }
 
-    /// Захваченное существо (мутабельно): UI меняет инвентарь напрямую,
-    /// как раньше менял `PlayerRes`.
+    /// Захваченное существо (мутабельно): UI меняет инвентарь напрямую.
     pub fn controlled_entity_mut(&mut self) -> Option<&mut SimEntity> {
         self.world
             .as_mut()
@@ -418,8 +416,7 @@ pub fn controlled_render_pos(entity: &SimEntity, acc: &TickAccumulator) -> World
     interpolate_pos(entity.prev_pos, entity.pos, acc)
 }
 
-/// Сглаженное время исполнения одного тика (мс) — для FPS-панели
-/// (GAME_DESIGN 9: время тика должно быть измеримой метрикой).
+/// Сглаженное время исполнения одного тика (мс) — для FPS-панели.
 #[derive(Resource, Default)]
 pub struct TickTiming {
     pub avg_ms: f32,

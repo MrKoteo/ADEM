@@ -1,6 +1,8 @@
 //! Симуляция мира. Без зависимости от Bevy.
 //! Правила и данные мира — здесь; рендер и UI живут в других модулях.
 
+#![allow(unused_imports)] // это надо
+
 pub mod actions;
 pub mod ai;
 pub mod chunk;
@@ -37,21 +39,15 @@ pub mod vegetation;
 pub mod world;
 pub mod armor;
 
-#[allow(unused_imports)]
+
+
 pub use armor::{ARMOR_RATING_MAX, protection_of, rating as armor_rating, reduce_damage};
-#[allow(unused_imports)]
 pub use chunk::{Chunk, TerrainTiles, CHUNK_SIZE, CHUNK_TILES};
-#[allow(unused_imports)]
 pub use heightmap::{Heightmap, HEIGHT_MAX, SEA_LEVEL};
-#[allow(unused_imports)]
 pub use clothes::{WARMTH_MAX, warmth, warmth_of};
-#[allow(unused_imports)]
 pub use climate::ambient_temperature_c;
-#[allow(unused_imports)]
 pub use combat::{Projectile, ProjectileKind, StuckSpear};
-#[allow(unused_imports)]
 pub use commands::{Command, CommandQueue};
-#[allow(unused_imports)]
 pub use containers::{
     Container, BARREL_SLOTS, STORAGE_SLOTS, capacity as container_capacity,
     can_put_into, container_at, container_at_mut, wake_station,
@@ -60,41 +56,24 @@ pub use containers::{
     BLAST_INPUT, BLAST_FUEL, BLAST_OUTPUT, BLAST_WASTE,
     CAMPFIRE_INPUT, CAMPFIRE_OUTPUT, SLOT_AREA_PLAYER_MISC,
 };
-#[allow(unused_imports)]
 pub use crafts::{
     CraftBook, CraftBookLoad, CraftRecipe, CrafterKind, RecipeBody, RecipeShape,
     ShapedPattern, GRID_SLOTS, MANUAL_CATEGORY,
 };
-#[allow(unused_imports)]
 pub use crops::{Crop, CropKind, CROP_KIND_COUNT, MAX_CROP_STAGES};
-#[allow(unused_imports)]
 pub use dirty::DirtyTiles;
-#[allow(unused_imports)]
 pub use entities::{EntityKind, EntityStore, EntityState, Facing, Gender, HumanGoal, HumanMind, SimEntity, SocialRole};
-#[allow(unused_imports)]
 pub use knowledge::{KnowledgeCatalog, KnowledgeInfo, KnowledgeKind, KnowledgeSet, MAX_KNOWLEDGE};
-#[allow(unused_imports)]
 pub use hunger::{Activity, Hunger, EAT_COOLDOWN_TICKS, HUNGER_MAX};
-#[allow(unused_imports)]
 pub use item_entity::{ItemEntities, ItemEntity};
-#[allow(unused_imports)]
 pub use items::{Inventory, ItemKind, ItemStack, ITEM_KIND_COUNT, MISC_SLOTS, ToolClass};
-#[allow(unused_imports)]
 pub use needs::{Need, NeedKind};
-#[allow(unused_imports)]
 pub use objects::{BuildingKind, ObjectKind, ObjectStage, WorldObject};
-#[allow(unused_imports)]
 pub use actions::{INTERACT_REACH};
 pub use world::WorldPos;
-#[allow(unused_imports)]
 pub use scheduler::{Scheduler, Task, TaskId, TaskKind};
-#[allow(unused_imports)]
 pub use settlement::{SETTLEMENT_RADIUS_TILES, Settlement, Settlements};
-#[allow(unused_imports)]
 pub use tile::{ResourceKind, Tile, TileType};
-#[allow(unused_imports)]
 pub use time::{GameClock, Month, Season};
-#[allow(unused_imports)]
 pub use vegetation::{after_tile_changed, apply_task, seed_all};
-#[allow(unused_imports)]
 pub use world::{ChunkPos, TilePos, World, WorldSize, TILE_SIZE, split_tile, tile_pos};

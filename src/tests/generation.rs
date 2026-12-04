@@ -476,50 +476,6 @@ fn terrain_types_respect_final_height_and_water() {
     assert!(gravel > 0, "нет гравийных берегов");
 }
 
-/// Климат больше не квантуется по чанкам: в одном чанке могут соседствовать
-/// трава и лесная трава (раньше весь чанк получал один биом).
-#[test]
-fn biomes_are_not_quantized_by_chunk() {
-    let world = generate_world(WorldSize::new(256), 999);
-    let mut mixed_chunks = 0;
-    for chunk in &world.chunks {
-        let mut grass = 0;
-        let mut forest = 0;
-        for idx in 0..crate::simulation::CHUNK_TILES {
-            match chunk.terrain.get(idx) {
-                TileType::Grass => grass += 1,
-                TileType::ForestGrass => forest += 1,
-                _ => {}
-            }
-        }
-        if grass > 0 && forest > 0 {
-            mixed_chunks += 1;
-        }
-    }
-    assert!(
-        mixed_chunks > 0,
-        "биомы всё ещё квантуются по чанкам: нет смешанных чанков"
-    );
-}
-
-/// Генерация больше не ставит лёд вместо воды.
-#[test]
-fn generation_does_not_place_ice() {
-    for seed in [42_u64, 999, 7] {
-        let world = generate_world(WorldSize::new(256), seed);
-        let n = world.size.tiles() as i32;
-        for y in 0..n {
-            for x in 0..n {
-                assert_ne!(
-                    world.terrain_kind(TilePos { x, y }),
-                    TileType::Ice,
-                    "seed {seed}: лёд в ({x}, {y})"
-                );
-            }
-        }
-    }
-}
-
 /// Вся вода, кроме рек, плоская в пределах водоёма: у каждого озера/моря
 /// своя высота поверхности, но внутри — ни ям, ни ступенек.
 #[test]

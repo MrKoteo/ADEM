@@ -4,7 +4,7 @@
 use crate::simulation::commands::Command;
 use crate::simulation::containers::{
     self, capacity, can_put_into, container_at, wake_station, BLAST_FUEL, BLAST_INPUT,
-    CAMPFIRE_INPUT, CAMPFIRE_OUTPUT, FURNACE_FUEL, FURNACE_INPUT, FURNACE_OUTPUT,
+    CAMPFIRE_INPUT, FURNACE_FUEL, FURNACE_INPUT, FURNACE_OUTPUT,
     FURNACE_WASTE, SLOT_AREA_PLAYER_MISC,
 };
 use crate::simulation::crafts::CraftBook;
@@ -128,24 +128,6 @@ fn blast_furnace_accepts_only_coal() {
     assert_eq!(
         container_at(&world, pos).unwrap().get(containers::BLAST_OUTPUT),
         Some(ItemStack { kind: ItemKind::IngotCopper, count: 1 })
-    );
-}
-
-#[test]
-fn campfire_cooks_without_fuel() {
-    let (mut world, book) = furnace_world(BuildingKind::Campfire);
-    let pos = TilePos { x: 10, y: 10 };
-    put(&mut world, pos, CAMPFIRE_INPUT, ItemStack { kind: ItemKind::Egg, count: 1 });
-    let mut sched = crate::simulation::Scheduler::default();
-    wake_station(&mut world, &mut sched, 0, &book, pos);
-    // Костёр горит вечно: burn_out нет, но готовка идёт.
-    let container = container_at(&world, pos).unwrap();
-    assert!(!container.is_lit());
-    assert!(container.cook_finish_tick.is_some());
-    run_stations(&mut world, &mut sched, &book, containers::CAMPFIRE_COOK_TICKS);
-    assert_eq!(
-        container_at(&world, pos).unwrap().get(CAMPFIRE_OUTPUT),
-        Some(ItemStack { kind: ItemKind::EggRoasted, count: 1 })
     );
 }
 

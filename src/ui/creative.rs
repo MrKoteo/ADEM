@@ -287,9 +287,7 @@ fn spawn_filtered_rows(
     names: &ItemNames,
 ) {
     let filter = filter.to_lowercase();
-    // Названия в нижнем регистре кэшированы в `ItemNames`: пересборка
-    // рядов на каждый ввод больше не аллоцирует 91 строку и не делает
-    // `to_lowercase` для всех предметов.
+    // Названия в нижнем регистре кэшированы в `ItemNames`.
     let items: Vec<ItemKind> = ItemKind::ALL
         .into_iter()
         .filter(|kind| filter.is_empty() || names.lower_name(*kind).contains(&filter))

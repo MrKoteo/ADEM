@@ -1,10 +1,8 @@
 //! Lazy-потребности: значение не тикает каждый тик, а вычисляется по запросу
-//! (GAME_DESIGN 3.5). Модуль готовится к итерации «Существа и потребности»
-//! и пока не имеет потребителей — поэтому allow(dead_code) на весь модуль.
 
-#![allow(dead_code)]
 
-/// Вид потребности (GAME_DESIGN 3.5).
+
+/// Вид потребности.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 #[repr(u8)]
 pub enum NeedKind {
@@ -45,6 +43,7 @@ pub struct Need {
     rate: f32,
 }
 
+#[allow(dead_code)]
 impl Need {
     /// Создаёт потребность со значением `value` на тике 0 и скоростью `rate`.
     pub fn new(value: f32, rate: f32) -> Self {

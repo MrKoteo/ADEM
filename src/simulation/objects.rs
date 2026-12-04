@@ -161,8 +161,7 @@ impl BuildingKind {
 }
 
 /// Стадия роста (у деревьев и кустов; валуны рождаются зрелыми).
-/// Варианты Sapling/Young включит механика роста (ROADMAP, этап «Мир и активность»).
-#[allow(dead_code)]
+/// Варианты Sapling/Young включит механика роста.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
 pub enum ObjectStage {
@@ -187,8 +186,7 @@ impl ObjectStage {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct WorldObject {
     pub kind: ObjectKind,
-    /// Стадия включится механикой роста объектов (ROADMAP, этап «Мир и активность»).
-    #[allow(dead_code)]
+    /// Стадия включится механикой роста объектов.
     pub stage: ObjectStage,
     /// Семантика зависит от вида: запас камня у валуна, счётчик плодов
     /// у яблони, 0 у остальных.
@@ -206,7 +204,7 @@ impl WorldObject {
         Self { kind: ObjectKind::Bush, stage: ObjectStage::Mature, charge: 0 }
     }
 
-    /// Валун с запасом камня (GAME_DESIGN: 5–15 единиц).
+    /// Валун с запасом камня (5–15 единиц).
     pub fn rock(amount: u16) -> Self {
         Self { kind: ObjectKind::Rock, stage: ObjectStage::Mature, charge: amount }
     }

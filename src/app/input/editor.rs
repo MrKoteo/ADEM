@@ -18,7 +18,7 @@ use crate::ui::{BlocksWorldInput, cursor_over_ui};
 use super::helpers::{cursor_world_pos, cursor_world_tile, entity_at};
 
 /// Объект, ставимый редактором по виду. У валуна — средний запас из
-/// рабочего диапазона генерации (5–15 единиц, GAME_DESIGN приложение A).
+/// рабочего диапазона генерации (5–15 единиц).
 pub(crate) fn placed_object(kind: ObjectKind) -> WorldObject {
     match kind {
         ObjectKind::Tree => WorldObject::tree(),
@@ -220,10 +220,7 @@ pub(crate) fn editor_entity_drag(
         return;
     }
 
-    // Перенос начинается только когда зажатие переросло клик: раньше
-    // команда уходила уже в кадр нажатия, и СКМ-клик по сущности
-    // телепортировала её к курсору (радиус выбора — до 2 тайлов) до того,
-    // как releasing успевал превратить зажатие в инспектор.
+    // Перенос начинается только когда зажатие переросло клик, во избежание "телепортации" сущности на позицию курсора.
     if *drag_distance > CLICK_DRAG_THRESHOLD
         && mouse.pressed(MouseButton::Middle)
         && !cursor_over_ui(window, &blockers)

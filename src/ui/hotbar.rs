@@ -132,8 +132,7 @@ fn toggle_hotbar_visibility(
     mut roots: Query<(&mut Node, &mut Pickable), With<HotbarRoot>>,
 ) {
     // Хотбар — окно инвентаря разумного существа: захваченный волк без
-    // «ума» слотов не имеет и строки не получает (раньше она рисовалась
-    // пустой).
+    // «ума» слотов не имеет и строки не получает.
     let visible = state.mode == GameMode::Player && state.controlled_mind().is_some();
     for (mut node, mut pickable) in &mut roots {
         if visible {

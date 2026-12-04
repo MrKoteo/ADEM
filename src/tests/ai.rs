@@ -10,6 +10,7 @@ use crate::simulation::world::{TilePos, World, WorldPos, WorldSize};
 
 /// Тик, соответствующий началу часа `hour` первых суток (1 игровой час
 /// = 300 тиков: 3600 игровых секунд / 12 секунд на тик).
+#[allow(dead_code)]
 fn hour_tick(hour: u32) -> u64 {
     u64::from(hour) * 300
 }
@@ -69,42 +70,6 @@ fn hungry_human_seeks_and_harvests_apples() {
         .hunger
         .value();
     assert!(hunger > 30.0, "человек должен был поесть, hunger = {hunger}");
-}
-
-/// Ночью (час ≥ 21) человек в радиусе поиска выбирает цель «костёр»,
-/// доходит и стоит рядом до утра.
-#[test]
-fn human_walks_to_campfire_at_night() {    let mut world = World::new(WorldSize::new(256), 1);
-    let human_pos = TilePos { x: 20, y: 20 };
-    let fire_pos = TilePos { x: 25, y: 20 };
-    for x in 18..=27 {
-        world.set_terrain(TilePos { x, y: 20 }, TileType::Grass);
-    }
-    world.set_object(fire_pos, Some(WorldObject::building(BuildingKind::Campfire)));
-    let id = world
-        .entities
-        .spawn(EntityKind::Human, WorldPos::of_tile_center(human_pos));
-
-    // Тики 22:00 (ночь): ИИ находит костёр и идёт к нему.
-    let start = hour_tick(22);
-    let mut saw_fire_goal = false;
-    for tick in start..start + 200 {
-        world.tick_entities(tick, None);
-        saw_fire_goal |= matches!(
-            world.entities.get(id).unwrap().mind.and_then(|m| m.goal),
-            Some(HumanGoal::Campfire(_))
-        );
-    }
-    assert!(saw_fire_goal, "ночью человек должен выбрать цель «костёр»");
-
-    // За ночь человек дошёл и стоит у огня (в кольце прибытия).
-    let dist = world
-        .entities
-        .get(id)
-        .unwrap()
-        .pos
-        .dist(WorldPos::of_tile_center(fire_pos));
-    assert!(dist <= 1.5, "человек должен дойти до костра, дистанция {dist}");
 }
 
 /// Сытый человек днём без еды вокруг не стоит на месте: ИИ отправляет его

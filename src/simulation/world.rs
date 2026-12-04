@@ -69,8 +69,7 @@ pub struct ChunkPos {
     pub y: u32,
 }
 
-/// Позиция в непрерывных координатах тайлов. Сущности не привязаны к сетке
-/// (GAME_DESIGN 4.2); свой тип вместо Bevy `Vec2` — в симуляции нет Bevy.
+/// Позиция в непрерывных координатах тайлов. Сущности не привязаны к сетке.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct WorldPos {
     pub x: f32,
@@ -184,7 +183,7 @@ pub(crate) struct EntityScratch {
 }
 
 /// Переиспользуемые буферы ИИ людей: списки id на тик и снимки позиций
-/// для провокаций волков. Раньше каждый тик выделялись новые `Vec`.
+/// для провокаций волков.
 #[derive(Default)]
 pub(crate) struct AiScratch {
     pub(crate) human_ids: Vec<u64>,
@@ -295,26 +294,6 @@ impl World {
         let idx = (pos.y * self.chunks_per_side + pos.x) as usize;
         &mut self.chunks[idx]
     }
-
-    // Плоский вид тайла (рельеф + ресурс), собираемый из слоёв на лету.
-    // View-доступ для UI и тестов; для горячего обхода рельефа используем
-    // `terrain_kind` — он не трогает разреженные слои.
-    // view-доступ по ARCHITECTURE 2.3, активные пользователи — впереди
-    /*
-    pub fn tile(&self, pos: TilePos) -> Tile {
-        let (cpos, idx) = split_tile_pos(pos);
-        let chunk = self.chunk(cpos);
-        let (resource, amount) = chunk
-            .resources
-            .get(&idx)
-            .map(|r| (r.kind, r.amount))
-            .unwrap_or((ResourceKind::None, 0));
-        Tile {
-            kind: chunk.terrain.get(idx as usize),
-            resource,
-            amount,
-        }
-    } */
 
     /// Вид тайла без ресурса — только рельеф. Горячий путь для меша и генерации.
     pub fn terrain_kind(&self, pos: TilePos) -> TileType {

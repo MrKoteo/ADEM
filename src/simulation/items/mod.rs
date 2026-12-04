@@ -1,5 +1,5 @@
-//! Инвентарь и слоты (GAME_DESIGN 3.4/3.7): секции слотов (misc, броня,
-//! одежда, косметика), стеки, правила размещения. Каталог видов предметов
+//! Инвентарь и слоты: секции слотов (misc, броня, одежда, косметика), 
+//! стеки, правила размещения. Каталог видов предметов
 //! (`ItemKind`, инструменты/оружие) — в `catalog.rs`; правила совместимости
 //! слотов — `accepts`/`transfer` здесь.
 
@@ -29,8 +29,7 @@ pub enum ItemClass {
 
 /// Часть тела — специализация слота и предмета снаряжения (броня, одежда).
 /// Порядок первых четырёх — порядок слотов брони и одежды разумного
-/// существа (GAME_DESIGN 3.4: head, chest, legs, boots); `Body` — единая
-/// специализация на всё тело для неразумных существ.
+/// существа (GAME_DESIGN: head, chest, legs, boots).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
 pub enum BodySlot {
@@ -45,13 +44,13 @@ pub enum BodySlot {
 /// Максимум единиц одного предмета в слоте.
 pub const MAX_STACK: u32 = 100;
 
-/// Число слотов предметов (misc) разумного существа (GAME_DESIGN 3.4: 8).
+/// Число слотов предметов (misc) разумного существа.
 pub const MISC_SLOTS: usize = 8;
-/// Число слотов брони разумного существа (GAME_DESIGN 3.4: 4).
+/// Число слотов брони разумного существа.
 pub const ARMOR_SLOTS: usize = 4;
 /// Число слотов одежды разумного существа: по части тела, как у брони.
 pub const CLOTHES_SLOTS: usize = 4;
-/// Число слотов косметики разумного существа (GAME_DESIGN 3.4: 4).
+/// Число слотов косметики разумного существа.
 pub const BAUBLE_SLOTS: usize = 4;
 
 /// Части тела слотов брони разумного существа — порядок фиксирован:
@@ -64,10 +63,8 @@ pub const ARMOR_LAYOUT: [BodySlot; ARMOR_SLOTS] =
 pub const CLOTHES_LAYOUT: [BodySlot; CLOTHES_SLOTS] =
     [BodySlot::Head, BodySlot::Chest, BodySlot::Legs, BodySlot::Boots];
 
-/// Специализации слотов брони неразумного существа (GAME_DESIGN 3.4:
-/// «1 слот инвентаря + 2 слота особой брони»: head и body). Задел на
-/// будущих существ; инвентарь игрока пока разумный.
-#[allow(dead_code)] // задел до первого неразумного существа
+/// Специализации слотов брони неразумного существа (GAME_DESIGN: «1 слот инвентаря + 2 слота особой брони»: head и body).
+#[allow(dead_code)] // задел на будущее
 pub const ARMOR_LAYOUT_UNSENTIENT: [BodySlot; 2] = [BodySlot::Head, BodySlot::Body];
 
 /// Секция инвентаря — глобальная типизация слотов.
@@ -94,7 +91,7 @@ impl SlotArea {
     pub const ALL: [SlotArea; 4] =
         [SlotArea::Misc, SlotArea::Armor, SlotArea::Clothes, SlotArea::Bauble];
 
-    /// Число слотов секции у разумного существа (GAME_DESIGN 3.4).
+    /// Число слотов секции у разумного существа.
     pub fn slots_count(self) -> usize {
         match self {
             SlotArea::Misc => MISC_SLOTS,

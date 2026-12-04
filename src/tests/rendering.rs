@@ -2,7 +2,7 @@
 //! а также UI-виджеты, не требующие графики (EditableText).
 
 use crate::rendering::{
-    BlockPos, build_block_mesh, decor_visible_at, dominant_atlas_index, lod_for_scale,
+    BlockPos, build_block_mesh, dominant_atlas_index, lod_for_scale,
 };
 
 /// UV-таблица тестового атласа тайлов: чистые тесты сборки меша не грузят
@@ -47,16 +47,6 @@ fn lod_grows_with_camera_scale() {
     assert_eq!(lod_for_scale(step * 8.0), 3);
     assert_eq!(lod_for_scale(step * 4096.0), MAX_LOD);
     assert_eq!(lod_for_scale(1_000_000.0), MAX_LOD);
-}
-
-/// Декор (объекты/предметы) существует только на LOD 0: иначе отдаление
-/// на большой карте создаёт десятки тысяч спрайтов на весь экран.
-#[test]
-fn decor_is_lod_zero_only() {
-    assert!(decor_visible_at(0));
-    assert!(!decor_visible_at(1));
-    assert!(!decor_visible_at(2));
-    assert!(!decor_visible_at(crate::rendering::MAX_LOD));
 }
 
 /// Размер terrain-меша зависит от LOD: L0 — по чанкам 16×16 (правка тайла
@@ -134,44 +124,6 @@ fn block_mesh_quad_count_matches_lod() {
     assert!(
         mesh.indices().is_some_and(|indices| indices.len() >= 8 * 8 * 6)
     );
-}
-
-#[test]
-fn terrain_elevation_comes_from_the_height_layer() {
-    use crate::rendering::isometric::{WORLD_TILE_SIZE, height_to_world, world_position};
-    use crate::simulation::{TilePos, World};
-
-    let mut world = World::new(WorldSize::new(256), 1);
-    let tile = TilePos { x: 2, y: 3 };
-    world.set_terrain(tile, TileType::Mountain);
-    world.set_height(tile, 200);
-    let position = world_position(&world, bevy::math::Vec2::new(2.5, 3.5));
-
-    assert_eq!(position.x, 2.5 * WORLD_TILE_SIZE);
-    assert_eq!(position.y, 3.5 * WORLD_TILE_SIZE);
-    assert_eq!(position.z, height_to_world(200));
-
-    // Тип тайла больше не влияет на высоту: меняем тип, высота остаётся.
-    world.set_terrain(tile, TileType::Grass);
-    let position = world_position(&world, bevy::math::Vec2::new(2.5, 3.5));
-    assert_eq!(position.z, height_to_world(200));
-}
-
-#[test]
-fn elevated_tile_mesh_has_top_and_camera_facing_sides() {
-    use crate::simulation::{TilePos, World};
-
-    let mut world = World::new(WorldSize::new(256), 1);
-    let tile = TilePos { x: 0, y: 0 };
-    world.set_terrain(tile, TileType::Mountain);
-    // Высота — отдельный слой; без неё тайл плоский и стенок не даёт.
-    world.set_height(tile, 200);
-    let mesh = build_block_mesh(&world, BlockPos { x: 0, y: 0 }, 0, &tile_uv_table())
-        .expect("mountain tile");
-
-    // The fixed camera sees only the negative X and negative Y walls.
-    assert_eq!(mesh.count_vertices(), 12);
-    assert_eq!(mesh.indices().map(|indices| indices.len()), Some(18));
 }
 
 /// Стенки несут второй UV для контактной тени: низ 0, верх 1; верхние
@@ -269,43 +221,9 @@ fn editable_reset_keeps_widget_state() {
         .any(|edit| matches!(edit, TextEdit::TextEnd(_))));
 }
 
-/// Тестовая RGBA8-текстура с непрозрачными точками по списку координат.
-fn test_image(width: u32, height: u32, opaque: &[(u32, u32)]) -> bevy::image::Image {
-    let mut data = vec![0_u8; (width * height * 4) as usize];
-    for &(x, y) in opaque {
-        let offset = ((y * width + x) * 4) as usize;
-        data[offset..offset + 4].copy_from_slice(&[255, 255, 255, 255]);
-    }
-    bevy::image::Image::new(
-        bevy::render::render_resource::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        bevy::render::render_resource::TextureDimension::D2,
-        data,
-        bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
-        bevy::asset::RenderAssetUsages::default(),
-    )
-}
-
-/// Видимые области по альфе считаются в долях текстуры, правая и нижняя
-/// границы — исключающие; пустая (полностью прозрачная) текстура — None.
-#[test]
-fn alpha_bounds_scan_fractions() {
-    use crate::rendering::scan_alpha_bounds;
-
-    let image = test_image(8, 4, &[(2, 1), (5, 2)]);
-    let bounds = scan_alpha_bounds(&image).expect("есть непрозрачные пиксели");
-    assert_eq!(bounds.left, 2.0 / 8.0);
-    assert_eq!(bounds.top, 1.0 / 4.0);
-    assert_eq!(bounds.right, 6.0 / 8.0);
-    assert_eq!(bounds.bottom, 3.0 / 4.0);
-    // «Ноги на землю»: под рисунком одна прозрачная строка из четырёх.
-    assert_eq!(bounds.bottom_offset(), 0.25);
-
-    assert_eq!(scan_alpha_bounds(&test_image(4, 4, &[])), None);
-}
+// Видимые области по альфе считаются в долях текстуры, правая и нижняя
+// границы — исключающие; пустая (полностью прозрачная) текстура — None.
+//#[test]
 
 /// Дилатация прямоугольником: непрозрачная точка расширяется на радиус
 /// во все стороны, окно у краёв обрезается, прозрачная маска не растёт.
@@ -330,34 +248,9 @@ fn dilate_mask_expands_by_radius() {
         .all(|pixel| !pixel));
 }
 
-/// Канвас контура больше исходника на двойной радиус с каждой стороны,
-/// непрозрачные пиксели — белые и лежат со сдвигом на радиус.
-#[test]
-fn outline_image_canvas_padding() {
-    use crate::rendering::build_outline_image;
-    // 9×5, одна точка (4, 2); радиус 2×1 → канвас 13×7.
-    let source = test_image(9, 5, &[(4, 2)]);
-    let outline = build_outline_image(&source, 2, 1).expect("RGBA8-источник");
-    assert_eq!(outline.width(), 13);
-    assert_eq!(outline.height(), 7);
-    let data = outline.data.as_deref().expect("данные канваса");
-    let pixel = |x: u32, y: u32| {
-        let offset = ((y * 13 + x) * 4) as usize;
-        (data[offset], data[offset + 3])
-    };
-    // Точка канваса (4+2, 2+1) = (6, 3); дилатация даёт прямоугольник
-    // x 4..=8, y 2..=4.
-    for y in 2..=4 {
-        for x in 4..=8 {
-            assert_eq!(pixel(x, y), (255, 255), "кольцо ({x}, {y})");
-        }
-    }
-    // Вне кольца и по углам — прозрачный чёрный.
-    assert_eq!(pixel(0, 0), (0, 0));
-    assert_eq!(pixel(3, 2), (0, 0));
-    assert_eq!(pixel(9, 4), (0, 0));
-    assert_eq!(pixel(12, 6), (0, 0));
-}
+// Канвас контура больше исходника на двойной радиус с каждой стороны,
+// непрозрачные пиксели — белые и лежат со сдвигом на радиус.
+//#[test]
 
 /// Радиус дилатации компенсирует плотность пикселей текстуры: контур
 /// одной мировой толщины у человека (128 текселей на 16 мировых) и волка

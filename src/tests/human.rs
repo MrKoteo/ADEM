@@ -1,6 +1,6 @@
 //! Тесты человека как захваченного существа: движение, голод, инвентарь,
-//! добыча и сбор, очередь команд симуляции. Игрок — существо мира
-//! (GAME_DESIGN 4.1): все действия вызываются по id существа через
+//! добыча и сбор, очередь команд симуляции. Игрок — существо мира: 
+//! все действия вызываются по id существа через
 //! `simulation::actions`, команды — с `Some(actor)`.
 
 use crate::simulation::actions;
@@ -92,7 +92,6 @@ fn inventory_respects_per_kind_max_stack() {
     assert_eq!(inv.add(ItemKind::SpearPrimal, 10), 5);
     assert!(!inv.can_fit(ItemKind::SpearPrimal, 1));
 
-    // Расходники ведут как раньше: стрелы доливаются в один стек до 64.
     let mut stash = Inventory::default();
     assert_eq!(stash.add(ItemKind::Arrow, MAX_STACK + 1), 0);
     assert_eq!(

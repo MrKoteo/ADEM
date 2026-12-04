@@ -172,8 +172,7 @@ pub fn load_game(bytes: &[u8]) -> Result<SavedGame, SaveError> {
         far.push((far_tick, id, Task { id, kind }));
     }
 
-    // Игрок больше не секция формата: он — существо мира (ум в записях
-    // существ). Лишние данные в конце файла считаются повреждением.
+    // Лишние данные в конце файла считаются повреждением.
     if r.remaining() != 0 {
         return Err(SaveError::BadData("лишние данные в конце файла"));
     }
@@ -200,8 +199,7 @@ pub fn load_game(bytes: &[u8]) -> Result<SavedGame, SaveError> {
         stuck_spears,
         next_projectile_id,
         item_entities,
-        // Прогресс ломания и рубки — транзиент: после загрузки зажатие
-        // начинать заново.
+        // Прогресс ломания и рубки — транзиент: после загрузки зажатие начинать заново.
         building_breaks: std::collections::HashMap::new(),
         tree_chops: std::collections::HashMap::new(),
         fauna_scratch: Default::default(),

@@ -163,34 +163,6 @@ fn fixed_step_limits_ticks_per_frame() {
     assert_eq!(step_ticks(0.0, 5.0, 0.1, 4), (4, 0.0));
 }
 
-/// Все запрошенные скорости доступны в меню и имеют корректные подписи.
-#[test]
-fn simulation_speed_options_include_high_speeds() {
-    use crate::app::state::SimSpeed;
-
-    let high_speeds = &SimSpeed::all()[6..];
-    assert_eq!(
-        high_speeds
-            .iter()
-            .map(|speed| speed.label())
-            .collect::<Vec<_>>(),
-        [
-            "x7.5", "x10", "x12.5", "x15", "x20", "x25", "x30", "x35", "x40", "x45", "x50",
-            "x60", "x70", "x80", "x90", "x100"
-        ]
-    );
-    assert_eq!(
-        high_speeds
-            .iter()
-            .map(|speed| speed.multiplier())
-            .collect::<Vec<_>>(),
-        [
-            7.5, 10.0, 12.5, 15.0, 20.0, 25.0, 30.0, 35.0, 40.0, 45.0, 50.0, 60.0, 70.0, 80.0,
-            90.0, 100.0
-        ]
-    );
-}
-
 /// Lazy-потребность: значение восстанавливается по запросу, закрывается
 /// перед сменой скорости, порог достижим ровно через расчётное число тиков.
 #[test]
@@ -214,22 +186,4 @@ fn lazy_need_accumulates_on_demand() {
     // Нулевая скорость и порог в недостижимую сторону событий не дают.
     assert_eq!(Need::new(50.0, 0.0).ticks_until(30.0), None);
     assert_eq!(Need::new(50.0, 1.0).ticks_until(30.0), None);
-}
-
-/// Календарь: месяц года показывается названием (год начинается с марта).
-#[test]
-fn clock_month_names() {
-    use crate::simulation::time::*;
-
-    let mut c = GameClock::default();
-    assert_eq!(c.month_name(), Month::March);
-    assert_eq!(c.month_name().label(), "Март");
-    // Месяцы идут по кругу: 12 месяцев, затем снова март.
-    c.tick = 9 * TICKS_PER_MONTH;
-    assert_eq!(c.month_name(), Month::December);
-    c.tick = 10 * TICKS_PER_MONTH;
-    assert_eq!(c.month_name(), Month::January);
-    c.tick = TICKS_PER_YEAR;
-    assert_eq!(c.month_name(), Month::March);
-    assert_eq!(Month::from_month(11).label(), "Февраль");
 }

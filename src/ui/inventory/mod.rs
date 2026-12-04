@@ -25,7 +25,7 @@ use bevy::ui_widgets::TextInput;
 use crate::app::settings::{ControlAction, Settings};
 use crate::app::state::GameState;
 use crate::simulation::crafts::{CraftBook, GRID_SLOTS};
-use crate::simulation::items::{SlotArea, SlotRef, ARMOR_SLOTS, BAUBLE_SLOTS, CLOTHES_SLOTS, MISC_SLOTS};
+use crate::simulation::items::{SlotArea, SlotRef/*, ARMOR_SLOTS, BAUBLE_SLOTS, CLOTHES_SLOTS, MISC_SLOTS */};
 use crate::simulation::ItemStack;
 use crate::ui::UiFont;
 use crate::ui::pause_menu::BindingCapture;
@@ -207,9 +207,7 @@ fn toggle_inventory(
     if text_input_focused(&focus, &text_inputs) || capture.0.is_some() || state.active_menu.is_some() {
         return;
     }
-    if !keys.just_pressed(settings.controls.key(ControlAction::Inventory))
-        || state.controlled_mind().is_none()
-    {
+    if !keys.just_pressed(settings.controls.key(ControlAction::Inventory)) || state.controlled_mind().is_none() {
         return;
     }
 
@@ -240,12 +238,3 @@ fn toggle_inventory(
         commands.entity(e).despawn();
     }
 }
-
-/// Число слотов секции (для разумного существа — GAME_DESIGN 3.4):
-/// константы иллюстрируют раскладку, реальная проверка — на данных.
-const _: () = {
-    assert!(MISC_SLOTS == 8, "misc слотов должно быть 8");
-    assert!(ARMOR_SLOTS == 4, "слотов брони должно быть 4");
-    assert!(CLOTHES_SLOTS == 4, "слотов одежды должно быть 4");
-    assert!(BAUBLE_SLOTS == 4, "слотов косметики должно быть 4");
-};

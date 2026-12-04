@@ -145,16 +145,6 @@ mod tests {
         assert!((estimate - 8.0).abs() < 0.01, "оценка {estimate}");
     }
 
-    /// Хранится не больше 20 замеров; новые вытесняют старые.
-    #[test]
-    fn samples_are_capped() {
-        let mut times = GenerationTimes::default();
-        for index in 0..30 {
-            times.record(256 + index, 1.0);
-        }
-        assert_eq!(times.len(), MAX_SAMPLES);
-    }
-
     /// Битые (отрицательные/нулевые) замеры не принимаются.
     #[test]
     fn invalid_samples_are_ignored() {

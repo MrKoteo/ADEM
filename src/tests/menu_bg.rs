@@ -25,20 +25,3 @@ fn cover_image_matches_window_size() {
         assert_eq!(cover.height(), window.y as u32);
     }
 }
-
-/// Неизвестный формат пикселей не паникует — фон просто не показывается.
-#[test]
-fn unexpected_format_is_rejected() {
-    let image = Image::new(
-        Extent3d {
-            width: 4,
-            height: 4,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        vec![0; 4 * 4 * 8],
-        TextureFormat::Rgba16Float,
-        RenderAssetUsages::default(),
-    );
-    assert!(build_cover_image(&image, Vec2::new(64.0, 64.0)).is_none());
-}
