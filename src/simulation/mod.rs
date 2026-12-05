@@ -16,6 +16,7 @@ pub mod crafts;
 pub mod crops;
 pub mod dirty;
 pub mod entities;
+pub mod fishing;
 pub mod generation;
 pub mod heightmap;
 pub mod hunger;

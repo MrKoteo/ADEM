@@ -32,6 +32,7 @@ use crate::simulation::climate;
 use crate::simulation::combat;
 use crate::simulation::containers;
 use crate::simulation::crops;
+use crate::simulation::fishing;
 use crate::simulation::scheduler::{Task, TaskKind};
 use crate::simulation::time::{TICKS_PER_SEC, next_hour_tick, next_season_tick, start_tick};
 use crate::simulation::vegetation;
@@ -237,6 +238,11 @@ fn tick_world(
         let player_controlled = if state.controlled_ai { None } else { state.controlled };
         if let Some(world) = state.world.as_mut() {
             world.tick_entities(tick, player_controlled);
+            // Рыбалка тикает только у захваченного существа под ручным
+            // управлением: автономные люди и ИИ-режим не рыбачат.
+            if let Some(actor) = player_controlled {
+                fishing::tick(world, actor, tick);
+            }
             world.tick_projectiles(tick);
             // Дроп-сущности: автоподбор людьми и исчезновение по возрасту.
             world.tick_item_entities(tick);

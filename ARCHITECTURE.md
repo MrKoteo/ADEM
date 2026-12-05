@@ -1,6 +1,6 @@
 # Архитектура ADEM
 
-> Описывает **что есть, где лежит и как реализовано**. Идея — `GAME_DESIGN.md`, статус — `ROADMAP.md`, правила — `CONTRIBUTING.md`.
+> Описывает **что есть, где лежит и как реализовано**. Идея — `GAME_DESIGN.md`, статус — `ROADMAP.md`, правила работы с проектом — `CONTRIBUTING.md`.
 >
 > **Правила текста:** описывается только текущее состояние. Без формулировок типа «больше нет», «раньше», «теперь», «пока», «в будущем» (см. `CONTRIBUTING.md` 1.2). Числа, меняющиеся в коде, не дублируются: указан файл или константа, где их искать.
 > Каждый факт описан один раз; остальные места ссылаются на раздел.
@@ -36,6 +36,7 @@ ECS Bevy живёт только в `app/`, `rendering/`, `ui/`. Источни�
 | `vegetation.rs`, `crops.rs` | процессы растительности и культур (2.5) |
 | `commands.rs` | очередь команд (2.6) |
 | `actions.rs`, `combat.rs` | действия существ и бой (2.7) |
+| `fishing.rs` | рыбалка: заброс, клёв, подсечка (2.7) |
 | `entities.rs`, `ai.rs`, `spatial.rs`, `item_entity.rs` | существа, ИИ, поиск ближайших, дроп (2.7) |
 | `hunger.rs`, `armor.rs`, `clothes.rs`, `needs.rs` | общие системы потребностей и экипировки (2.7) |
 | `movement.rs` | правила движения (2.7) |
@@ -111,14 +112,14 @@ pub struct Chunk {
 `CommandQueue` — единый канал действий (FIFO). Источники: редактор и захваченное существо. Основные группы:
 
 - **Инструменты «творца»:** `SetTerrain`, `SetObject`, `SpawnEntity`, `RemoveEntity`, `MoveEntity`, `EntityMoveItem`/`EntityDropItem`, `AddHeight`/`SmoothHeight` (высота, зажим 0..255), `SetRole`, `Study`.
-- **Действия захваченного (`Player*`):** `PlayerInteract`, `PlayerBite`, `PlayerGraze`, `PlayerBreakBuilding`, `PlayerHarvestFruit`, `PlayerDropItem/Stack`, `PlayerPickupItem`, `PlayerBuild`, `PlayerThrowSpear`, `PlayerShootBow`, `PlayerSow`, `PlayerEat`, `PlayerThrowItem/Stack`.
+- **Действия захваченного (`Player*`):** `PlayerInteract`, `PlayerBite`, `PlayerGraze`, `PlayerBreakBuilding`, `PlayerHarvestFruit`, `PlayerDropItem/Stack`, `PlayerPickupItem`, `PlayerBuild`, `PlayerThrowSpear`, `PlayerShootBow`, `PlayerUseRod`, `PlayerSow`, `PlayerEat`, `PlayerThrowItem/Stack`.
 - **Станции:** `StationMoveItem { pos, from, to, count }`; misc-инвентарь адресуется `(0xFF, i)`, слот станции — `(слот, 0)`; count 0 — весь стек.
 
-`apply_all(world, actor: Option<u64>, …)` вызывается app-слоем каждый кадр (редактор работает и на паузе); порядок = порядок постановки. Команды `Player*` исполняет захваченная сущность через общие `actions::*`; в режиме наблюдателя (`actor = None`) они пропускаются. После изменения тайла вызывается `vegetation::after_tile_changed`. `buildable_at(world, pos)` — единая проверка места для симуляции и голограммы; дроп на занятый тайл ищет свободный кольцами. Метание предметов (`PlayerThrowItem/Stack`) летит к курсору с замедлением (`ItemEntity::fly`, транзиент) и подбирается с задержкой (`item_entity::THROW_*`); Shift/Ctrl — весь слот.
+`apply_all(world, actor: Option<u64>, …)` вызывается app-слоем каждый кадр (редактор работает и на паузе); порядок = порядок постановки. Команды `Player*` исполняет захваченная сущность через общие `actions::*` и специализированные модули (`combat`, `fishing`); в режиме наблюдателя (`actor = None`) они пропускаются. После изменения тайла вызывается `vegetation::after_tile_changed`. `buildable_at(world, pos)` — единая проверка места для симуляции и голограммы; дроп на занятый тайл ищет свободный кольцами. Метание предметов (`PlayerThrowItem/Stack`) летит к курсору с замедлением (`ItemEntity::fly`, транзиент) и подбирается с задержкой (`item_entity::THROW_*`); Shift/Ctrl — весь слот.
 
 ### 2.7. Существа и общие системы
 
-**Хранение.** `EntityStore` — `Vec<SimEntity>` (детерминированный порядок) + кэш `id → индекс`; id с 1, не переиспользуются. `SimEntity`: id, пол, возраст и продолжительность жизни (номинал вида ±10%, смерть от старости с дропом), позиция/прошлая позиция, взгляд, состояние FSM, hp, `Hunger`, цель, `mind: Option<HumanMind>` (только у разумных: инвентарь, выбранный слот, цель ИИ, память, кулдауны, изучаемое знание `studying`, набор изученных знаний `knowledge`, социальная роль `social_role`). Виды и их параметры — `EntityKind` в `entities.rs`. Социальные роли — `SocialRole`.
+**Хранение.** `EntityStore` — `Vec<SimEntity>` (детерминированный порядок) + кэш `id → индекс`; id с 1, не переиспользуются. `SimEntity`: id, пол, возраст и продолжительность жизни (номинал вида ±10%, смерть от старости с дропом), позиция/прошлая позиция, взгляд, состояние FSM, hp, `Hunger`, цель, `mind: Option<HumanMind>` (только у разумных: инвентарь, выбранный слот, цель ИИ, память, кулдауны, текущий заброс удочки `fishing`, изучаемое знание `studying`, набор изученных знаний `knowledge`, социальная роль `social_role`). Виды и их параметры — `EntityKind` в `entities.rs`. Социальные роли — `SocialRole`.
 
 **FSM.** Животные: `Standing → Walking | Lying`, брожение в круге вокруг точки, паника в воде и BFS к суше. Человека из стояния ведёт ИИ. Взгляд (`facing`) меняется при экранно-горизонтальном движении (`screen_facing`).
 
@@ -127,6 +128,8 @@ pub struct Chunk {
 **Действия** (`actions.rs`) адресованы существу по id: движение (`step_direction`), добыча и пахота (`interact`, `sow`, `harvest_*`), еда (`eat_selected`, `tick_hunger`), выпас, предметы (`pickup_item`, `drop_item`, `throw_*`), строительство (`build`), `reachable` (радиус `INTERACT_REACH`). Команды `Player*` и ИИ вызывают одни и те же функции. Сбор травы и рубка деревьев (`ToolClass::Axe`, `TREE_CHOP_HITS`, прогресс `World.tree_chops`) — детерминированные броски от (seed, тайл, тик).
 
 **Бой** (`combat.rs`): ближний бой (`try_melee_attack`, `attack_entity`), укус волка (`wolf_bite`), снаряды (`Projectile`, баллистическая дуга, стрелок исключён), воткнутые копья (`StuckSpear`), `kill_entity` (дроп лута и удаление). Характеристики оружия — `ItemKind::weapon_stats`.
+
+**Рыбалка** (`fishing.rs`): состояние заброса — `HumanMind::fishing: Option<Fishing>` (тайл поплавка, фаза `Waiting → Biting → Missed`, тик конца фазы и тик начала клёва). Transient: в сейв не пишется. Заброс — ПКМ по воде в пределах `CAST_RANGE_TILES` с `ToolClass::FishingRod` в руке; леска рвётся при смене предмета, уходе дальше `LEASH_TILES` и осушении поплавка. Пауза до клёва — splitmix64 от (seed, существо, тайл поплавка, тик заброса), окно подсечки — `BITE_WINDOW_TICKS`. ПКМ в окне кладёт одну `FishRaw` (при полном инвентаре — дроп-сущностью), в ожидании сматывает леску, после пропущенного клёва начинает новый заброс. Рыбалка тикает только у захваченного существа под ручным управлением; автономный ИИ не рыбачит.
 
 **Голод** (`hunger.rs`): `Hunger` на каждом существе, `tick(activity)` возвращает урон; расход по активности, регенерация при сытости, кулдаун поедания (константы модуля). Автономные существа тикают голод в общем FSM (`EntityStore::update`), смерти — `tick_entities`; захваченное — app-слой. Переключатель «ИИ» (`GameState.controlled_ai`) отдаёт захваченное существо общим правилам.
 
@@ -201,7 +204,7 @@ pub struct Chunk {
 - **Тело:** чанки row-major (рельеф, высоты, ресурсы, объекты, предметы на земле), существа по возрастанию id (у разумных — инвентарь, голод, слот, изучаемые/изученные знания, социальная роль), поселения (id, центр, склад, общие знания, жители), снаряды и воткнутые копья, дроп-сущности, планировщик.
 - **Валидация** (`validate.rs`): лимиты ёмкостей, дискриминанты, диапазоны HP и голода, пределы стаков, соответствие предметов секциям инвентаря, дубликаты, совпадение тиков заголовка и планировщика, лишние байты = повреждение.
 - `SaveError { BadMagic, UnsupportedFormat, Truncated, BadData }`.
-- Не сохраняются: транзиентное состояние UI, кулдауны, захват, климатические карты (`ClimateMap`, `MoistureMap` — seed-only, кроме случая генерации с прибрежной добавкой влажности, когда `MoistureMap` сохраняется).
+- Не сохраняются: транзиентные состояния: UI, кулдауны, захват, заброс удочки, климатические карты (`ClimateMap`, `MoistureMap` — seed-only, кроме случая генерации с прибрежной добавкой влажности, когда `MoistureMap` сохраняется).
 
 `app/saves.rs` — `SavesPlugin`: слоты `saves/save_N.adem`, сообщения `SaveGameRequest`/`LoadGameRequest`; запись и чтение в фоновом потоке (`GameState::saving/loading`, второй запрос отклоняется). Загрузка сбрасывает захват.
 
@@ -219,7 +222,7 @@ pub struct Chunk {
 - `generation_times.rs` — таблица замеров (`generation_times.json`, последние записи, пишется при выходе); оценка = среднее «секунд на тайл» × площадь.
 - `state.rs` — `GameState` (мир, пауза, `SimSpeed`, размер, seed, `GameMode`, `controlled`, `controlled_ai`, инструмент, линзы, `dirty_tiles`, `generating/saving/loading`, `world_epoch`); обёртки `ClockRes`, `SchedulerRes`, `CommandQueueRes`, `EditorSelection`; `TickAccumulator`, `TickTiming`; SystemSet `SimTick`.
 - `camera.rs` — фиксированный изометрический ракурс, экспоненциальный зум, WASD в наблюдателе, панорамирование ПКМ; в Player — следование за существом с пружиной по высоте. При смене мира (`world_epoch`) камера центрируется (клавиша L — вручную). Дальняя плоскость пересчитывается под размер мира; 3D-камера использует `ClusterConfig::Single`.
-- `input/` — `player.rs`, `editor.rs`, `helpers.rs` (`cursor_world_pos`, `cursor_world_tile`, `entity_at`). F1 — захват существа под курсором (пикинг по альфа-границам текстуры) или отпускание. В Player: WASD, ЛКМ — добыча с автоповтором, ПКМ — сбор и постройка, V — выброс. В редакторе: ПКМ — удаление, СКМ — перетаскивание существа или клик → инспектор.
+- `input/` — `player.rs`, `editor.rs`, `helpers.rs` (`cursor_world_pos`, `cursor_world_tile`, `entity_at`). F1 — захват существа под курсором (пикинг по альфа-границам текстуры) или отпускание. В Player: WASD, ЛКМ — добыча с автоповтором, ПКМ — сбор, постройка и рыбалка (удочкой), V — выброс. В редакторе: ПКМ — удаление, СКМ — перетаскивание существа или клик → инспектор.
 - `audio.rs` — биомный эмбиент (горы, лес днём и ночью): проба вокруг центра камеры, дебаунс, кроссфейд двух голосов через `AudioSink`; ползунок «Окружение»; UI-звуки с гейтом; громкость — амплитуда = громкость².
 - `settings.rs` — `settings.json` (громкости, лимит FPS, режим окна, сглаживание, освещение, пауза при потере фокуса, перебиндиваемые клавиши); системные клавиши не перебиндиваются.
 
@@ -227,12 +230,12 @@ pub struct Chunk {
 
 `step_ticks(acc_seconds, speed, delta_secs, max_ticks)` накапливает время и возвращает число тиков и остаток; при достижении лимита остаток отбрасывается — мир замедляется, не зависает. Лимит тиков на кадр — функция скорости (`max_ticks_for_frame`), рассчитанная на минимально допустимый FPS (`MIN_SIM_FPS`).
 
-`tick_world` за тик: `clock.tick_once()` → `sched.run_tick` → `world.tick_entities` → `tick_projectiles` → `tick_item_entities`; после цикла обрабатываются задачи (календарь, растительность через `apply_task`), dirty-тайлы изымаются рендером. Тики не идут при генерации, сохранении и отсутствии мира. Захваченное существо вызывает `step_direction` и `tick_hunger` каждый тик; `apply_commands` передаёт `controlled` как актора. Пауза — аккумулятор не растёт.
+`tick_world` за тик: `clock.tick_once()` → `sched.run_tick` → `world.tick_entities` → `fishing::tick` (только захваченное существо) → `tick_projectiles` → `tick_item_entities`; после цикла обрабатываются задачи (календарь, растительность через `apply_task`), dirty-тайлы изымаются рендером. Тики не идут при генерации, сохранении и отсутствии мира. Захваченное существо вызывает `step_direction` и `tick_hunger` каждый тик; `apply_commands` передаёт `controlled` как актора. Пауза — аккумулятор не растёт.
 
 
 ## 6. Рендеринг (`src/rendering/`)
 
-Модули: `terrain.rs` (меши блоков, LOD, dirty), `sprites.rs` (объекты, предметы, культуры, существа, контуры, счётчики), `hologram.rs`, `combat.rs`, `lighting.rs`, `lenses.rs`, `textures.rs`, `isometric.rs`.
+Модули: `terrain.rs` (меши блоков, LOD, dirty), `sprites.rs` (объекты, предметы, культуры, существа, контуры, счётчики), `hologram.rs`, `combat.rs`, `particles.rs`, `fishing.rs`, `lighting.rs`, `lenses.rs`, `textures.rs`, `isometric.rs`.
 
 ### 6.1. Сцена и рельеф
 
@@ -263,6 +266,8 @@ pub struct Chunk {
 - **Контур выделения** (`update_selection_outlines`): белый силуэт текстуры, дилатированный до толщины `OUTLINE_THICKNESS_PX`; квад с тем же `entity_transform`, кэш `WorldSpriteAssets.outlines`; только в наблюдателе.
 - **Голограмма строительства**: полупрозрачные квады той же геометрии, что у реальной постройки; цвет по `buildable_at` + `affordable` + `reachable`.
 - **Боевые визуализации** (`combat.rs`): по сообщению `WeaponFx`; дуга взмаха, выпад копья, лук, стрела, летящее и воткнутое копьё, вспышка урона.
+- **Рыбалка** (`fishing.rs`): леска — `Mesh2d` единичного квада; вектор до поплавка проецируется на плоскость экрана. Поплавок — `Sprite` из атласа частиц, покачивается и проседает при клёве; брызги уходят в `ParticleSpawner`.
+- **Частицы** (`particles.rs`): `ParticleSpawner` — очередь заявок; `spawn_particles` создаёт спрайты из отдельного атласа, `update_particles` двигает их и гасит по реальному времени; на паузе эффект замирает. Позиция и скорость хранятся в мировых осях камеры на момент спавна.
 
 ### 6.4. Освещение
 
@@ -270,7 +275,7 @@ pub struct Chunk {
 
 ### 6.5. Текстуры и линзы
 
-- `textures.rs`: `GameTextures` загружает тайлы, объекты, постройки, стадии культур, предметы, кадры существ, UI-иконки одним реестром; пути — `texture_path(TextureKey)`. `TextureAtlases` — три атласа (тайлы, предметы + культуры, объекты/постройки/существа) через `DynamicTextureAtlasBuilder`, размер по набору, при переполнении ×2. Стадии культур — массив `[культура][стадия]`. UV спрайтов запекаются в маленький меш на ячейку атласа; 3D-спрайты делят материал на атлас.
+- `textures.rs`: `GameTextures` загружает тайлы, объекты, постройки, стадии культур, предметы, кадры существ, частицы, UI-иконки одним реестром; пути — `texture_path(TextureKey)`. `TextureAtlases` — четыре атласа (тайлы, предметы + культуры, объекты/постройки/существа, частицы) через `DynamicTextureAtlasBuilder`, размер по набору, при переполнении ×2. Частицы адресуются `AtlasKind::Particles` через `ParticleKind::ALL`. Стадии культур — массив `[культура][стадия]`. UV спрайтов запекаются в маленький меш на ячейку атласа; 3D-спрайты делят материал на атлас.
 - Линзы (`lenses.rs`): подсветка чанков по `GameState::lenses` через vertex-color и `TerrainLensExtension`; скан раз в секунду по видимым чанкам; при включённых линзах LOD ограничен размером чанка.
 
 
@@ -303,7 +308,7 @@ pub struct Chunk {
 
 ## 9. Тесты
 
-`src/tests/` — по модулю на домен: `ai`, `armor`, `audio`, `build`, `camera`, `climate`, `clothes`, `combat`, `containers`, `crafts`, `crops`, `entities`, `generation`, `generation_app`, `heightmap`, `human`, `input`, `isometric`, `item_entity`, `knowledge`, `lenses`, `menus`, `menu_bg`, `player`, `rendering`, `save`, `settlement`, `spatial`, `time_scheduler`, `vegetation`, `world`. Покрывают сжатие слоёв, слой высот, правило обрывов, календарь, климат, планировщик, фикс-степ, генерацию (детерминизм, реки, профили высот), растительность, крафт, реестр предметов, инвентарь, голод, броню, одежду, поведение существ, ИИ людей, знания, поселения, выбор биома эмбиента, roundtrip сохранений, аудио, камеру, ввод, метрики рендера. Рендер — структуро-независимые проверки.
+`src/tests/` — по модулю на домен: `ai`, `armor`, `audio`, `build`, `camera`, `climate`, `clothes`, `combat`, `containers`, `crafts`, `crops`, `entities`, `fishing`, `generation`, `generation_app`, `heightmap`, `human`, `input`, `isometric`, `item_entity`, `knowledge`, `lenses`, `menus`, `menu_bg`, `player`, `rendering`, `save`, `settlement`, `spatial`, `time_scheduler`, `vegetation`, `world`. Покрывают сжатие слоёв, слой высот, правило обрывов, календарь, климат, планировщик, фикс-степ, генерацию (детерминизм, реки, профили высот), растительность, крафт, реестр предметов, инвентарь, голод, броню, одежду, поведение существ, рыбалку, ИИ людей, знания, поселения, выбор биома эмбиента, roundtrip сохранений, аудио, камеру, ввод, метрики рендера. Рендер — структуро-независимые проверки.
 
 
 ## 10. Метрики

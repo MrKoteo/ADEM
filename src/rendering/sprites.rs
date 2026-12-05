@@ -1391,6 +1391,9 @@ impl BlockDecor {
         match texture.kind {
             AtlasKind::Items => self.items.push(uv, &transform),
             AtlasKind::Sprites => self.sprites.push(uv, &transform),
+            // Частицы не запекаются в меши блоков: у них свой атлас и
+            // отдельный рендер.
+            AtlasKind::Particles => {}
         }
     }
 

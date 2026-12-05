@@ -79,6 +79,10 @@ pub enum Command {
     /// Действие игрока: выстрелить из лука в сторону тайла. Тратит одну
     /// стрелу из инвентаря; без стрел выстрела нет.
     PlayerShootBow { target: TilePos },
+    /// Действие игрока: использовать удочку по тайлу под курсором. Заброс,
+    /// подсечка во время клёва или сматывание — решает `fishing::use_rod`
+    /// по текущей фазе заброса.
+    PlayerUseRod { target: TilePos },
     /// Действие игрока: посеять культуру в пашню предметом из выбранного
     /// слота (семена, корнеплоды, вишня). Не сажаемый предмет в руке или
     /// непашня — команда игнорируется.
@@ -439,6 +443,10 @@ impl CommandQueue {
                         combat::BOW_RANGE_TILES,
                     );
                     world.spawn_projectile(combat::ProjectileKind::Arrow, origin, target, actor);
+                }
+                Command::PlayerUseRod { target } => {
+                    let Some(actor) = actor else { continue };
+                    super::fishing::use_rod(world, actor, target, tick);
                 }
                 Command::PlayerEat => {
                     let Some(actor) = actor else { continue };

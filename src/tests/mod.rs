@@ -13,6 +13,7 @@ mod containers;
 mod crafts;
 mod crops;
 mod entities;
+mod fishing;
 mod generation;
 mod heightmap;
 mod item_entity;

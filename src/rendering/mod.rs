@@ -30,9 +30,11 @@ use crate::app::state::SimTick;
 pub(crate) mod isometric;
 
 mod combat;
+mod fishing;
 mod hologram;
 mod lenses;
 mod lighting;
+mod particles;
 mod sprites;
 mod terrain;
 mod textures;
@@ -128,6 +130,9 @@ impl Plugin for RenderingPlugin {
             .add_systems(Update, update_build_hologram.after(crate::app::camera::update_camera_transforms))
             // Боевые визуализации: след взмаха, снаряды, воткнутые копья.
             .add_plugins(combat::CombatFxPlugin)
+            // Частицы (отдельный атлас) и визуализация рыбалки.
+            .add_plugins(particles::ParticlePlugin)
+            .add_plugins(fishing::FishingPlugin)
             // Линзы карты (редактор): подсветка чанков по флагам.
             .add_plugins(lenses::LensPlugin);
     }

@@ -7,7 +7,7 @@ use crate::simulation::tile::ResourceKind;
 use super::{BodySlot, ItemClass, MAX_STACK};
 
 /// Число видов предметов (иконки UI, текстуры, массивы отображения).
-pub const ITEM_KIND_COUNT: usize = 92;
+pub const ITEM_KIND_COUNT: usize = 94;
 
 /// Вид предмета. Значения — стабильные идентификаторы (repr(u8));
 /// новые виды добавляются только в конец, чтобы не сдвигать существующие.
@@ -152,6 +152,9 @@ pub enum ItemKind {
     MeatPredatorRaw,
     /// Жареное мясо хищника (готовка на костре).
     MeatPredatorCooked,
+    /// Рыба
+    FishRaw,
+    FishCooked,
     /// Картофель.
     Potato,
     /// Печёный картофель (готовка на костре).
@@ -272,6 +275,8 @@ impl ItemKind {
         ItemKind::MeatHerbivoreCooked,
         ItemKind::MeatPredatorRaw,
         ItemKind::MeatPredatorCooked,
+        ItemKind::FishRaw,
+        ItemKind::FishCooked,
         ItemKind::Potato,
         ItemKind::PotatoBaked,
         ItemKind::StrangeTuber,
@@ -369,29 +374,31 @@ impl ItemKind {
             66 => Some(Self::MeatHerbivoreCooked),
             67 => Some(Self::MeatPredatorRaw),
             68 => Some(Self::MeatPredatorCooked),
-            69 => Some(Self::Potato),
-            70 => Some(Self::PotatoBaked),
-            71 => Some(Self::StrangeTuber),
-            72 => Some(Self::RawCopper),
-            73 => Some(Self::RawGold),
-            74 => Some(Self::RawSilver),
-            75 => Some(Self::RawTin),
-            76 => Some(Self::AxeCopper),
-            77 => Some(Self::HammerCopper),
-            78 => Some(Self::HoeCopper),
-            79 => Some(Self::PickaxeCopper),
-            80 => Some(Self::SawCopper),
-            81 => Some(Self::ShearsCopper),
-            82 => Some(Self::ShovelCopper),
-            83 => Some(Self::SickleCopper),
-            84 => Some(Self::BeetrootSeeds),
-            85 => Some(Self::Beetroot),
-            86 => Some(Self::BeetrootRoasted),
-            87 => Some(Self::Cherry),
-            88 => Some(Self::Coal),
-            89 => Some(Self::Charcoal),
-            90 => Some(Self::Torch),
-            91 => Some(Self::TreeLog),
+            69 => Some(Self::FishRaw),
+            70 => Some(Self::FishCooked),
+            71 => Some(Self::Potato),
+            72 => Some(Self::PotatoBaked),
+            73 => Some(Self::StrangeTuber),
+            74 => Some(Self::RawCopper),
+            75 => Some(Self::RawGold),
+            76 => Some(Self::RawSilver),
+            77 => Some(Self::RawTin),
+            78 => Some(Self::AxeCopper),
+            79 => Some(Self::HammerCopper),
+            80 => Some(Self::HoeCopper),
+            81 => Some(Self::PickaxeCopper),
+            82 => Some(Self::SawCopper),
+            83 => Some(Self::ShearsCopper),
+            84 => Some(Self::ShovelCopper),
+            85 => Some(Self::SickleCopper),
+            86 => Some(Self::BeetrootSeeds),
+            87 => Some(Self::Beetroot),
+            88 => Some(Self::BeetrootRoasted),
+            89 => Some(Self::Cherry),
+            90 => Some(Self::Coal),
+            91 => Some(Self::Charcoal),
+            92 => Some(Self::Torch),
+            93 => Some(Self::TreeLog),
             _ => None,
         }
     }
@@ -468,6 +475,8 @@ impl ItemKind {
             ItemKind::MeatHerbivoreCooked => "meat_herbivore_cooked",
             ItemKind::MeatPredatorRaw => "meat_predator_raw",
             ItemKind::MeatPredatorCooked => "meat_predator_cooked",
+            ItemKind::FishRaw => "fish_raw",
+            ItemKind::FishCooked => "fish_cooked",
             ItemKind::Potato => "potato",
             ItemKind::PotatoBaked => "potato_baked",
             ItemKind::StrangeTuber => "strange_tuber",
@@ -580,6 +589,8 @@ impl ItemKind {
             | ItemKind::MeatHerbivoreCooked
             | ItemKind::MeatPredatorRaw
             | ItemKind::MeatPredatorCooked
+            | ItemKind::FishRaw
+            | ItemKind::FishCooked
             | ItemKind::Potato
             | ItemKind::PotatoBaked
             | ItemKind::StrangeTuber
@@ -693,6 +704,8 @@ impl ItemKind {
             | ItemKind::MeatHerbivoreCooked
             | ItemKind::MeatPredatorRaw
             | ItemKind::MeatPredatorCooked
+            | ItemKind::FishRaw
+            | ItemKind::FishCooked
             | ItemKind::Potato
             | ItemKind::PotatoBaked
             | ItemKind::StrangeTuber
@@ -754,6 +767,7 @@ impl ItemKind {
             ItemKind::SawCopper => Some(ToolClass::Saw),
             ItemKind::SickleCopper => Some(ToolClass::Sickle),
             ItemKind::ShearsCopper => Some(ToolClass::Shears),
+            ItemKind::FishingRodPrimal => Some(ToolClass::FishingRod),
             // Класс Sword зарезервирован: мечей в игре пока нет.
             _ => None,
         }
@@ -779,7 +793,7 @@ impl ItemKind {
     pub fn food_value(self) -> f32 {
         match self {
             ItemKind::Apple => 10.0,
-            ItemKind::AppleBaked => 14.0,
+            ItemKind::AppleBaked => 12.0,
             ItemKind::Cherry => 3.0,
             ItemKind::Carrot => 4.0,
             ItemKind::CarrotBaked => 7.0,
@@ -788,16 +802,18 @@ impl ItemKind {
             ItemKind::Beetroot => 4.0,
             ItemKind::BeetrootRoasted => 7.0,
             ItemKind::Egg => 4.0,
-            ItemKind::EggRoasted => 7.0,
-            ItemKind::WheatSeeds => 2.0,
+            ItemKind::EggRoasted => 6.0,
+            ItemKind::WheatSeeds => 1.0,
             ItemKind::Lard => 10.0,
             ItemKind::StrangeTuber => 6.0,
-            ItemKind::MeatBirdRaw => 6.0,
+            ItemKind::MeatBirdRaw => 5.0,
             ItemKind::MeatBirdCooked => 12.0,
-            ItemKind::MeatHerbivoreRaw => 7.0,
+            ItemKind::MeatHerbivoreRaw => 6.0,
             ItemKind::MeatHerbivoreCooked => 14.0,
-            ItemKind::MeatPredatorRaw => 5.0,
+            ItemKind::MeatPredatorRaw => 4.0,
             ItemKind::MeatPredatorCooked => 10.0,
+            ItemKind::FishRaw => 3.0,
+            ItemKind::FishCooked => 8.0,
             _ => 0.0,
         }
     }
@@ -809,11 +825,13 @@ impl ItemKind {
         matches!(
             self,
             ItemKind::MeatBirdRaw
-                | ItemKind::MeatBirdCooked
-                | ItemKind::MeatHerbivoreRaw
-                | ItemKind::MeatHerbivoreCooked
-                | ItemKind::MeatPredatorRaw
-                | ItemKind::MeatPredatorCooked
+            | ItemKind::MeatBirdCooked
+            | ItemKind::MeatHerbivoreRaw
+            | ItemKind::MeatHerbivoreCooked
+            | ItemKind::MeatPredatorRaw
+            | ItemKind::MeatPredatorCooked
+            | ItemKind::FishRaw
+            | ItemKind::FishCooked
         )
     }
 }
@@ -834,6 +852,8 @@ pub enum ToolClass {
     Saw,
     Sickle,
     Shears,
+    /// Удочка: заброс в воду, ожидание клёва и подсечка.
+    FishingRod,
 }
 
 /// Базовый радиус атаки в тайлах — расстояние от существа до цели.

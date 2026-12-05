@@ -303,7 +303,7 @@ fn save_roundtrip_human_mind() {
         .spawn(EntityKind::Human, WorldPos { x: 33.5, y: 44.5 });
     {
         let entity = world.entities.get_mut(human).unwrap();
-        entity.hp = 87.5;
+        entity.hp = 67.5;
         entity.hunger = Hunger::with_value(42.0);
         let mind = entity.mind.as_mut().unwrap();
         mind.selected_slot = 3;
@@ -337,14 +337,14 @@ fn save_roundtrip_human_mind() {
         &world,
         &GameClock { tick: 0 },
         &crate::simulation::Scheduler::default(),
-        "0.1.0",
+        "0.5.0",
     );
     let loaded = load_game(&bytes).expect("сохранение должно разбираться");
     let entity = loaded.world.entities.get(human).expect("человек должен сохраниться");
     assert_eq!(entity.pos.x, 33.5);
     assert_eq!(entity.pos.y, 44.5);
     assert_eq!(entity.prev_pos, entity.pos, "интерполяция начинается с места");
-    assert_eq!(entity.hp, 87.5);
+    assert_eq!(entity.hp, 67.5);
     let restored = entity.mind.as_ref().expect("ум человека должен сохраниться");
 
     assert_eq!(entity.hunger, Hunger::with_value(42.0));
@@ -380,7 +380,7 @@ fn save_roundtrip_human_mind() {
         &loaded.world,
         &GameClock { tick: loaded.tick },
         &loaded.scheduler,
-        "0.1.0",
+        "0.5.0",
     );
     assert_eq!(bytes, again, "сохранение должно воспроизводиться побайтово");
 }

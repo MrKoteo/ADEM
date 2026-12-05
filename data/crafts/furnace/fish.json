@@ -1,0 +1,6 @@
+{
+  "id": "fish_cooked",
+  "parent": ["furnace", "campfire"],
+  "input": { "item": "fish_raw", "count": 1 },
+  "result": { "item": "fish_cooked", "count": 1 }
+}

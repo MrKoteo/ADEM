@@ -5,7 +5,7 @@
 //! (дуга лезвия и выпад уходят и на промахе). Снаряды и воткнутые копья
 //! рисуются только для видимой области — как существа.
 
-use bevy::platform::collections::{HashMap, HashSet};
+use bevy::platform::collections::HashMap;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::{Camera, Camera2d, Projection};
@@ -46,19 +46,28 @@ const BOW_SHOT_FX_TICKS: f32 = 15.0;
 const BOW_EXTRA_ROTATION: f32 = -std::f32::consts::FRAC_PI_2;
 /// Размер текстуры копья в анимации выпада, тайлов (вдвое меньше прежнего
 /// показа — решение автора).
-const THRUST_SPRITE_TILES: f32 = 0.8;
+const THRUST_SPRITE_TILES: f32 = 0.75;
 /// Размер текстуры брошенного копья в полёте, тайлов (в ~1.5 раза меньше
 /// прежнего показа 1.4).
-const THROWN_SPEAR_SPRITE_TILES: f32 = 0.9;
+const THROWN_SPEAR_SPRITE_TILES: f32 = 0.8;
 /// Размер текстуры лука относительно тайла (вдвое меньше прежнего показа).
-const BOW_SPRITE_TILES: f32 = 0.5;
+const BOW_SPRITE_TILES: f32 = 0.55;
 
-/// Подъём оружия «в руках» (копьё, лук) над центром игрока, тайлов:
+/// Подъём оружия «в руках» (копьё, лук) над центром игрока:
 /// у центра спрайт рисуется в ногах.
-const WEAPON_HAND_LIFT: f32 = 5.0;
+pub(crate) const WEAPON_HAND_LIFT: f32 = 6.0;
 /// Насколько эффект оружия сдвинут к камере, чтобы перекрыть спрайт игрока.
 /// Цвет следа: серо-белый, полупрозрачный (альфа 0.5 в начале взмаха).
 const SWING_COLOR: Color = Color::srgba(0.85, 0.85, 0.9, 0.5);
+/// Число уровней затухания следа. Взмах длится ~0.15 с (около 9 кадров при
+/// 60 FPS), поэтому 8 ступеней визуально почти не отличаются от покадрового
+/// затухания, но позволяют не мутировать материал-ассет каждый кадр.
+const SWING_FADE_STEPS: usize = 8;
+
+/// Уровень палитры затухания по прогрессу анимации [0, 1].
+fn fade_level(progress: f32) -> usize {
+    ((progress * SWING_FADE_STEPS as f32) as usize).min(SWING_FADE_STEPS - 1)
+}
 
 /// Эффект оружия: живёт по своему таймеру, форма анимации зависит от вида.
 #[derive(Component)]
@@ -72,12 +81,17 @@ struct WeaponFxEffect {
     aim_angle: f32,
     /// Для лезвия: угол в начале анимации (прицел минус полдуги).
     start_angle: f32,
+    /// Текущий уровень затухания следа (для сплеша лезвия).
+    fade: usize,
 }
 
-/// Общие ресурсы эффектов: меш сектора строится один раз.
+/// Общие ресурсы эффектов: меш сектора строится один раз, материалы затухания
+/// создаются один раз и дальше только переключаются.
 #[derive(Resource, Default)]
 struct SwingFx {
     mesh: Option<Handle<Mesh>>,
+    /// Палитра материалов затухания: индекс — уровень прозрачности.
+    fade: Vec<Handle<ColorMaterial>>,
 }
 
 /// Меш сектора кольца, направленного вдоль +X (анимация поворачивает
@@ -115,10 +129,6 @@ fn spawn_weapon_fx(
     overlay: Query<(Entity, &WeaponFxEffect)>,
     mut commands: Commands,
 ) {
-    let mesh = fx
-        .mesh
-        .get_or_insert_with(|| meshes.add(build_swing_mesh()))
-        .clone();
     let Some(atlases) = atlases else {
         return;
     };
@@ -126,6 +136,8 @@ fn spawn_weapon_fx(
         return;
     };
     let camera_rotation = camera_transform.rotation;
+    // Оверлей (копьё/лук) снимается один раз за кадр.
+    let mut overlay_cleared = false;
     for fx_msg in messages.read() {
         let Some(world) = state.world.as_ref() else {
             continue;
@@ -137,24 +149,39 @@ fn spawn_weapon_fx(
         // Предмет поверх игрока (копьё, лук) показывается одним эффектом:
         // новая анимация прерывает предыдущую, иначе при быстрых кликах
         // текстуры плодились бы поверх игрока.
-        if matches!(fx_msg.kind, WeaponFxKind::Thrust | WeaponFxKind::Bow) {
+        if !overlay_cleared && matches!(fx_msg.kind, WeaponFxKind::Thrust | WeaponFxKind::Bow) {
             for (entity, effect) in &overlay {
                 if matches!(effect.kind, WeaponFxKind::Thrust | WeaponFxKind::Bow) {
                     commands.entity(entity).despawn();
                 }
             }
+            overlay_cleared = true;
         }
         match fx_msg.kind {
             WeaponFxKind::Blade => {
+                // Палитра затухания строится один раз при первом взмахе:
+                // дальше материал только переключается, без мутации ассета.
+                if fx.fade.is_empty() {
+                    fx.fade = (0..SWING_FADE_STEPS)
+                        .map(|level| {
+                            let remaining = 1.0 - level as f32 / SWING_FADE_STEPS as f32;
+                            materials.add(ColorMaterial {
+                                color: SWING_COLOR.with_alpha(SWING_COLOR.alpha() * remaining),
+                                alpha_mode: AlphaMode2d::Blend,
+                                ..default()
+                            })
+                        })
+                        .collect();
+                }
+                // Меш клонируется только когда он реально нужен.
+                let mesh = fx
+                    .mesh
+                    .get_or_insert_with(|| meshes.add(build_swing_mesh()))
+                    .clone();
                 let start_angle = aim_angle - BLADE_SWEEP * 0.5;
-                let material = materials.add(ColorMaterial {
-                    color: SWING_COLOR,
-                    alpha_mode: AlphaMode2d::Blend,
-                    ..default()
-                });
                 commands.spawn((
-                    Mesh2d(mesh.clone()),
-                    MeshMaterial2d(material.clone()),
+                    Mesh2d(mesh),
+                    MeshMaterial2d(fx.fade[0].clone()),
                     Transform::from_translation(origin + camera_rotation * Vec3::Z * FX_Z_LIFT)
                         .with_rotation(camera_rotation * Quat::from_rotation_z(start_angle)),
                     WeaponFxEffect {
@@ -164,6 +191,7 @@ fn spawn_weapon_fx(
                         origin,
                         aim_angle,
                         start_angle,
+                        fade: 0,
                     },
                 ));
             }
@@ -199,6 +227,7 @@ fn spawn_weapon_fx(
                         origin: weapon_origin,
                         aim_angle,
                         start_angle: aim_angle,
+                        fade: 0,
                     },
                 ));
             }
@@ -207,92 +236,88 @@ fn spawn_weapon_fx(
 }
 
 /// Анимирует и убирает отжившие эффекты: лезвие — поворот по дуге
-/// и растворение; выпад — вынос копья вперёд (по синусоиде, плавно
-/// вперёд и назад) с сохранением поворота к прицелу; лук — статичная
-/// текстура, привязанная к текущей позиции игрока.
+/// и растворение (переключением уровня палитры), выпад — вынос копья
+/// вперёд (по синусоиде, плавно вперёд и назад); лук — статичная текстура,
+/// привязанная к текущей позиции игрока. Трансформы пишутся напрямую, без очереди.
 fn update_weapon_fx(
     time: Res<Time>,
     state: Res<GameState>,
     acc: Res<TickAccumulator>,
-    mut materials: ResMut<Assets<ColorMaterial>>,
+    fx: Res<SwingFx>,
     cameras: Query<&Transform, With<Camera2d>>,
-    mut effects: Query<(Entity, &mut WeaponFxEffect, Option<&MeshMaterial2d<ColorMaterial>>)>,
+    mut effects: Query<
+        (
+            Entity,
+            &mut WeaponFxEffect,
+            &mut Transform,
+            Option<&mut MeshMaterial2d<ColorMaterial>>,
+        ),
+        Without<Camera2d>,
+    >,
     mut commands: Commands,
 ) {
+    if effects.is_empty() {
+        return;
+    }
     let Ok(camera_transform) = cameras.single() else {
         return;
     };
     let camera_rotation = camera_transform.rotation;
-    for (entity, mut effect, material) in &mut effects {
+    // Инварианты кадра: одинаковы для всех эффектов.
+    let z_lift = camera_rotation * (Vec3::Z * FX_Z_LIFT);
+    let hand_lift = camera_rotation * (Vec3::Y * WEAPON_HAND_LIFT);
+    // Интерполированная позиция захваченного существа для эффектов,
+    // привязанных к нему (лук). Нет захвата — эффекту не к чему
+    // привязываться.
+    let player_pos = state
+        .controlled_entity()
+        .filter(|_| state.mode == GameMode::Player)
+        .map(|e| controlled_render_pos(e, &acc));
+    for (entity, mut effect, mut transform, material) in &mut effects {
         effect.age += time.delta_secs();
         let progress = (effect.age / effect.duration).clamp(0.0, 1.0);
-        // Интерполированная позиция захваченного существа для эффектов,
-        // привязанных к нему (лук). Нет захвата — эффекту не к чему
-        // привязываться.
-        let player_pos = state
-            .controlled_entity()
-            .filter(|_| state.mode == GameMode::Player)
-            .map(|e| controlled_render_pos(e, &acc));
         match effect.kind {
             WeaponFxKind::Blade => {
                 let angle = effect.start_angle + BLADE_SWEEP * progress;
-                commands.entity(entity).insert(
-                    Transform::from_translation(
-                        effect.origin + camera_rotation * Vec3::Z * FX_Z_LIFT,
-                    )
-                    .with_rotation(camera_rotation * Quat::from_rotation_z(angle)),
-                );
-                if let Some(material) = material
-                    && let Some(mut material) = materials.get_mut(&material.0)
-                {
-                    material.color = SWING_COLOR.with_alpha(SWING_COLOR.alpha() * (1.0 - progress));
+                *transform = Transform::from_translation(effect.origin + z_lift)
+                    .with_rotation(camera_rotation * Quat::from_rotation_z(angle));
+                // Затухание — переключение готового материала палитры, без мутации ассета.
+                let level = fade_level(progress);
+                if level != effect.fade {
+                    effect.fade = level;
+                    if let (Some(mut material), Some(handle)) = (material, fx.fade.get(level)) {
+                        material.0 = handle.clone();
+                    }
                 }
             }
             WeaponFxKind::Thrust => {
                 // Синусоида: плавный вынос вперёд и такой же возврат назад.
-                // Поворот к прицелу задаётся заново каждый кадр: трансформ
-                // перезаписывается целиком, и без этого копьё теряло бы
-                // ориентацию после первого кадра анимации.
                 let offset = (std::f32::consts::PI * progress).sin() * THRUST_REACH_PX;
                 let (sin, cos) = effect.aim_angle.sin_cos();
                 // origin уже поднят (см. WEAPON_HAND_LIFT при спавне).
-                let position = effect.origin
-                    + camera_rotation * Vec3::new(cos * offset, sin * offset, 0.0);
-                commands.entity(entity).insert(
-                    Transform::from_translation(position).with_rotation(
-                        camera_rotation
-                            * Quat::from_rotation_z(effect.aim_angle - SPRITE_ANGLE_OFFSET),
-                    ),
+                let position = effect.origin + camera_rotation * Vec3::new(cos * offset, sin * offset, 0.0);
+                *transform = Transform::from_translation(position).with_rotation(
+                    camera_rotation * Quat::from_rotation_z(effect.aim_angle - SPRITE_ANGLE_OFFSET),
                 );
             }
             WeaponFxKind::Bow => {
                 let Some(p) = player_pos else {
                     // Игрок покинул режим: лук не должен висеть в мире один.
-                    if let Some(material) = material {
-                        materials.remove(&material.0);
-                    }
                     commands.entity(entity).despawn();
                     continue;
                 };
                 let Some(world) = state.world.as_ref() else {
                     continue;
                 };
-                let position = world_position(world, Vec2::new(p.x, p.y))
-                    + camera_rotation * (Vec3::Z * FX_Z_LIFT + Vec3::Y * WEAPON_HAND_LIFT);
-                commands.entity(entity).insert(
-                    Transform::from_translation(position).with_rotation(
-                        camera_rotation
-                            * Quat::from_rotation_z(
-                                effect.aim_angle - SPRITE_ANGLE_OFFSET + BOW_EXTRA_ROTATION,
-                            ),
+                let position = world_position(world, Vec2::new(p.x, p.y)) + z_lift + hand_lift;
+                *transform = Transform::from_translation(position).with_rotation(
+                    camera_rotation * Quat::from_rotation_z(
+                        effect.aim_angle - SPRITE_ANGLE_OFFSET + BOW_EXTRA_ROTATION,
                     ),
                 );
             }
         }
         if progress >= 1.0 {
-            if let Some(material) = material {
-                materials.remove(&material.0);
-            }
             commands.entity(entity).despawn();
         }
     }
@@ -300,79 +325,111 @@ fn update_weapon_fx(
 
 // ---------- Снаряды и воткнутые копья ----------
 
+/// Запись живого спрайта: сущность и номер кадра, в котором её видели.
+/// Номер кадра заменяет отдельные `HashSet` видимых id и список отживших:
+/// устаревшие записи удаляются одним проходом `sweep_stale`.
+#[derive(Clone, Copy)]
+struct SpriteEntry {
+    entity: Entity,
+    seen: u64,
+}
+
+/// Убирает записи, не отмеченные в текущем кадре, и деспавнит их сущности.
+fn sweep_stale<K: std::hash::Hash + Eq>(
+    map: &mut HashMap<K, SpriteEntry>,
+    frame: u64,
+    commands: &mut Commands,
+) {
+    map.retain(|_, entry| {
+        if entry.seen == frame {
+            true
+        } else {
+            commands.entity(entry.entity).despawn();
+            false
+        }
+    });
+}
+
 /// Соответствие «id снаряда симуляции → Bevy-сущность».
 #[derive(Resource, Default)]
 struct ProjectileSprites {
-    map: HashMap<u64, Entity>,
+    map: HashMap<u64, SpriteEntry>,
+    /// Номер текущего кадра системы (для `sweep_stale`).
+    frame: u64,
 }
 
-/// Длина линии стрелы в мировых пикселях (на ~10% короче тайла).
-const ARROW_LINE_PX: f32 = 10.0;
-/// Толщина линии стрелы на ЭКРАНЕ в пикселях — не масштабируется зумом:
-/// мировая толщина пересчитывается из масштаба камеры каждый кадр.
-const ARROW_LINE_SCREEN_PX: f32 = 0.5;
+/// Размер текстуры стрелы в полёте, тайлов: та же текстура, что у предмета.
+const ARROW_SPRITE_TILES: f32 = 0.5;
 /// Какую долю высоты полёта показывать как мировую высоту снаряда.
 const HEIGHT_LIFT: f32 = 0.75;
 
-/// Оружейные текстуры (копьё, лук) нарисованы направленными вверх-вправо
-/// (≈45°); поправка выравнивает рисунок вдоль направления атаки/полёта.
+/// Оружейные текстуры (копьё, лук, стрела) нарисованы направленными
+/// вверх-вправо (≈45°); поправка выравнивает рисунок вдоль направления
+/// атаки/полёта.
 const SPRITE_ANGLE_OFFSET: f32 = std::f32::consts::FRAC_PI_4;
 /// Смещение к камере в мировом пространстве, чтобы эффект перекрывал спрайт.
-const FX_Z_LIFT: f32 = 0.1;
-
-/// Общие ресурсы снарядов: меш единичного квадрата и материал линии
-/// стрелы. Материал кэшируется: создание нового каждый кадр оставляло бы
-/// в ассетах десятки неиспользуемых материалов в секунду.
-#[derive(Resource, Default)]
-struct ProjectileFx {
-    arrow_mesh: Option<Handle<Mesh>>,
-    arrow_material: Option<Handle<ColorMaterial>>,
-}
+pub(crate) const FX_Z_LIFT: f32 = 0.1;
 
 /// Спрайты воткнутых копьёв: соответствие «копьё → Bevy-сущность». Ключ —
 /// битовое представление параметров копья (позиция, угол, отвесность):
 /// у `StuckSpear` в симуляции нет стабильного id (список пересобирается
 /// `swap_remove` при подборе), а побитово одинаковые копья визуально
-/// совпадают — один спрайт честно рисует их оба. Спрайты создаются и
-/// убираются точечно по разнице множеств, без пересбора списка каждый кадр.
+/// совпадают — один спрайт честно рисует их оба. Спрайт и трансформ
+/// создаются один раз; трансформ переписывается только при смене вращения
+/// камеры и при возвращении копья в кадр.
 #[derive(Resource, Default)]
 struct StuckSpearSprites {
-    map: HashMap<StuckSpearKey, Entity>,
+    map: HashMap<StuckSpearKey, SpriteEntry>,
+    /// Номер текущего кадра системы (для `sweep_stale`).
+    frame: u64,
+    /// Вращение камеры, для которого записаны трансформы спрайтов.
+    rotation: Quat,
 }
 
-/// Ключ спрайта копья: биты четырёх f32-полей записи.
-type StuckSpearKey = [u64; 4];
+/// Ключ спрайта копья: биты позиции, курса, наклона и высоты поверхности.
+type StuckSpearKey = [u32; 5];
 
-/// Битовый ключ копья (позиция, угол падения, отвесность).
-fn spear_key(spear: &StuckSpear) -> StuckSpearKey {
+/// Битовый ключ копья (позиция, угол падения, отвесность, высота поверхности).
+fn spear_key(spear: &StuckSpear, surface_z: f32) -> StuckSpearKey {
     [
-        spear.pos.x.to_bits() as u64,
-        spear.pos.y.to_bits() as u64,
-        spear.heading.to_bits() as u64,
-        spear.pitch.to_bits() as u64,
+        spear.pos.x.to_bits(),
+        spear.pos.y.to_bits(),
+        spear.heading.to_bits(),
+        spear.pitch.to_bits(),
+        surface_z.to_bits(),
     ]
 }
 
-/// Маркер линии стрелы (масштаб и поворот задаёт трансформ).
-#[derive(Component)]
-struct ArrowLine;
+/// Трансформ копья: мир, экранный курс и сдвиг к камере.
+fn spear_transform(
+    spear: &StuckSpear,
+    world_pos: Vec3,
+    camera_rotation: Quat,
+    inv_rotation: Quat,
+    z_lift: Vec3,
+) -> Transform {
+    let heading_vector = inv_rotation * Vec3::new(spear.heading.cos(), spear.heading.sin(), 0.0);
+    let screen_heading = heading_vector.y.atan2(heading_vector.x);
+    Transform::from_translation(world_pos + z_lift)
+        .with_rotation(camera_rotation * Quat::from_rotation_z(screen_heading - SPRITE_ANGLE_OFFSET))
+}
 
 /// Обновляет спрайты снарядов: создаёт для видимых, двигает по позиции
-/// и высоте, убирает закончившие полёт. Стрела — тонкая серо-белая линия
-/// (экранная толщина постоянна), копьё — спрайт по направлению полёта.
+/// и высоте, убирает закончившие полёт. Стрела и копьё — спрайты из атласа,
+/// повёрнутые по направлению полёта.
 fn update_projectile_sprites(
     mut commands: Commands,
     state: Res<GameState>,
     cameras: Query<(&Camera, &Transform, &Projection), With<Camera2d>>,
+    mut transforms: Query<&mut Transform, Without<Camera2d>>,
     atlases: Option<Res<TextureAtlases>>,
-    mut fx: ResMut<ProjectileFx>,
     mut sprites: ResMut<ProjectileSprites>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<ColorMaterial>>,
 ) {
+    sprites.frame = sprites.frame.wrapping_add(1);
+    let frame = sprites.frame;
     let Some(world) = state.world.as_ref() else {
-        for (_, entity) in sprites.map.drain() {
-            commands.entity(entity).despawn();
+        for (_, entry) in sprites.map.drain() {
+            commands.entity(entry.entity).despawn();
         }
         return;
     };
@@ -390,36 +447,27 @@ fn update_projectile_sprites(
     };
     let camera_global = GlobalTransform::from(*camera_transform);
     let camera_rotation = camera_transform.rotation;
+    // Инварианты кадра: одинаковы для всех снарядов.
+    let inv_rotation = camera_rotation.inverse();
+    let up = camera_rotation * Vec3::Y;
+    let z_lift = camera_rotation * (Vec3::Z * FX_Z_LIFT);
     let margin = 2.0 * TILE_SIZE / ortho.scale;
-    let arrow_width = (ARROW_LINE_SCREEN_PX * ortho.scale).clamp(0.1, 64.0);
 
-    let arrow_mesh = fx
-        .arrow_mesh
-        .get_or_insert_with(|| meshes.add(unit_quad_mesh()))
-        .clone();
-    let arrow_material = fx
-        .arrow_material
-        .get_or_insert_with(|| {
-            materials.add(ColorMaterial {
-                color: Color::srgba(0.85, 0.85, 0.9, 0.9),
-                alpha_mode: AlphaMode2d::Blend,
-                ..default()
-            })
-        })
-        .clone();
-
-    let mut visible = HashSet::new();
     for projectile in &world.projectiles {
         let pos = projectile.pos();
         let mut world_pos = world_position(world, Vec2::new(pos.x, pos.y));
         // Снаряды, выпускаемые «из рук» (стрела, брошенное копьё), стартуют
         // с высоты рук: подъём затухает к посадке, точка падения — земля.
+        // Высота дуги измеряется в тайлах, а подъём из рук — в мировых
+        // пикселях, поэтому он добавляется вдоль локального «вверх» камеры —
+        // ровно так же, как позиционируется текстура оружия.
         let hand_lift = match projectile.kind {
             ProjectileKind::Arrow | ProjectileKind::ThrownSpear => {
                 WEAPON_HAND_LIFT * (1.0 - projectile.t)
             }
         };
-        world_pos.z += (projectile.height() + hand_lift) * WORLD_TILE_SIZE * HEIGHT_LIFT;
+        world_pos.z += projectile.height() * WORLD_TILE_SIZE * HEIGHT_LIFT;
+        world_pos += up * hand_lift;
         let Ok(viewport_pos) = camera.world_to_viewport(&camera_global, world_pos) else {
             continue;
         };
@@ -430,93 +478,69 @@ fn update_projectile_sprites(
         {
             continue;
         }
-        visible.insert(projectile.id);
         let heading = projectile.heading();
-        let heading_vector = camera_rotation.inverse() * Vec3::new(heading.cos(), heading.sin(), 0.0);
+        let heading_vector = inv_rotation * Vec3::new(heading.cos(), heading.sin(), 0.0);
         let screen_heading = heading_vector.y.atan2(heading_vector.x);
-        world_pos += camera_rotation * Vec3::Z * FX_Z_LIFT;
-
-        match projectile.kind {
-            ProjectileKind::Arrow => {
-                // Линия: единичный квадрат, растянутый трансформом в отрезок
-                // вдоль направления полёта. Меш и материал общие.
-                let transform = Transform::from_translation(world_pos)
-                    .with_rotation(camera_rotation * Quat::from_rotation_z(screen_heading))
-                    .with_scale(Vec3::new(ARROW_LINE_PX, arrow_width, 1.0));
-                match sprites.map.get(&projectile.id).copied() {
-                    Some(entity) => {
-                        commands.entity(entity).insert(transform);
-                    }
-                    None => {
-                        let entity = commands
-                            .spawn((
-                                ArrowLine,
-                                Mesh2d(arrow_mesh.clone()),
-                                MeshMaterial2d(arrow_material.clone()),
-                                transform,
-                            ))
-                            .id();
-                        sprites.map.insert(projectile.id, entity);
-                    }
-                }
+        let transform = Transform::from_translation(world_pos + z_lift).with_rotation(
+            camera_rotation * Quat::from_rotation_z(screen_heading - SPRITE_ANGLE_OFFSET),
+        );
+        // Существующему спрайту обновляется только трансформа: тип снаряда
+        // у id не меняется, поэтому `Sprite` создаётся один раз при спавне.
+        if let Some(entry) = sprites.map.get_mut(&projectile.id) {
+            entry.seen = frame;
+            if let Ok(mut existing) = transforms.get_mut(entry.entity) {
+                *existing = transform;
+                continue;
             }
-            ProjectileKind::ThrownSpear => {
-                let sprite = atlas_sprite(
-                    &atlases,
-                    atlases.item(ItemKind::SpearPrimal),
-                    Vec2::splat(TILE_SIZE * THROWN_SPEAR_SPRITE_TILES),
-                );
-                let transform = Transform::from_translation(world_pos).with_rotation(
-                    camera_rotation
-                        * Quat::from_rotation_z(screen_heading - SPRITE_ANGLE_OFFSET),
-                );
-                match sprites.map.get(&projectile.id).copied() {
-                    Some(entity) => {
-                        commands.entity(entity).insert((sprite, transform));
-                    }
-                    None => {
-                        let entity = commands.spawn((sprite, transform)).id();
-                        sprites.map.insert(projectile.id, entity);
-                    }
-                }
-            }
+            // Сущность потерялась — пересоздадим.
         }
+
+        // Новый снаряд (или потерянная сущность): спрайт создаётся один раз.
+        let (texture, size_tiles) = match projectile.kind {
+            ProjectileKind::Arrow => (atlases.item(ItemKind::Arrow), ARROW_SPRITE_TILES),
+            ProjectileKind::ThrownSpear => (
+                atlases.item(ItemKind::SpearPrimal),
+                THROWN_SPEAR_SPRITE_TILES,
+            ),
+        };
+        let sprite = atlas_sprite(&atlases, texture, Vec2::splat(TILE_SIZE * size_tiles));
+        let entity = commands.spawn((sprite, transform)).id();
+        sprites
+            .map
+            .insert(projectile.id, SpriteEntry { entity, seen: frame });
     }
 
-    let stale: Vec<u64> = sprites
-        .map
-        .keys()
-        .copied()
-        .filter(|id| !visible.contains(id))
-        .collect();
-    for id in stale {
-        if let Some(entity) = sprites.map.remove(&id) {
-            commands.entity(entity).despawn();
-        }
-    }
+    sweep_stale(&mut sprites.map, frame, &mut commands);
 }
 
 /// Обновляет спрайты воткнутых копьёв инкрементально: копья стоят на месте
-/// от падения до подбора, поэтому по разнице множеств ключей создаются
-/// только новые спрайты и убираются исчезнувшие — каждый кадр ничего
-/// не пересобирается.
+/// от падения до подбора, поэтому спрайт и трансформ создаются только для
+/// новых копий, а существующие переписываются лишь при смене вращения камеры
+/// (или возвращении копья в кадр). Исчезнувшие записи убираются один раз
+/// за кадр без промежуточных коллекций.
 fn update_stuck_spear_sprites(
     mut commands: Commands,
     state: Res<GameState>,
-    cameras: Query<(&Camera, &Transform), With<Camera2d>>,
+    cameras: Query<(&Camera, &Transform, &Projection), With<Camera2d>>,
+    mut transforms: Query<&mut Transform, Without<Camera2d>>,
     atlases: Option<Res<TextureAtlases>>,
     mut sprites: ResMut<StuckSpearSprites>,
 ) {
+    sprites.frame = sprites.frame.wrapping_add(1);
+    let frame = sprites.frame;
     let Some(world) = state.world.as_ref() else {
-        for (_, entity) in sprites.map.drain() {
-            commands.entity(entity).despawn();
+        for (_, entry) in sprites.map.drain() {
+            commands.entity(entry.entity).despawn();
         }
         return;
     };
     let Some(atlases) = atlases else {
         return;
     };
-    let Ok((camera, camera_transform)) = cameras.single() else {
+    let Ok((camera, camera_transform, projection)) = cameras.single() else {
+        return;
+    };
+    let Projection::Orthographic(ortho) = projection else {
         return;
     };
     let Some(viewport_size) = camera.logical_viewport_size() else {
@@ -524,9 +548,13 @@ fn update_stuck_spear_sprites(
     };
     let camera_global = GlobalTransform::from(*camera_transform);
     let camera_rotation = camera_transform.rotation;
-    let margin = 2.0 * TILE_SIZE;
+    let rotation_changed = camera_rotation != sprites.rotation;
+    sprites.rotation = camera_rotation;
+    let inv_rotation = camera_rotation.inverse();
+    let z_lift = camera_rotation * (Vec3::Z * FX_Z_LIFT);
+    // Тот же масштаб, что у снарядов: иначе культинг зависит от зума.
+    let margin = 2.0 * TILE_SIZE / ortho.scale;
 
-    let mut visible = HashSet::new();
     for spear in &world.stuck_spears {
         let world_pos = world_position(world, Vec2::new(spear.pos.x, spear.pos.y));
         let Ok(viewport_pos) = camera.world_to_viewport(&camera_global, world_pos) else {
@@ -539,11 +567,30 @@ fn update_stuck_spear_sprites(
         {
             continue;
         }
-        let key = spear_key(spear);
-        if !visible.insert(key) {
+        let key = spear_key(spear, world_pos.z);
+        let mut respawn = false;
+        if let Some(entry) = sprites.map.get_mut(&key) {
             // Побитовый дубль (второе копьё ровно на том же месте).
-            continue;
+            if entry.seen == frame {
+                continue;
+            }
+            // Копьё было вне кадра в прошлом кадре — его трансформ мог
+            // устареть, если камера успела повернуться, пока оно было скрыто.
+            let was_visible = entry.seen == frame.wrapping_sub(1);
+            entry.seen = frame;
+            if rotation_changed || !was_visible {
+                match transforms.get_mut(entry.entity) {
+                    Ok(mut existing) => {
+                        *existing = spear_transform(spear, world_pos, camera_rotation, inv_rotation, z_lift);
+                    }
+                    Err(_) => respawn = true,
+                }
+            }
+            if !respawn {
+                continue;
+            }
         }
+        // Новое копьё (или потерянная сущность): спрайт создаётся один раз.
         // Воткнувшееся копьё смотрит туда, куда летело; наклон входа
         // показан лёгким «укорачиванием» спрайта: чем отвеснее падение,
         // тем короче видимая проекция.
@@ -551,37 +598,16 @@ fn update_stuck_spear_sprites(
         let sprite = atlas_sprite(
             &atlases,
             atlases.item(ItemKind::SpearPrimal),
-            Vec2::splat(TILE_SIZE * 1.4 * (1.0 - steep * 0.35)),
+            Vec2::splat(TILE_SIZE * (1.0 - steep * 0.35)),
         );
-        let heading_vector = camera_rotation.inverse()
-            * Vec3::new(spear.heading.cos(), spear.heading.sin(), 0.0);
-        let screen_heading = heading_vector.y.atan2(heading_vector.x);
-        let transform = Transform::from_translation(world_pos + camera_rotation * Vec3::Z * FX_Z_LIFT)
-            .with_rotation(
-                camera_rotation * Quat::from_rotation_z(screen_heading - SPRITE_ANGLE_OFFSET),
-            );
-        match sprites.map.get(&key).copied() {
-            Some(entity) => {
-                commands.entity(entity).insert((sprite, transform));
-            }
-            None => {
-                let entity = commands.spawn((sprite, transform)).id();
-                sprites.map.insert(key, entity);
-            }
-        }
+        let transform = spear_transform(spear, world_pos, camera_rotation, inv_rotation, z_lift);
+        let entity = commands.spawn((sprite, transform)).id();
+        sprites
+            .map
+            .insert(key, SpriteEntry { entity, seen: frame });
     }
 
-    let stale: Vec<StuckSpearKey> = sprites
-        .map
-        .keys()
-        .copied()
-        .filter(|key| !visible.contains(key))
-        .collect();
-    for key in stale {
-        if let Some(entity) = sprites.map.remove(&key) {
-            commands.entity(entity).despawn();
-        }
-    }
+    sweep_stale(&mut sprites.map, frame, &mut commands);
 }
 
 /// 2D-спрайт из атласа: изображение атласа + его секция.
@@ -597,8 +623,8 @@ fn atlas_sprite(atlases: &TextureAtlases, texture: AtlasTexture, size: Vec2) -> 
     }
 }
 
-/// Единичный квадрат с центром в нуле (для линии стрелы).
-fn unit_quad_mesh() -> Mesh {
+/// Единичный квадрат с центром в нуле (для лески и прочих линий).
+pub(crate) fn unit_quad_mesh() -> Mesh {
     let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
     mesh.insert_attribute(
         Mesh::ATTRIBUTE_POSITION,
@@ -619,7 +645,6 @@ pub struct CombatFxPlugin;
 impl Plugin for CombatFxPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<SwingFx>()
-            .init_resource::<ProjectileFx>()
             .init_resource::<ProjectileSprites>()
             .init_resource::<StuckSpearSprites>()
             .add_systems(

@@ -378,17 +378,17 @@ fn starvation_damages_and_eating_restores() {
     for _ in 0..49 {
         assert!(actions::tick_hunger(&mut world, id, false));
     }
-    assert!((hp_of(&world, id) - 100.0).abs() < 1e-4, "hp = {}", hp_of(&world, id));
+    assert!((hp_of(&world, id) - 80.0).abs() < 1e-4, "hp = {}", hp_of(&world, id));
     actions::tick_hunger(&mut world, id, false);
-    assert!((hp_of(&world, id) - 99.0).abs() < 1e-4, "hp = {}", hp_of(&world, id));
+    assert!((hp_of(&world, id) - 79.0).abs() < 1e-4, "hp = {}", hp_of(&world, id));
 
     // Ещё 50 тиков голода — второй удар.
     for _ in 0..50 {
         actions::tick_hunger(&mut world, id, false);
     }
-    assert!((hp_of(&world, id) - 98.0).abs() < 1e-4, "hp = {}", hp_of(&world, id));
+    assert!((hp_of(&world, id) - 78.0).abs() < 1e-4, "hp = {}", hp_of(&world, id));
 
-    // Яблоко в выбранном слоте: +10 сытости (4.0 − 100·0.0005 = 3.95), предмет списан.
+    // Яблоко в выбранном слоте: +10 сытости (4.0 − 80·0.0005 = 3.95), предмет списан.
     mind_mut(&mut world, id).inventory.add(ItemKind::Apple, 2);
     assert!(actions::eat_selected(&mut world, id));
     assert_eq!(mind(&world, id).inventory.count_of(ItemKind::Apple), 1);
@@ -402,7 +402,7 @@ fn starvation_damages_and_eating_restores() {
     for _ in 0..50 {
         actions::tick_hunger(&mut world, id, false);
     }
-    assert!((hp_of(&world, id) - 98.0).abs() < 1e-4, "hp = {}", hp_of(&world, id));
+    assert!((hp_of(&world, id) - 78.0).abs() < 1e-4, "hp = {}", hp_of(&world, id));
 
     // Не еда в руке — есть нельзя.
     mind_mut(&mut world, id).inventory.items[0] = None;

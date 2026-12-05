@@ -35,6 +35,33 @@ const OBJECT_KIND_SLOTS: usize = 12;
 /// Число текстур стадий культур (плотная раскладка `[культура][стадия]`).
 const CROP_TEXTURE_COUNT: usize = CROP_KIND_COUNT * MAX_CROP_STAGES;
 
+/// Вид частицы — своя текстура в отдельном атласе частиц.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum ParticleKind {
+    /// Крючок-поплавок удочки.
+    FishingHook,
+    /// Брызги воды при клёве.
+    WaterSplash,
+}
+
+impl ParticleKind {
+    pub(crate) const ALL: [ParticleKind; 2] =
+    [
+        ParticleKind::FishingHook, 
+        ParticleKind::WaterSplash,
+    ];
+
+    /// Путь исходного PNG.
+    fn path(self) -> &'static str {
+        match self {
+            ParticleKind::FishingHook => "textures/particles/fishing_hook.png",
+            ParticleKind::WaterSplash => "textures/particles/water_splashes.png",
+        }
+    }
+}
+
+const PARTICLE_KIND_COUNT: usize = ParticleKind::ALL.len();
+
 /// Отступ между текстурами в атласе. Он же даёт место для расширения краёв
 /// тайлов (защита от швов при nearest-фильтрации).
 const ATLAS_PADDING: u32 = 2;
@@ -45,6 +72,7 @@ const ATLAS_PADDING: u32 = 2;
 const TILE_ATLAS_MIN_SIDE: u32 = 256;
 const ITEM_ATLAS_MIN_SIDE: u32 = 1024;
 const SPRITE_ATLAS_MIN_SIDE: u32 = 1024;
+const PARTICLE_ATLAS_MIN_SIDE: u32 = 64;
 
 /// Технический предел одной стороны атласа (защита от бесконечного роста).
 const MAX_ATLAS_SIDE: u32 = 8192;
@@ -70,12 +98,14 @@ struct AtlasSources {
     tiles: Vec<Handle<Image>>,
     items: Vec<Handle<Image>>,
     sprites: Vec<Handle<Image>>,
+    particles: Vec<Handle<Image>>,
     item_positions: [usize; ITEM_KIND_COUNT],
     crop_positions: [usize; CROP_TEXTURE_COUNT],
     object_positions: [usize; OBJECT_KIND_SLOTS],
     apple_tree_empty_position: usize,
     cherry_bush_empty_position: usize,
     entity_positions: [EntityFramePositions; 3],
+    particle_positions: [usize; PARTICLE_KIND_COUNT],
 }
 
 /// Исходные текстуры всех категорий. Загружается один раз в `PreStartup`;
@@ -121,6 +151,7 @@ enum TextureKey {
     Crop(CropKind, u8),
     Item(ItemKind),
     Entity(EntityKind, EntitySlot),
+    Particle(ParticleKind),
     Ui(UiTexture),
 }
 
@@ -197,6 +228,10 @@ impl GameTextures {
             }
         });
 
+        // Частицы — отдельные 8×8 текстуры, свой атлас.
+        let particles: [Handle<Image>; PARTICLE_KIND_COUNT] =
+            std::array::from_fn(|index| load(TextureKey::Particle(ParticleKind::ALL[index])));
+
         let empty_armor_slots = [
             load(TextureKey::Ui(UiTexture::ArmorHelmet)),
             load(TextureKey::Ui(UiTexture::ArmorChestplate)),
@@ -264,17 +299,26 @@ impl GameTextures {
             };
         }
 
+        let mut particle_sources = Vec::with_capacity(PARTICLE_KIND_COUNT);
+        let mut particle_positions = [0_usize; PARTICLE_KIND_COUNT];
+        for (index, _) in ParticleKind::ALL.iter().enumerate() {
+            particle_positions[index] = particle_sources.len();
+            particle_sources.push(particles[index].clone());
+        }
+
         Self {
             atlas_sources: AtlasSources {
                 tiles: tiles.clone(),
                 items: item_sources,
                 sprites: sprite_sources,
+                particles: particle_sources,
                 item_positions,
                 crop_positions,
                 object_positions,
                 apple_tree_empty_position,
                 cherry_bush_empty_position,
                 entity_positions,
+                particle_positions,
             },
             tiles,
             natural_objects,
@@ -367,6 +411,7 @@ fn load_nearest(assets: &AssetServer, path: String) -> Handle<Image> {
 pub(crate) enum AtlasKind {
     Items,
     Sprites,
+    Particles,
 }
 
 /// Ссылка на текстуру внутри атласа.
@@ -421,11 +466,13 @@ pub(crate) struct TextureAtlases {
     pub(crate) tiles: Atlas,
     pub(crate) items: Atlas,
     pub(crate) sprites: Atlas,
+    pub(crate) particles: Atlas,
     /// UV тайлов по индексу атласа (`TileType as usize - 1`).
     tile_uv: Vec<[f32; 4]>,
     item: [u16; ITEM_KIND_COUNT],
     crop: [u16; CROP_TEXTURE_COUNT],
     object: [u16; OBJECT_KIND_SLOTS],
+    particle: [u16; PARTICLE_KIND_COUNT],
     apple_tree_empty: u16,
     cherry_bush_empty: u16,
     entity: [EntityFrames; 3],
@@ -439,6 +486,7 @@ impl TextureAtlases {
         match kind {
             AtlasKind::Items => &self.items,
             AtlasKind::Sprites => &self.sprites,
+            AtlasKind::Particles => &self.particles,
         }
     }
 
@@ -521,6 +569,14 @@ impl TextureAtlases {
         AtlasTexture {
             kind: AtlasKind::Items,
             index: self.item[kind as usize],
+        }
+    }
+
+    /// Текстура частицы из отдельного 8×8 атласа.
+    pub(crate) fn particle(&self, kind: ParticleKind) -> AtlasTexture {
+        AtlasTexture {
+            kind: AtlasKind::Particles,
+            index: self.particle[kind as usize],
         }
     }
 
@@ -621,12 +677,30 @@ pub(crate) fn build_texture_atlases(
         return;
     };
 
-    // 4. Фиксируем изображения и раскладки как ассеты.
+    // 4. Отдельный атлас частиц (8×8).
+    let Some(particles) = build_atlas(
+        &images,
+        &server,
+        &sources.particles,
+        UVec2::splat(8),
+        PARTICLE_ATLAS_MIN_SIDE,
+        false,
+    ) else {
+        return;
+    };
+    let Ok(particles) = particles else {
+        error!("не удалось собрать атлас частиц");
+        *fatal = true;
+        return;
+    };
+
+    // 5. Фиксируем изображения и раскладки как ассеты.
     let tiles = store_atlas(tiles, &mut images, &mut layouts);
     let items = store_atlas(items, &mut images, &mut layouts);
     let sprites = store_atlas(sprites, &mut images, &mut layouts);
+    let particles = store_atlas(particles, &mut images, &mut layouts);
 
-    // 5. Строим отображения «вид → текстура». Индексы в атласе стабильны:
+    // 6. Строим отображения «вид → текстура». Индексы в атласе стабильны:
     // они выдаются в порядке добавления и не меняются при росте.
     // UV на каждый вид тайла (а не на уникальную ячейку атласа): разные
     // виды могут делить одну текстуру (река → мелководье), и индекс
@@ -641,6 +715,7 @@ pub(crate) fn build_texture_atlases(
     let object = std::array::from_fn(|index| sprites.indices[sources.object_positions[index]]);
     let apple_tree_empty = sprites.indices[sources.apple_tree_empty_position];
     let cherry_bush_empty = sprites.indices[sources.cherry_bush_empty_position];
+    let particle = std::array::from_fn(|index| particles.indices[sources.particle_positions[index]]);
     let entity: [EntityFrames; 3] = std::array::from_fn(|index| {
         let positions = &sources.entity_positions[index];
         EntityFrames {
@@ -673,10 +748,12 @@ pub(crate) fn build_texture_atlases(
         tiles: tiles.atlas,
         items: items.atlas,
         sprites: sprites.atlas,
+        particles: particles.atlas,
         tile_uv,
         item,
         crop,
         object,
+        particle,
         apple_tree_empty,
         cherry_bush_empty,
         entity,
@@ -1019,6 +1096,7 @@ fn texture_path(key: TextureKey) -> String {
                 RABBIT_WALK[(frame as usize).min(RABBIT_WALK.len() - 1)]
             }
         },
+        TextureKey::Particle(particle) => particle.path(),
         TextureKey::Ui(ui) => match ui {
             UiTexture::ArmorHelmet => "textures/ui/inventory/empty_armor_slot_helmet.png",
             UiTexture::ArmorChestplate => {
@@ -1125,6 +1203,8 @@ const ITEM_FILES: [&str; ITEM_KIND_COUNT] = [
     "textures/items/food/meat_herbivore_cooked.png",
     "textures/items/food/meat_predator_raw.png",
     "textures/items/food/meat_predator_cooked.png",
+    "textures/items/food/fish_raw.png",
+    "textures/items/food/fish_cooked.png",
     "textures/items/food/potato.png",
     "textures/items/food/potato_baked.png",
     "textures/items/food/strange_tuber.png",

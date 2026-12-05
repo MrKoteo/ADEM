@@ -1,6 +1,6 @@
 //! Ввод режима игрока (захваченного существа): захват по F1, движение,
 //! ЛКМ (добыча/бой/ломание построек/лук/копьё), ПКМ (станции, посев,
-//! подбор, сбор плодов, еда), выброс и бросок предметов.
+//! подбор, сбор плодов, еда, рыбалка), выброс и бросок предметов.
 
 use bevy::camera::Camera2d;
 use bevy::input::mouse::MouseButton;
@@ -16,7 +16,7 @@ use crate::simulation::actions;
 use crate::simulation::commands::Command;
 use crate::simulation::crops::CropKind;
 use crate::simulation::items::ItemKind;
-use crate::simulation::{EntityKind, TILE_SIZE, TilePos, TileType};
+use crate::simulation::{EntityKind, TILE_SIZE, TilePos, TileType, ToolClass};
 use crate::ui::UiFont;
 use crate::ui::pause_menu::BindingCapture;
 use crate::ui::{BlocksWorldInput, cursor_over_ui, text_input_focused};
@@ -275,6 +275,15 @@ pub(crate) fn world_click_input(
     let aim = cursor_world_pos(window, &cameras, world).unwrap_or_default();
     let origin = Vec2::new(actor_pos_x * TILE_SIZE, actor_pos_y * TILE_SIZE);
 
+    // Удочка: заброс — ПКМ (`player_pickup_input`). ЛКМ с удочкой ничего
+    // не делает: не бьёт, не ломает постройки и не добывает, поэтому
+    // ветка стоит до ломания построек и ударов.
+    if held.and_then(|item| item.tool_class()) == Some(ToolClass::FishingRod) {
+        *hold = HarvestHold::default();
+        *spear_hold = None;
+        return;
+    }
+
     // Постройка под курсором — зажатие ЛКМ ломает её (любым предметом):
     // команда уходит каждый кадр зажатия, тики непрерывности и разрушение
     // считает симуляция. Обычная добыча и удары оружием на тайле постройки
@@ -466,10 +475,11 @@ pub(crate) fn player_throw_input(
 /// собрать плоды. Зажатие действует как ЛКМ-добыча: первое действие по
 /// нажатию, затем повтор каждые `INTERACT_REPEAT_SECS` по тайлу под
 /// курсором. Выбранная постройка в меню строительства перехватывает ПКМ:
-/// клик строит, а не подбирает. Яблоко в выбранном слоте хотбара
-/// перехватывает ПКМ раньше всего: клик ест его (побочный эффект — с
-/// яблоком в руке нельзя подобрать предмет или собрать плоды; еда не
-/// повторяется зажатием — у неё свой кулдаун в симуляции).
+/// клик строит, а не подбирает. Удочка перехватывает ПКМ раньше еды:
+/// клик — заброс, подсечка или сматывание. Яблоко в выбранном слоте
+/// хотбара перехватывает ПКМ: клик ест его (побочный эффект — с яблоком
+/// в руке нельзя подобрать предмет или собрать плоды; еда не повторяется
+/// зажатием — у неё свой кулдаун в симуляции).
 pub(crate) fn player_pickup_input(
     mouse: Res<ButtonInput<MouseButton>>,
     time: Res<Time>,
@@ -505,6 +515,21 @@ pub(crate) fn player_pickup_input(
     // (семена, корнеплоды — тоже еда) по подходящей пашне сажается,
     // а не съедается: проверка как в `rmb_action`/`Player::sow`.
     let held = state.controlled_mind().and_then(|m| m.selected_item());
+
+    // Удочка: ПКМ — заброс, подсечка или сматывание. Клик не ест и не
+    // подбирает, поэтому ветка перехватывает ПКМ раньше еды и станций.
+    if held.is_some_and(|kind| kind.tool_class() == Some(ToolClass::FishingRod)) {
+        if mouse.just_pressed(MouseButton::Right) {
+            // Подсечка и сматывание не зависят от цели: без тайла под
+            // курсором отправляем заглушку вне мира — заброс её отклонит,
+            // а активную рыбалку она не тронет.
+            let target = cursor_world_tile(window, &cameras, state.world.as_ref())
+                .unwrap_or(TilePos { x: -1, y: -1 });
+            queue.0.push(Command::PlayerUseRod { target });
+        }
+        *hold = HarvestHold::default();
+        return;
+    }
     let sow_ready = match (held, state.world.as_ref()) {
         (Some(item), Some(world)) => {
             CropKind::from_seed_item(item).is_some()

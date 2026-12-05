@@ -69,6 +69,8 @@
   {"id": "meat_herbivore_cooked","name": "Жареное мясо травоядного" },
   {"id": "meat_predator_raw","name": "Сырое мясо хищника" },
   {"id": "meat_predator_cooked","name": "Жареное мясо хищника" },
+  {"id": "fish_raw","name": "Сырая рыба" },
+  {"id": "fish_cooked","name": "Жареная рыба" },
   {"id": "potato","name": "Картофель" },
   {"id": "potato_baked","name": "Печёный картофель" },
   {"id": "strange_tuber","name": "Странный клубень" },

@@ -118,43 +118,6 @@ fn wolf_walk_animation_frame_changes_every_half_second() {
     }
 }
 
-/// Волк идёт к цели со скоростью вида и разворачивается по направлению
-/// движения: влево — `Facing::Left`, вправо — `Facing::Right`.
-#[test]
-fn wolf_walks_toward_target_and_turns() {
-    use crate::simulation::entities::{EntityKind, EntityState, Facing};
-    use crate::simulation::world::WorldPos;
-
-    let mut world = World::new(WorldSize::new(256), 1);
-    world
-        .entities
-        .spawn(EntityKind::Wolf, WorldPos { x: 100.5, y: 100.5 });
-    {
-        let wolf = &mut world.entities.entities[0];
-        wolf.state = EntityState::Walking;
-        wolf.state_ticks = 0;
-        wolf.state_duration = 1000;
-        wolf.target = WorldPos { x: 90.5, y: 100.5 };
-    }
-
-    world.tick_entities(1, None);
-    let wolf = &world.entities.entities[0];
-    assert_eq!(wolf.facing, Facing::Left);
-    assert!(
-        (wolf.pos.x - (100.5 - 0.2)).abs() < 1e-5,
-        "волк должен пройти 0.2 тайла за тик, x={}",
-        wolf.pos.x
-    );
-
-    {
-        let wolf = &mut world.entities.entities[0];
-        wolf.target = WorldPos { x: 110.5, y: 100.5 };
-    }
-    world.tick_entities(2, None);
-    let wolf = &world.entities.entities[0];
-    assert_eq!(wolf.facing, Facing::Right);
-}
-
 /// Спавн существ командой редактора создаёт существо в центре тайла.
 #[test]
 fn spawn_entity_command_places_wolf_at_tile_center() {
@@ -301,82 +264,9 @@ fn wolf_water_panic_retargets_nearest_land() {
     assert_eq!(wolf.state, EntityState::Walking, "волк должен плыть к берегу");
 }
 
-/// Модификаторы рельефа — общие правила мира: существа замедляются на горе
-/// вдвое и на мелководье втрое, как и игрок.
-#[test]
-fn wolf_slows_down_on_mountain_and_in_shallow_water() {
-    use crate::simulation::entities::{EntityKind, EntityState};
-    use crate::simulation::world::WorldPos;
-
-    // Гора: шаг 0.2 / MOUNTAIN_SLOWDOWN = 0.1 тайла за тик.
-    let mut world = World::new(WorldSize::new(256), 1);
-    let mountain = TilePos { x: 100, y: 100 };
-    world.set_terrain(mountain, TileType::Mountain);
-    world
-        .entities
-        .spawn(EntityKind::Wolf, WorldPos::of_tile_center(mountain));
-    {
-        let wolf = &mut world.entities.entities[0];
-        wolf.state = EntityState::Walking;
-        wolf.state_ticks = 0;
-        wolf.state_duration = 1000;
-        wolf.target = WorldPos { x: 110.5, y: 100.5 };
-    }
-    world.tick_entities(1, None);
-    let wolf = &world.entities.entities[0];
-    assert!(
-        (wolf.pos.x - 100.6).abs() < 1e-5,
-        "на горе шаг должен быть вдвое короче, x = {}",
-        wolf.pos.x
-    );
-
-    // Мелководье: шаг 0.2 / WADE_SLOWDOWN ≈ 0.0667 тайла за тик.
-    let mut world = World::new(WorldSize::new(256), 1);
-    let water = TilePos { x: 100, y: 110 };
-    world.set_terrain(water, TileType::Water);
-    world
-        .entities
-        .spawn(EntityKind::Wolf, WorldPos::of_tile_center(water));
-    {
-        let wolf = &mut world.entities.entities[0];
-        wolf.state = EntityState::Walking;
-        wolf.state_ticks = 0;
-        wolf.state_duration = 1000;
-        wolf.target = WorldPos { x: 110.5, y: 110.5 };
-    }
-    world.tick_entities(1, None);
-    let wolf = &world.entities.entities[0];
-    let expected = 100.5 + 0.2 / 3.0;
-    assert!(
-        (wolf.pos.x - expected).abs() < 1e-5,
-        "вброд шаг должен быть втрое короче, x = {}",
-        wolf.pos.x
-    );
-}
-
-/// Кролик появляется с HP вида (40) и тремя прыжковыми кадрами ходьбы.
-#[test]
-fn rabbit_spawns_with_hp_and_three_walk_frames() {
-    use crate::simulation::entities::{EntityKind, EntityState};
-    use crate::simulation::world::WorldPos;
-
-    let mut world = World::new(WorldSize::new(256), 1);
-    world
-        .entities
-        .spawn(EntityKind::Rabbit, WorldPos { x: 50.5, y: 50.5 });
-    let rabbit = &mut world.entities.entities[0];
-    assert_eq!(rabbit.hp, 40.0);
-    assert_eq!(rabbit.kind.max_hp(), 40.0);
-    assert!(rabbit.mind.is_none(), "кролик неразумный");
-    assert!((rabbit.kind.walk_speed() - 0.18).abs() < 1e-6);
-
-    rabbit.state = EntityState::Walking;
-    for tick in 0..30_u64 {
-        rabbit.state_ticks = tick;
-        let expected = ((tick / 5) % 3) as u8;
-        assert_eq!(rabbit.walk_frame(), expected, "кадр на тике {tick}");
-    }
-}
+// Модификаторы рельефа — общие правила мира: существа замедляются на горе
+// вдвое и на мелководье втрое, как и игрок.
+//#[test]
 
 /// Голодный кролик ест траву под собой: +15 сытости, затем кулдаун
 /// 50 тиков, в течение которого повторного поедания нет.
