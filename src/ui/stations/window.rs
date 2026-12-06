@@ -57,7 +57,7 @@ pub(crate) fn close_station_window(
     }
     if !roots.is_empty() {
         for e in &roots {
-            commands.entity(e).despawn();
+            commands.entity(e).try_despawn();
         }
     }
     // Сетка/инструменты не заполнены — обычный случай, выходим сразу.
@@ -141,8 +141,8 @@ fn spawn_station_window(commands: &mut Commands, station: &StationUi, font: &UiF
                         border: UiRect::all(Val::Px(1.0)),
                         ..default()
                     },
-                    BackgroundColor(style::background()),
-                    BorderColor::from(style::border()),
+                    BackgroundColor(style::BACKGROUND),
+                    BorderColor::from(style::BORDER),
                     crate::ui::BlocksWorldInput,
                     StationPanel,
                 ))
@@ -154,7 +154,7 @@ fn spawn_station_window(commands: &mut Commands, station: &StationUi, font: &UiF
                             font_size: 20.0.into(),
                             ..default()
                         },
-                        TextColor(style::text()),
+                        TextColor(style::TEXT),
                     ));
                     panel
                         .spawn(Node {
@@ -191,7 +191,7 @@ fn spawn_station_window(commands: &mut Commands, station: &StationUi, font: &UiF
 }
 
 /// Заголовок окна по виду станции.
-fn station_title(kind: ObjectKind) -> &'static str {
+pub(crate) fn station_title(kind: ObjectKind) -> &'static str {
     let Some(kind) = kind.building_kind() else {
         return "Станция";
     };

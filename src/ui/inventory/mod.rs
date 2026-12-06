@@ -219,7 +219,7 @@ fn toggle_inventory(
         station.open = false;
         station.selected = None;
         for e in &station_roots {
-            commands.entity(e).despawn();
+            commands.entity(e).try_despawn();
         }
         return;
     }

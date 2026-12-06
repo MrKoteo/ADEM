@@ -1,11 +1,14 @@
-//! Хотбар (строка слотов MISC) в режиме игрока: показывается внизу экрана
-//! по центру, как в Minecraft. Выбор слота — цифрами 1..8, Q/E циклически.
+//! Хотбар в режиме игрока: показывается внизу экрана по центру.
+//! Выбор слота — цифрами 1..8, Q/E циклически и колесом мыши.
 
+use bevy::input::mouse::{MouseScrollPixelsPerLine, MouseScrollUnit, MouseWheel};
 use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
 use bevy::picking::Pickable;
+use bevy::picking::hover::Hovered;
 use bevy::ui_widgets::TextInput;
 
+use crate::app::camera::zoom_modifier_pressed;
 use crate::app::settings::{ControlAction, Settings};
 use crate::app::state::{GameMode, GameState};
 use bevy::ui_widgets::Button;
@@ -19,12 +22,12 @@ use crate::ui::BlocksWorldInput;
 
 pub struct HotbarPlugin;
 
-/// Размеры слотов хотбара, px. На ~10% крупнее исходных (44/32/4):
-/// слот, иконка и зазор масштабируются вместе, счётчик стека — тоже.
-const SLOT_SIZE: f32 = 48.4;
-const ICON_SIZE: f32 = 35.2;
-const SLOT_GAP: f32 = 4.4;
-const COUNT_FONT_SIZE: f32 = 13.2;
+/// Размеры слотов хотбара, px.
+/// Слот, иконка и зазор масштабируются вместе, счётчик стека — тоже.
+const SLOT_SIZE: f32 = 52.0;
+const ICON_SIZE: f32 = 38.0;
+const SLOT_GAP: f32 = 3.0;
+const COUNT_FONT_SIZE: f32 = 14.0;
 
 impl Plugin for HotbarPlugin {
     fn build(&self, app: &mut App) {
@@ -34,6 +37,7 @@ impl Plugin for HotbarPlugin {
                 (
                     toggle_hotbar_visibility,
                     handle_hotbar_selection,
+                    handle_hotbar_wheel,
                     refresh_hotbar,
                 ),
             );
@@ -61,7 +65,7 @@ fn spawn_hotbar(mut commands: Commands, font: Res<UiFont>) {
                 position_type: PositionType::Absolute,
                 // Отступ от нижнего края — 5% высоты экрана (не фиксированные
                 // пиксели: положение держится при смене размера окна).
-                bottom: Val::Percent(4.0),
+                bottom: Val::Percent(3.0),
                 left: Val::Percent(0.0),
                 right: Val::Percent(0.0),
                 justify_content: JustifyContent::Center,
@@ -89,8 +93,9 @@ fn spawn_hotbar(mut commands: Commands, font: Res<UiFont>) {
                             border: UiRect::all(Val::Px(2.0)),
                             ..default()
                         },
-                        BackgroundColor(style::surface()),
-                        BorderColor::all(style::border()),
+                        BackgroundColor(style::SURFACE),
+                        BorderColor::all(style::BORDER),
+                        Hovered::default(),
                         HotbarSlot { index },
                         InvSlot { area: SlotArea::Misc, index },
                         BlocksWorldInput,
@@ -118,7 +123,7 @@ fn spawn_hotbar(mut commands: Commands, font: Res<UiFont>) {
                                 font_size: COUNT_FONT_SIZE.into(),
                                 ..default()
                             },
-                            TextColor(style::text()),
+                            TextColor(style::TEXT),
                             HotbarCount,
                         ));
                     });
@@ -210,6 +215,87 @@ fn handle_hotbar_selection(
     }
 }
 
+/// Колесо мыши листает слоты хотбара. Работает только в режиме игрока 
+/// и при закрытых окнах: Shift/Ctrl отдают колесо камере (зум),
+/// открытые инвентарь/станция/меню — своей прокрутке.
+fn handle_hotbar_wheel(
+    mut wheel: MessageReader<MouseWheel>,
+    keys: Res<ButtonInput<KeyCode>>,
+    pixels_per_line: Res<MouseScrollPixelsPerLine>,
+    mut pending_lines: Local<f32>,
+    mut state: ResMut<GameState>,
+    inv: Res<InventoryUi>,
+    station: Res<crate::ui::stations::StationUi>,
+    focus: Res<InputFocus>,
+    text_inputs: Query<(), With<TextInput>>,
+    capture: Res<crate::ui::pause_menu::BindingCapture>,
+) {
+    // Тачпады присылают прокрутку в пикселях — переводим в «щелчки» линий,
+    // чтобы одно движение пальца не пролистывало весь хотбар.
+    let pixels_per_line = (*pixels_per_line).max(f32::EPSILON);
+    let delta_lines: f32 = wheel
+        .read()
+        .map(|event| match event.unit {
+            MouseScrollUnit::Line => event.y,
+            MouseScrollUnit::Pixel => event.y / pixels_per_line,
+        })
+        .sum();
+    if state.mode != GameMode::Player {
+        *pending_lines = 0.0;
+        return;
+    }
+    if capture.0.is_some() || text_input_focused(&focus, &text_inputs) {
+        *pending_lines = 0.0;
+        return;
+    }
+    if zoom_modifier_pressed(&keys) {
+        *pending_lines = 0.0;
+        return;
+    }
+    if inv.open || station.open || state.active_menu.is_some() {
+        *pending_lines = 0.0;
+        return;
+    }
+    let steps = take_wheel_steps(&mut pending_lines, delta_lines);
+    if steps == 0 {
+        return;
+    }
+    let Some(p) = state.controlled_mind_mut() else {
+        return;
+    };
+    p.selected_slot = cycle_slot(p.selected_slot, steps);
+}
+
+/// Копит дробные «щелчки» между кадрами и возвращает сдвиг слотов, когда
+/// набрался целый: плавный тачпад присылает доли щелчка, одиночный щелчок
+/// колеса — сразу единицу. Остаток после срабатывания сбрасывается.
+fn take_wheel_steps(pending_lines: &mut f32, delta_lines: f32) -> i32 {
+    *pending_lines += delta_lines;
+    let steps = wheel_slot_steps(*pending_lines);
+    if steps != 0 {
+        *pending_lines = 0.0;
+    }
+    steps
+}
+
+/// Сколько слотов сдвигает прокрутка: целое число «щелчков» со знаком.
+/// Положительное колесо (вверх) — к предыдущему слоту. Прокрутка меньше
+/// половины щелчка выбор не меняет; за кадр — не больше полного круга.
+fn wheel_slot_steps(delta_lines: f32) -> i32 {
+    let steps = delta_lines.abs().round();
+    if steps < 1.0 {
+        return 0;
+    }
+    let steps = steps.min(MISC_SLOTS as f32) as i32;
+    -steps * delta_lines.signum() as i32
+}
+
+/// Слот по кругу: положительные `steps` — вправо, отрицательные — влево.
+fn cycle_slot(current: usize, steps: i32) -> usize {
+    let len = MISC_SLOTS as i32;
+    (current as i32 + steps).rem_euclid(len) as usize
+}
+
 fn refresh_hotbar(
     state: Res<GameState>,
     icons: Res<UiIcons>,
@@ -227,16 +313,16 @@ fn refresh_hotbar(
         let stack = p.inventory.items.get(slot.index).copied().flatten();
         let selected = p.selected_slot == slot.index;
         let want_border = if selected {
-            style::surface_active()
+            style::SURFACE_ACTIVE
         } else {
-            style::border()
+            style::BORDER
         };
         border.set_if_neq(BorderColor::all(want_border));
         // Пустые слоты чуть темнее.
         bg.set_if_neq(BackgroundColor(if stack.is_none() {
-            style::surface_disabled()
+            style::SURFACE_DISABLED
         } else {
-            style::surface()
+            style::SURFACE
         }));
         for child in children.iter() {
             if let Ok(mut image) = images.get_mut(child) {
@@ -263,3 +349,7 @@ fn refresh_hotbar(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/hotbar.rs"]
+mod tests;

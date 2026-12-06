@@ -140,8 +140,8 @@ fn spawn_bar(
                 border: UiRect::all(Val::Px(1.0)),
                 ..default()
             },
-            BackgroundColor(style::background()),
-            BorderColor::all(style::border()),
+            BackgroundColor(style::BACKGROUND),
+            BorderColor::all(style::BORDER),
         ))
         .with_children(|bar| {
             bar.spawn((
@@ -162,7 +162,7 @@ fn spawn_bar(
                 font_size: 14.0.into(),
                 ..default()
             },
-            TextColor(style::text()),
+            TextColor(style::TEXT),
             BarText { kind },
         ));
     });
@@ -282,8 +282,8 @@ fn spawn_ai_toggle(mut commands: Commands, font: Res<UiFont>) {
                     border: UiRect::all(Val::Px(1.0)),
                     ..default()
                 },
-                BackgroundColor(style::surface()),
-                BorderColor::all(style::border()),
+                BackgroundColor(style::SURFACE),
+                BorderColor::all(style::BORDER),
                 BlocksWorldInput,
                 ActivateOnPress,
                 AiToggleButton,
@@ -296,7 +296,7 @@ fn spawn_ai_toggle(mut commands: Commands, font: Res<UiFont>) {
                         font_size: 14.0.into(),
                         ..default()
                     },
-                    TextColor(style::text()),
+                    TextColor(style::TEXT),
                     AiToggleLabel,
                 ));
             });
@@ -346,15 +346,15 @@ fn refresh_ai_toggle(
     }
     for (mut background, mut border, pressed) in &mut buttons {
         let want_bg = if pressed {
-            style::surface_active()
+            style::SURFACE_ACTIVE
         } else {
-            style::surface()
+            style::SURFACE
         };
         background.set_if_neq(BackgroundColor(want_bg));
         let want_border = if state.controlled_ai {
-            style::surface_active()
+            style::SURFACE_ACTIVE
         } else {
-            style::border()
+            style::BORDER
         };
         border.set_if_neq(BorderColor::all(want_border));
     }

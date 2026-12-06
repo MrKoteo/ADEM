@@ -494,7 +494,22 @@ impl CraftRecipe {
                 .is_some_and(|index| known.has(index))
         })
     }
-
+    /// Неизученные требования рецепта компактным набором индексов.
+    /// Используется тултипом: по нему показываются только недостающие
+    /// технологии и он же служит ключом перестройки тултипа.
+    pub fn missing_knowledge(
+        &self,
+        known: &KnowledgeSet,
+        catalog: &KnowledgeCatalog,
+    ) -> KnowledgeSet {
+        let mut missing = KnowledgeSet::new();
+        for id in &self.knowledge {
+            if let Some(index) = catalog.index_of(id) && !known.has(index) {
+                missing.insert(index);
+            }
+        }
+        missing
+    }
     /// Стоимость рецепта без инструментов.
     pub fn cost(&self) -> &[(ItemKind, u32)] {
         &self.cost

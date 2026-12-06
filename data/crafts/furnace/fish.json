@@ -1,6 +1,9 @@
 {
   "id": "fish_cooked",
   "parent": ["furnace", "campfire"],
+  "knowledge": [
+    "fire_control"
+  ],
   "input": { "item": "fish_raw", "count": 1 },
   "result": { "item": "fish_cooked", "count": 1 }
 }

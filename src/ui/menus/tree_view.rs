@@ -552,7 +552,7 @@ pub(crate) fn spawn_tree(
                     font_size: 26.0.into(),
                     ..default()
                 },
-                TextColor(style::text()),
+                TextColor(style::TEXT),
                 Node {
                     position_type: PositionType::Absolute,
                     top: Val::Px(12.0),
@@ -567,7 +567,7 @@ pub(crate) fn spawn_tree(
                     font_size: 13.0.into(),
                     ..default()
                 },
-                TextColor(style::text_dim()),
+                TextColor(style::TEXT_DIM),
                 Node {
                     position_type: PositionType::Absolute,
                     top: Val::Px(46.0),
@@ -583,7 +583,7 @@ pub(crate) fn spawn_tree(
                         font_size: 16.0.into(),
                         ..default()
                     },
-                    TextColor(style::text_dim()),
+                    TextColor(style::TEXT_DIM),
                     Node {
                         position_type: PositionType::Absolute,
                         top: Val::Px(80.0),
@@ -674,7 +674,7 @@ fn spawn_card(
                 ..default()
             },
             BackgroundColor(Color::srgba(0.16, 0.17, 0.20, 0.95)),
-            BorderColor::all(style::border()),
+            BorderColor::all(style::BORDER),
             Button,
             KnowledgeCard {
                 id: entry.id.clone(),
@@ -692,7 +692,7 @@ fn spawn_card(
                     font_size: 17.0.into(),
                     ..default()
                 },
-                TextColor(style::text()),
+                TextColor(style::TEXT),
                 CardTitle { base: 17.0 },
             ));
             card.spawn((
@@ -706,7 +706,7 @@ fn spawn_card(
                     font_size: 12.0.into(),
                     ..default()
                 },
-                TextColor(style::text_dim()),
+                TextColor(style::TEXT_DIM),
                 CardEra { base: 12.0 },
             ));
             card.spawn((
@@ -716,7 +716,7 @@ fn spawn_card(
                     font_size: 12.0.into(),
                     ..default()
                 },
-                TextColor(style::text_dim()),
+                TextColor(style::TEXT_DIM),
                 CardDesc { base: 12.0 },
                 KnowledgeStatus {
                     id: entry.id.clone(),
@@ -730,7 +730,7 @@ fn spawn_card(
                         font_size: 12.0.into(),
                         ..default()
                     },
-                    TextColor(style::text_dim()),
+                    TextColor(style::TEXT_DIM),
                     CardDesc { base: 12.0 },
                 ));
             }
@@ -945,7 +945,7 @@ pub(crate) fn refresh_knowledge_cards(
             continue;
         };
         let (want_text, want_color) = match mind {
-            None => ("нет управляемого человека".to_string(), style::text_dim()),
+            None => ("нет управляемого человека".to_string(), style::TEXT_DIM),
             Some(mind) if mind.knowledge.has(index) => {
                 ("изучено".to_string(), Color::srgb(0.55, 0.82, 0.58))
             }
@@ -960,9 +960,9 @@ pub(crate) fn refresh_knowledge_cards(
                 )
             }
             Some(mind) if world.knowledge.requirements_met(index, &mind.knowledge) => {
-                ("доступно · нажмите, чтобы изучать".to_string(), style::text())
+                ("доступно · нажмите, чтобы изучать".to_string(), style::TEXT)
             }
-            Some(_) => ("нужны предпосылки".to_string(), style::text_dim()),
+            Some(_) => ("нужны предпосылки".to_string(), style::TEXT_DIM),
         };
         set_text_if_neq(text, &want_text);
         if color.0 != want_color {

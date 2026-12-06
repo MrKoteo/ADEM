@@ -64,8 +64,11 @@ fn recipe_knowledge_is_all_or_nothing() {
     assert!(!recipe.knowledge_satisfied(&known, &catalog));
 
     let index = catalog.index_of("stone_tools").unwrap();
+    let missing = recipe.missing_knowledge(&known, &catalog);
+    assert!(missing.has(index), "недостающее знание попадает в набор");
     known.insert(index);
     assert!(recipe.knowledge_satisfied(&known, &catalog));
+    assert!(recipe.missing_knowledge(&known, &catalog).is_empty());
 
     // Неизвестный id трактуется как невыполнимое требование.
     known.clear();

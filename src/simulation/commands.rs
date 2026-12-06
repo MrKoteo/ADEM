@@ -102,12 +102,16 @@ pub enum Command {
         to: (u8, u8),
         count: u8,
     },
-    /// Действие игрока: съесть предмет из выбранного слота хотбара
-    /// (ПКМ с едой в руке). Не еда в руке — команда игнорируется.
+    /// Инструмент «бога» (окно инспектора постройки): перенос стека между
+    /// слотами контейнера станции. Правила слотов проверяет `containers::can_put_into`.
+    ContainerMoveItem { pos: TilePos, from: usize, to: usize },
+    /// Инструмент «бога» (окно инспектора постройки): выбросить стек из
+    /// слота контейнера на землю под постройкой.
+    ContainerDropItem { pos: TilePos, from: usize },
+    /// Действие игрока: съесть еду из выбранного слота хотбара.
     PlayerEat,
     /// Инструмент «бога» (окно инспектора): перенос стека внутри
-    /// инвентаря существа. Правила слотов — `Inventory::transfer`
-    /// (слияние/обмен/мусорка).
+    /// инвентаря существа. Правила слотов — `Inventory::transfer`.
     EntityMoveItem { id: u64, from: SlotRef, to: SlotRef },
     /// Инструмент «бога» (окно инспектора): выбросить стек из слота
     /// существа на землю под ним (дроп-сущностью с разбросом).
@@ -389,6 +393,43 @@ impl CommandQueue {
                         containers::wake_station(world, sched, tick, book, pos);
                     }
                 }
+                Command::ContainerMoveItem { pos, from, to } => {
+                    if !in_bounds(world, pos) {
+                        continue;
+                    }
+                    if container_move_item(world, pos, from, to) {
+                        // Слоты изменились: декор (состояние печи) и поджиг.
+                        dirty.decor(pos);
+                        containers::wake_station(world, sched, tick, book, pos);
+                    }
+                }
+                Command::ContainerDropItem { pos, from } => {
+                    if !in_bounds(world, pos) {
+                        continue;
+                    }
+                    let Some(kind) = world.object_at(pos).map(|o| o.kind) else {
+                        continue;
+                    };
+                    // Снимок входов до изъятия: выброс входа сбрасывает готовку.
+                    let inputs_before = containers::container_at(world, pos)
+                        .map(|c| containers::input_snapshot(kind, c))
+                        .unwrap_or_default();
+                    let Some(stack) = containers::container_at_mut(world, pos)
+                        .and_then(|c| c.take(from))
+                    else {
+                        continue;
+                    };
+                    if let Some(container) = containers::container_at_mut(world, pos) {
+                        containers::reset_cooking_if_inputs_changed(kind, container, &inputs_before);
+                    }
+                    world.item_entities.drop_stack(
+                        world.seed,
+                        WorldPos::of_tile_center(pos),
+                        stack,
+                        tick,
+                    );
+                    dirty.decor(pos);
+                }
                 Command::PlayerThrowSpear { target } => {
                     let Some(actor) = actor else { continue };
                     let Some(origin) = actions::pos_of(world, actor) else { continue };
@@ -397,8 +438,7 @@ impl CommandQueue {
                             let slot = m.selected_slot.min(MISC_SLOTS - 1);
                             m.inventory.items[slot].map(|stack| (slot, stack))
                         });
-                    // Бросается копьё из руки: пустой слот или другой предмет
-                    // — команда бессмысленна.
+                    // Бросается копьё из руки: пустой слот или другой предмет — команда бессмысленна.
                     let Some((slot, _)) = slot.filter(|(_, stack)| stack.kind == ItemKind::SpearPrimal)
                     else {
                         continue;
@@ -758,6 +798,84 @@ fn station_move_item(
         }
     }
     changed
+}
+
+/// Перенос стека между слотами контейнера станции (команда
+/// `ContainerMoveItem`, инспектор постройки). Не требует существа.
+/// Целевой слот занят тем же видом — доливает до предела стака; другим —
+/// меняет местами, если предмет источника допустим в целевом слоте и
+/// наоборот. `true` — содержимое изменилось.
+fn container_move_item(world: &mut World, pos: TilePos, from: usize, to: usize) -> bool {
+    if from == to {
+        return false;
+    }
+    let Some(kind) = world.object_at(pos).map(|o| o.kind) else {
+        return false;
+    };
+    // Читаем источник/цель и снимок входов до мутации.
+    let (source, target, inputs_before) = {
+        let Some(container) = containers::container_at(world, pos) else {
+            return false;
+        };
+        let Some(source) = container.get(from) else {
+            return false;
+        };
+        (
+            source,
+            container.get(to),
+            containers::input_snapshot(kind, container),
+        )
+    };
+    let Some(container) = containers::container_at_mut(world, pos) else {
+        return false;
+    };
+    match target {
+        None => {
+            if !containers::can_put_into(kind, to, source.kind) {
+                return false;
+            }
+            container.put(to, source);
+            container.take(from);
+        }
+        Some(existing) if existing.kind == source.kind => {
+            if !containers::can_put_into(kind, to, source.kind) {
+                return false;
+            }
+            let free = existing.kind.max_stack().saturating_sub(existing.count);
+            let moved = free.min(source.count);
+            if moved == 0 {
+                return false;
+            }
+            let mut merged = existing;
+            merged.count += moved;
+            container.replace(to, merged);
+            let left = source.count - moved;
+            if left > 0 {
+                container.replace(
+                    from,
+                    ItemStack {
+                        kind: source.kind,
+                        count: left,
+                    },
+                );
+            } else {
+                container.take(from);
+            }
+        }
+        Some(existing) => {
+            // Обмен: предметы должны подходить в оба слота.
+            if !containers::can_put_into(kind, to, source.kind)
+                || !containers::can_put_into(kind, from, existing.kind)
+            {
+                return false;
+            }
+            container.replace(from, existing);
+            container.replace(to, source);
+        }
+    }
+    // Вход изменился — прогресс жарки сбрасывается; поджиг сделает `wake_station` вызывающей стороны.
+    containers::reset_cooking_if_inputs_changed(kind, container, &inputs_before);
+    true
 }
 
 /// Кладёт стек предметов на тайл: в пустой — целиком, в стек того же вида —

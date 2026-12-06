@@ -24,6 +24,7 @@ use crate::app::state::{GameState, MenuKind};
 use crate::simulation::save::SaveHeader;
 use crate::simulation::GameClock;
 use crate::ui::UiFont;
+use crate::ui::building_inspector::BuildingInspectorUi;
 use crate::ui::construction::{ConstructionRoot, ConstructionUi};
 use crate::ui::inventory::{InventoryRoot, InventoryUi};
 use crate::ui::settings_window::{
@@ -169,6 +170,7 @@ fn handle_escape(
     mut inventory: ResMut<InventoryUi>,
     mut station: ResMut<crate::ui::stations::StationUi>,
     mut selection: ResMut<crate::app::state::EditorSelection>,
+    mut building: ResMut<BuildingInspectorUi>,
     mut construction: ResMut<ConstructionUi>,
     capture: Res<BindingCapture>,
     focus: Res<InputFocus>,
@@ -209,6 +211,11 @@ fn handle_escape(
         selection.selected = None;
         return;
     }
+    // Окно инспектора постройки — тот же второй слой.
+    if building.open.is_some() {
+        building.open = None;
+        return;
+    }
 
     // Окно станции — второй слой: ESC закрывает его, а не открывает меню
     // (содержимое сетки вернёт close_station_window).
@@ -216,7 +223,7 @@ fn handle_escape(
         station.open = false;
         station.selected = None;
         for e in &station_roots {
-            commands.entity(e).despawn();
+            commands.entity(e).try_despawn();
         }
         return;
     }
@@ -419,13 +426,13 @@ fn update_menu_button_visuals(
     mut binds: Query<(&mut BackgroundColor, &Hovered, &mut Outline, &BindButton)>,
 ) {
     for (mut bg, hovered, mut outline) in &mut menu {
-        apply_highlight(&mut bg, &mut outline, style::surface(), hovered.get());
+        apply_highlight(&mut bg, &mut outline, style::SURFACE, hovered.get());
     }
     for (mut bg, hovered, mut outline, bind) in &mut binds {
         let base = if capture.0 == Some(bind.0) {
-            style::surface_capture()
+            style::SURFACE_CAPTURE
         } else {
-            style::surface()
+            style::SURFACE
         };
         apply_highlight(&mut bg, &mut outline, base, hovered.get());
     }
@@ -438,12 +445,12 @@ fn apply_highlight(
     base: Color,
     hovered: bool,
 ) {
-    let want_bg = if hovered { style::surface_hover() } else { base };
+    let want_bg = if hovered { style::SURFACE_HOVER } else { base };
     if bg.0 != want_bg {
         bg.0 = want_bg;
     }
     let want_outline = if hovered {
-        style::surface_active()
+        style::SURFACE_ACTIVE
     } else {
         Color::NONE
     };
@@ -547,7 +554,7 @@ fn spawn_pause_menu(
                 row_gap: Val::Px(14.0),
                 ..default()
             },
-            BackgroundColor(style::overlay_strong()),
+            BackgroundColor(style::OVERLAY),
             PauseMenuRoot,
             // Оверлей на весь экран: карта позади меню не реагирует на клики.
             BlocksWorldInput,
@@ -560,7 +567,7 @@ fn spawn_pause_menu(
                     font_size: 26.0.into(),
                     ..default()
                 },
-                TextColor(style::text()),
+                TextColor(style::TEXT),
             ));
 
             overlay
@@ -585,7 +592,7 @@ fn spawn_pause_menu(
                     font_size: 13.0.into(),
                     ..default()
                 },
-                TextColor(style::text_dim()),
+                TextColor(style::TEXT_DIM),
             ));
         });
 }
@@ -630,11 +637,11 @@ pub(crate) fn slot_label(slot: u8, info: Option<&SaveHeader>) -> String {
 
 /// Корень меню: игровые действия.
 fn build_root(parent: &mut ChildSpawnerCommands, fonts: &MenuFonts) {
-    action_button(parent, fonts, "Продолжить игру", MenuAction::Continue, style::text());
-    action_button(parent, fonts, "Настройки", MenuAction::OpenSettings, style::text());
-    action_button(parent, fonts, "Сохранить игру", MenuAction::OpenSaveSlots, style::text());
-    action_button(parent, fonts, "Загрузить игру", MenuAction::OpenLoadSlots, style::text());
-    action_button(parent, fonts, "Выйти из игры", MenuAction::Quit, style::danger());
+    action_button(parent, fonts, "Продолжить игру", MenuAction::Continue, style::TEXT);
+    action_button(parent, fonts, "Настройки", MenuAction::OpenSettings, style::TEXT);
+    action_button(parent, fonts, "Сохранить игру", MenuAction::OpenSaveSlots, style::TEXT);
+    action_button(parent, fonts, "Загрузить игру", MenuAction::OpenLoadSlots, style::TEXT);
+    action_button(parent, fonts, "Выйти из игры", MenuAction::Quit, style::RED);
 }
 
 /// Экран выбора слота: 4 кнопки с датами, статус и «Назад».
@@ -657,11 +664,11 @@ fn build_slot_picker(parent: &mut ChildSpawnerCommands, fonts: &MenuFonts, save_
             font_size: 13.0.into(),
             ..default()
         },
-        TextColor(style::text_dim()),
+        TextColor(style::TEXT_DIM),
         SaveStatusText,
     ));
 
-    action_button(parent, fonts, "Назад", MenuAction::BackToRoot, style::text());
+    action_button(parent, fonts, "Назад", MenuAction::BackToRoot, style::TEXT);
 }
 
 /// Кнопка слота с маркером на подписи: после записи подпись обновляется
@@ -684,8 +691,8 @@ fn slot_button(
                 border: UiRect::all(Val::Px(1.0)),
                 ..default()
             },
-            BackgroundColor(style::surface()),
-            BorderColor::all(style::border()),
+            BackgroundColor(style::SURFACE),
+            BorderColor::all(style::BORDER),
             Outline::new(Val::Px(2.0), Val::Px(0.0), Color::NONE),
             MenuButton(action),
         ))
@@ -697,7 +704,7 @@ fn slot_button(
                     font_size: 16.0.into(),
                     ..default()
                 },
-                TextColor(style::text()),
+                TextColor(style::TEXT),
                 SlotLabel(slot),
             ));
         });
@@ -723,8 +730,8 @@ pub(crate) fn action_button(
                 border: UiRect::all(Val::Px(1.0)),
                 ..default()
             },
-            BackgroundColor(style::surface()),
-            BorderColor::all(style::border()),
+            BackgroundColor(style::SURFACE),
+            BorderColor::all(style::BORDER),
             // Обводка подсветки: висит всегда с NONE, цвет ставит
             // система подсветки (вне layout — соседей не раздвигает).
             Outline::new(Val::Px(2.0), Val::Px(0.0), Color::NONE),

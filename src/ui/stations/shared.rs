@@ -74,8 +74,8 @@ pub(crate) fn spawn_addressed_slot<M: Component + Default>(
             border: UiRect::all(Val::Px(1.0)),
             ..default()
         },
-        BackgroundColor(style::surface()),
-        BorderColor::all(style::border()),
+        BackgroundColor(style::SURFACE),
+        BorderColor::all(style::BORDER),
         Hovered::default(),
         M::default(),
         SlotIndex(index),
@@ -96,7 +96,7 @@ pub(crate) fn spawn_addressed_slot<M: Component + Default>(
                 font_size: 12.0.into(),
                 ..default()
             },
-            TextColor(style::text()),
+            TextColor(style::TEXT),
             StationSlotCount,
         ));
     });
@@ -124,7 +124,7 @@ pub(crate) fn spawn_player_misc(panel: &mut ChildSpawnerCommands, font: &UiFont)
                     font_size: 13.0.into(),
                     ..default()
                 },
-                TextColor(style::text_dim()),
+                TextColor(style::TEXT_DIM),
             ));
             block
                 .spawn(Node {
@@ -315,9 +315,9 @@ pub(crate) fn paint_slot(
     selected: bool,
 ) {
     let want_border = BorderColor::all(if selected {
-        style::surface_active()
+        style::SURFACE_ACTIVE
     } else {
-        style::border()
+        style::BORDER
     });
     if **border != want_border {
         **border = want_border;

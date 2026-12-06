@@ -47,7 +47,7 @@ pub(crate) fn spawn_world_fields(
                     font_size: 14.0.into(),
                     ..default()
                 },
-                TextColor(style::text()),
+                TextColor(style::TEXT),
                 WorldSizeLabel,
             ));
 
@@ -60,8 +60,8 @@ pub(crate) fn spawn_world_fields(
                     border: UiRect::all(Val::Px(1.0)),
                     ..default()
                 },
-                BackgroundColor(style::surface()),
-                BorderColor::from(style::border()),
+                BackgroundColor(style::SURFACE),
+                BorderColor::from(style::BORDER),
                 editable,
                 EditableTextFilter::new(|c| c.is_ascii_digit()),
                 TextLayout::no_wrap(),
@@ -73,7 +73,7 @@ pub(crate) fn spawn_world_fields(
                     font_size: 14.0.into(),
                     ..default()
                 },
-                TextColor(style::text()),
+                TextColor(style::TEXT),
                 WorldSizeInput,
             ));
         });
@@ -86,7 +86,7 @@ pub(crate) fn spawn_world_fields(
                     font_size: 14.0.into(),
                     ..default()
                 },
-                TextColor(style::text()),
+                TextColor(style::TEXT),
                 WorldSeedLabel,
             ));
 
@@ -99,8 +99,8 @@ pub(crate) fn spawn_world_fields(
                     border: UiRect::all(Val::Px(1.0)),
                     ..default()
                 },
-                BackgroundColor(style::surface()),
-                BorderColor::from(style::border()),
+                BackgroundColor(style::SURFACE),
+                BorderColor::from(style::BORDER),
                 editable,
                 EditableTextFilter::new(|c| c.is_ascii_digit()),
                 TextLayout::no_wrap(),
@@ -112,7 +112,7 @@ pub(crate) fn spawn_world_fields(
                     font_size: 14.0.into(),
                     ..default()
                 },
-                TextColor(style::text()),
+                TextColor(style::TEXT),
                 WorldSeedInput,
             ));
         });

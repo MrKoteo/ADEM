@@ -52,7 +52,7 @@ fn spawn_fps_text(mut commands: Commands, font: Res<UiFont>) {
             padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
             ..default()
         },
-        BackgroundColor(style::background()),
+        BackgroundColor(style::BACKGROUND),
         children![(
             Text::new("FPS: --"),
             TextFont {
@@ -60,7 +60,7 @@ fn spawn_fps_text(mut commands: Commands, font: Res<UiFont>) {
                 font_size: 14.0.into(),
                 ..default()
             },
-            TextColor(style::text()),
+            TextColor(style::TEXT),
             FpsText,
         )],
     ));

@@ -1,7 +1,7 @@
 //! Творческое меню (клавиша I): плитки всех существующих предметов.
 //! Клик по плитке — полный стак предмета в инвентарь игрока. Меню доступно
-//! в обоих режимах, пока существо игрока существует («припаркованное»
-//! в наблюдателе тоже подходит — инвентарь у него общий).
+//! в обоих режимах: в наблюдателе его можно открыть для просмотра контента
+//! и выдача предметов не работает — инвентаря у наблюдателя нет.
 //!
 //! Окно модальное (через `MenuKind::Creative`): ESC закрывает его той же
 //! цепочкой, что и остальные меню; T/Y при открытом творческом переключают
@@ -101,7 +101,7 @@ pub(crate) struct CreativePanel;
 
 /// Тоггл окна по бинду «Творческое меню» (по умолчанию I). Пока фокус
 /// в текстовом поле, идёт захват бинда или открыт пауз-меню — не срабатывает.
-/// Требует существующего игрока: класть предметы некуда, если существа нет.
+/// В наблюдателе меню открывается только для просмотра.
 fn toggle_creative(
     mut commands: Commands,
     keys: Res<ButtonInput<KeyCode>>,
@@ -138,10 +138,6 @@ fn toggle_creative(
             commands.entity(e).despawn();
         }
         state.active_menu = None;
-        return;
-    }
-    // Без разумного существа меню бесполезно: выдавать предметы некому.
-    if state.controlled_mind().is_none() {
         return;
     }
 
@@ -186,8 +182,8 @@ fn spawn_creative(commands: &mut Commands, font: &UiFont, icons: &UiIcons, names
                         height: Val::Percent(79.0),
                         ..default()
                     },
-                    BackgroundColor(style::background()),
-                    BorderColor::from(style::border()),
+                    BackgroundColor(style::BACKGROUND),
+                    BorderColor::from(style::BORDER),
                     BlocksWorldInput,
                     CreativePanel,
                 ))
@@ -199,7 +195,7 @@ fn spawn_creative(commands: &mut Commands, font: &UiFont, icons: &UiIcons, names
                             font_size: 20.0.into(),
                             ..default()
                         },
-                        TextColor(style::text()),
+                        TextColor(style::TEXT),
                     ));
                     // Строка поиска: плитки фильтруются по названию предмета.
                     panel.spawn((
@@ -209,8 +205,8 @@ fn spawn_creative(commands: &mut Commands, font: &UiFont, icons: &UiIcons, names
                             border: UiRect::all(Val::Px(1.0)),
                             ..default()
                         },
-                        BackgroundColor(style::surface()),
-                        BorderColor::from(style::border()),
+                        BackgroundColor(style::SURFACE),
+                        BorderColor::from(style::BORDER),
                         EditableText::new(String::new()),
                         TextLayout::no_wrap(),
                         TextCursorStyle::default(),
@@ -221,7 +217,7 @@ fn spawn_creative(commands: &mut Commands, font: &UiFont, icons: &UiIcons, names
                             font_size: 14.0.into(),
                             ..default()
                         },
-                        TextColor(style::text()),
+                        TextColor(style::TEXT),
                         CreativeSearch,
                     ));
                     panel
@@ -397,8 +393,8 @@ fn spawn_tile(
             border: UiRect::all(Val::Px(1.0)),
             ..default()
         },
-        BackgroundColor(style::surface()),
-        BorderColor::all(style::border()),
+        BackgroundColor(style::SURFACE),
+        BorderColor::all(style::BORDER),
         Hovered::default(),
         CreativeTile { kind },
     ))
@@ -428,7 +424,7 @@ fn spawn_tile(
                 font_size: 12.0.into(),
                 ..default()
             },
-            TextColor(style::text()),
+            TextColor(style::TEXT),
         ));
     });
 }

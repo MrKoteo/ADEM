@@ -220,8 +220,8 @@ fn spawn_inspector_window(commands: &mut Commands, entity: &SimEntity, font: &Ui
                         border: UiRect::all(Val::Px(1.0)),
                         ..default()
                     },
-                    BackgroundColor(style::background()),
-                    BorderColor::from(style::border()),
+                    BackgroundColor(style::BACKGROUND),
+                    BorderColor::from(style::BORDER),
                     BlocksWorldInput,
                     InspectorPanel,
                 ))
@@ -233,7 +233,7 @@ fn spawn_inspector_window(commands: &mut Commands, entity: &SimEntity, font: &Ui
                             font_size: 20.0.into(),
                             ..default()
                         },
-                        TextColor(style::text()),
+                        TextColor(style::TEXT),
                     ));
                     // Пол и возраст: случайные при спавне параметры особи.
                     panel.spawn((
@@ -248,7 +248,7 @@ fn spawn_inspector_window(commands: &mut Commands, entity: &SimEntity, font: &Ui
                             font_size: 13.0.into(),
                             ..default()
                         },
-                        TextColor(style::text_dim()),
+                        TextColor(style::TEXT_DIM),
                     ));
                     if let Some(mind) = entity.mind.as_ref() {
                         panel
@@ -259,8 +259,8 @@ fn spawn_inspector_window(commands: &mut Commands, entity: &SimEntity, font: &Ui
                                     border: UiRect::all(Val::Px(1.0)),
                                     ..default()
                                 },
-                                BackgroundColor(style::surface()),
-                                BorderColor::all(style::border()),
+                                BackgroundColor(style::SURFACE),
+                                BorderColor::all(style::BORDER),
                                 InspectorRoleButton { id: entity.id },
                             ))
                             .with_children(|button| {
@@ -274,7 +274,7 @@ fn spawn_inspector_window(commands: &mut Commands, entity: &SimEntity, font: &Ui
                                         font_size: 13.0.into(),
                                         ..default()
                                     },
-                                    TextColor(style::text()),
+                                    TextColor(style::TEXT),
                                     InspectorRoleText,
                                 ));
                             });
@@ -285,7 +285,7 @@ fn spawn_inspector_window(commands: &mut Commands, entity: &SimEntity, font: &Ui
                                 font_size: 12.0.into(),
                                 ..default()
                             },
-                            TextColor(style::text_dim()),
+                            TextColor(style::TEXT_DIM),
                             InspectorKnowledgeText,
                         ));
                     }
@@ -329,7 +329,7 @@ fn spawn_inspector_window(commands: &mut Commands, entity: &SimEntity, font: &Ui
                                             font_size: 13.0.into(),
                                             ..default()
                                         },
-                                        TextColor(style::text_dim()),
+                                        TextColor(style::TEXT_DIM),
                                     ));
                                     block
                                         .spawn(Node {
@@ -366,8 +366,8 @@ fn spawn_inspector_slot(
             border: UiRect::all(Val::Px(1.0)),
             ..default()
         },
-        BackgroundColor(style::surface()),
-        BorderColor::all(style::border()),
+        BackgroundColor(style::SURFACE),
+        BorderColor::all(style::BORDER),
         Hovered::default(),
         InspectorSlot { area, index },
     ))
@@ -387,7 +387,7 @@ fn spawn_inspector_slot(
                 font_size: 12.0.into(),
                 ..default()
             },
-            TextColor(style::text()),
+            TextColor(style::TEXT),
             InspectorSlotCount,
         ));
     });
@@ -421,8 +421,8 @@ fn spawn_bar(
                     border: UiRect::all(Val::Px(1.0)),
                     ..default()
                 },
-                BackgroundColor(style::surface()),
-                BorderColor::all(style::border()),
+                BackgroundColor(style::SURFACE),
+                BorderColor::all(style::BORDER),
             ))
             .with_children(|bar| {
                 bar.spawn((
@@ -442,7 +442,7 @@ fn spawn_bar(
                     font_size: 12.0.into(),
                     ..default()
                 },
-                TextColor(style::text_dim()),
+                TextColor(style::TEXT_DIM),
             ));
         });
 }
@@ -612,7 +612,7 @@ fn refresh_inspector(
             .mind
             .as_ref()
             .and_then(|m| m.inventory.get(SlotRef { area: slot.area, index: slot.index }));
-        let want_border = BorderColor::all(style::border());
+        let want_border = BorderColor::all(style::BORDER);
         if *border != want_border {
             *border = want_border;
         }

@@ -82,7 +82,7 @@ pub(crate) fn spawn_container_slots(
             containers::FURNACE_OUTPUT,
             &containers::FURNACE_WASTE[..],
             "Вход",
-            "Топливо",
+            "",
         ),
         ObjectKind::Building(BuildingKind::BlastFurnace) => (
             &containers::BLAST_INPUT[..],
@@ -97,7 +97,7 @@ pub(crate) fn spawn_container_slots(
             &[][..],
             containers::CAMPFIRE_OUTPUT,
             &[][..],
-            "Готовить",
+            "Вход",
             "",
         ),
         _ => return,
@@ -166,7 +166,7 @@ pub(crate) fn spawn_container_slots(
                                 font_size: 12.0.into(),
                                 ..default()
                             },
-                            TextColor(style::text_dim()),
+                            TextColor(style::TEXT_DIM),
                         ));
                         for &index in waste {
                             spawn_station_slot(row, index, font, "");
@@ -186,8 +186,8 @@ fn spawn_furnace_arrow(row: &mut ChildSpawnerCommands) {
             border: UiRect::all(Val::Px(1.0)),
             ..default()
         },
-        BorderColor::all(style::border()),
-        BackgroundColor(style::surface()),
+        BorderColor::all(style::BORDER),
+        BackgroundColor(style::SURFACE),
     ))
     .with_children(|arrow| {
         arrow.spawn((
@@ -199,7 +199,7 @@ fn spawn_furnace_arrow(row: &mut ChildSpawnerCommands) {
                 width: Val::Percent(0.0),
                 ..default()
             },
-            BackgroundColor(style::text_dim()),
+            BackgroundColor(style::TEXT_DIM),
             FurnaceArrowFill,
         ));
     });
@@ -227,8 +227,8 @@ fn spawn_station_slot_sized(
             border: UiRect::all(Val::Px(1.0)),
             ..default()
         },
-        BackgroundColor(style::surface()),
-        BorderColor::all(style::border()),
+        BackgroundColor(style::SURFACE),
+        BorderColor::all(style::BORDER),
         Hovered::default(),
         StationSlot { index },
     ));
@@ -250,7 +250,7 @@ fn spawn_station_slot_sized(
                     font_size: 10.0.into(),
                     ..default()
                 },
-                TextColor(style::text_dim()),
+                TextColor(style::TEXT_DIM),
             ));
         }
         slot.spawn((ImageNode::default(), Node::default()))
@@ -268,7 +268,7 @@ fn spawn_station_slot_sized(
                 font_size: 12.0.into(),
                 ..default()
             },
-            TextColor(style::text()),
+            TextColor(style::TEXT),
             StationSlotCount,
         ));
     });
@@ -286,8 +286,8 @@ fn spawn_station_slot(row: &mut ChildSpawnerCommands, index: usize, font: &UiFon
             border: UiRect::all(Val::Px(1.0)),
             ..default()
         },
-        BackgroundColor(style::surface()),
-        BorderColor::all(style::border()),
+        BackgroundColor(style::SURFACE),
+        BorderColor::all(style::BORDER),
         Hovered::default(),
         StationSlot { index },
     ))
@@ -306,7 +306,7 @@ fn spawn_station_slot(row: &mut ChildSpawnerCommands, index: usize, font: &UiFon
                     font_size: 10.0.into(),
                     ..default()
                 },
-                TextColor(style::text_dim()),
+                TextColor(style::TEXT_DIM),
             ));
         }
         slot.spawn((ImageNode::default(), Node::default()))
@@ -324,7 +324,7 @@ fn spawn_station_slot(row: &mut ChildSpawnerCommands, index: usize, font: &UiFon
                 font_size: 12.0.into(),
                 ..default()
             },
-            TextColor(style::text()),
+            TextColor(style::TEXT),
             StationSlotCount,
         ));
     });
@@ -342,9 +342,23 @@ pub(crate) fn refresh_furnace_indicators(
     if !station.open {
         return;
     }
-    let (Some(kind), Some(pos), Some(world)) =
-        (station.kind, station.pos, state.world.as_ref())
-    else {
+    let (Some(kind), Some(pos)) = (station.kind, station.pos) else {
+        return;
+    };
+    refresh_indicators(kind, pos, &state, &clock, &mut flames, &mut arrow_fills);
+}
+
+/// Общая перерисовка индикаторов печи по контейнеру на тайле: окно станции
+/// игрока и инспектор постройки в наблюдателе используют одни компоненты.
+pub(crate) fn refresh_indicators(
+    kind: ObjectKind,
+    pos: crate::simulation::TilePos,
+    state: &GameState,
+    clock: &ClockRes,
+    flames: &mut Query<(&mut BackgroundColor, &FurnaceFlame)>,
+    arrow_fills: &mut Query<(&mut Node, &FurnaceArrowFill)>,
+) {
+    let Some(world) = state.world.as_ref() else {
         return;
     };
     let now = clock.0.tick;
@@ -387,13 +401,13 @@ pub(crate) fn refresh_furnace_indicators(
         _ => 0.0,
     };
     let want_flame = flame_color(lit, fuel_fraction.clamp(0.0, 1.0));
-    for (mut bg, _) in &mut flames {
+    for (mut bg, _) in flames.iter_mut() {
         if **bg != want_flame {
             **bg = want_flame;
         }
     }
     let want_fill = arrow_fraction(container);
-    for (mut node, _) in &mut arrow_fills {
+    for (mut node, _) in arrow_fills.iter_mut() {
         let want = Val::Percent(want_fill * 100.0);
         if node.width != want {
             node.width = want;

@@ -49,7 +49,7 @@ pub(crate) fn spawn_smithing_tools(panel: &mut ChildSpawnerCommands, font: &UiFo
                     font_size: 13.0.into(),
                     ..default()
                 },
-                TextColor(style::text_dim()),
+                TextColor(style::TEXT_DIM),
             ));
             block
                 .spawn(Node {
@@ -81,7 +81,7 @@ pub(crate) fn spawn_station_crafting(panel: &mut ChildSpawnerCommands, font: &Ui
                     font_size: 13.0.into(),
                     ..default()
                 },
-                TextColor(style::text_dim()),
+                TextColor(style::TEXT_DIM),
             ));
             block
                 .spawn(Node {
@@ -130,8 +130,8 @@ fn spawn_station_result(row: &mut ChildSpawnerCommands, font: &UiFont) {
             border: UiRect::all(Val::Px(1.0)),
             ..default()
         },
-        BackgroundColor(style::surface()),
-        BorderColor::all(style::border()),
+        BackgroundColor(style::SURFACE),
+        BorderColor::all(style::BORDER),
         Hovered::default(),
         StationResultSlot,
     ))
@@ -151,7 +151,7 @@ fn spawn_station_result(row: &mut ChildSpawnerCommands, font: &UiFont) {
                 font_size: 12.0.into(),
                 ..default()
             },
-            TextColor(style::text()),
+            TextColor(style::TEXT),
             StationSlotCount,
         ));
     });

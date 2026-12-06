@@ -65,7 +65,7 @@ fn spawn_loading_overlay(mut commands: Commands, font: Res<UiFont>) {
                     border_radius: BorderRadius::all(Val::Px(8.0)),
                     ..default()
                 },
-                BackgroundColor(style::background()),
+                BackgroundColor(style::BACKGROUND),
             ))
             .with_children(|panel| {
                 panel.spawn((
@@ -75,7 +75,7 @@ fn spawn_loading_overlay(mut commands: Commands, font: Res<UiFont>) {
                         font_size: 22.0.into(),
                         ..default()
                     },
-                    TextColor(style::text()),
+                    TextColor(style::TEXT),
                 ));
                 // Внешняя полоса: тёмная подложка с рамкой.
                 panel
@@ -86,8 +86,8 @@ fn spawn_loading_overlay(mut commands: Commands, font: Res<UiFont>) {
                             border: UiRect::all(Val::Px(1.0)),
                             ..default()
                         },
-                        BackgroundColor(style::surface()),
-                        BorderColor::all(style::border()),
+                        BackgroundColor(style::SURFACE),
+                        BorderColor::all(style::BORDER),
                     ))
                     .with_children(|bar| {
                         bar.spawn((
@@ -96,7 +96,7 @@ fn spawn_loading_overlay(mut commands: Commands, font: Res<UiFont>) {
                                 height: Val::Percent(100.0),
                                 ..default()
                             },
-                            BackgroundColor(style::surface_active()),
+                            BackgroundColor(style::SURFACE_ACTIVE),
                             LoadingFill,
                         ));
                     });
@@ -107,7 +107,7 @@ fn spawn_loading_overlay(mut commands: Commands, font: Res<UiFont>) {
                         font_size: 15.0.into(),
                         ..default()
                     },
-                    TextColor(style::text_dim()),
+                    TextColor(style::TEXT_DIM),
                     LoadingLabel,
                 ));
             });

@@ -11,7 +11,9 @@ use crate::app::input::move_dir;
 use crate::app::settings::Settings;
 use crate::app::state::{GameMode, GameState, SimTick, TickAccumulator, controlled_render_pos};
 use crate::rendering::isometric::{WORLD_TILE_SIZE, terrain_elevation, world_position};
+use crate::ui::inventory::InventoryUi;
 use crate::ui::pause_menu::BindingCapture;
+use crate::ui::stations::StationUi;
 use crate::ui::text_input_focused;
 
 const ZOOM_MIN: f32 = 0.08;
@@ -136,15 +138,40 @@ fn spawn_camera(
     ));
 }
 
+/// Зажат Shift или Ctrl: колесо управляет зумом, а не выбором слота
+/// хотбара. Общая проверка для зума и хотбара.
+pub(crate) fn zoom_modifier_pressed(keys: &ButtonInput<KeyCode>) -> bool {
+    keys.any_pressed([
+        KeyCode::ShiftLeft,
+        KeyCode::ShiftRight,
+        KeyCode::ControlLeft,
+        KeyCode::ControlRight,
+    ])
+}
+
 fn zoom_system(
     mut query: Query<&mut Projection, With<WorldCamera>>,
     mut wheel: MessageReader<MouseWheel>,
+    keys: Res<ButtonInput<KeyCode>>,
     state: Res<GameState>,
+    inventory: Res<InventoryUi>,
+    station: Res<StationUi>,
 ) {
+    // Колесо читается всегда, чтобы необработанное событие не догоняло
+    // зум на следующем кадре, когда модификатор уже нажат.
+    let delta: f32 = wheel.read().map(|event| event.y).sum();
     if modal_menu_open(&state) {
         return;
     }
-    let delta: f32 = wheel.read().map(|event| event.y).sum();
+    // Пока открыто окно инвентаря или станции, Shift/Ctrl принадлежат GUI.
+    if inventory.open || station.open {
+        return;
+    }
+    // В режиме игрока колесо без модификатора листает слоты хотбара
+    // (`hotbar::handle_hotbar_wheel`); зум — только с Shift/Ctrl.
+    if state.mode == GameMode::Player && !zoom_modifier_pressed(&keys) {
+        return;
+    }
     if delta.abs() < f32::EPSILON {
         return;
     }

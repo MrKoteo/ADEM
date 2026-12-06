@@ -191,7 +191,7 @@ fn spawn_bottom_panel(mut commands: Commands, state: Res<GameState>, font: Res<U
                 column_gap: Val::Px(16.0),
                 ..default()
             },
-            BackgroundColor(style::background()),
+            BackgroundColor(style::BACKGROUND),
             BlocksWorldInput,
             BottomPanelRoot,
             Pickable::default(),
@@ -303,8 +303,8 @@ fn spawn_item(col: &mut ChildSpawnerCommands, item: &PanelItem, font: &UiFont) {
             border: UiRect::all(Val::Px(1.0)),
             ..default()
         },
-        BackgroundColor(style::surface()),
-        BorderColor::all(style::border()),
+        BackgroundColor(style::SURFACE),
+        BorderColor::all(style::BORDER),
         item.action,
         ActivateOnPress,
     ))
@@ -325,7 +325,7 @@ fn spawn_item(col: &mut ChildSpawnerCommands, item: &PanelItem, font: &UiFont) {
                     font_size: if tall { 30.0 } else { 18.0 }.into(),
                     ..default()
                 },
-                TextColor(style::text()),
+                TextColor(style::TEXT),
             ));
         }
     });
@@ -453,9 +453,9 @@ fn update_button_styles(
 ) {
     for (action, pressed, mut background, mut border) in &mut buttons {
         border.set_if_neq(BorderColor::all(if pressed {
-            style::surface_active()
+            style::SURFACE_ACTIVE
         } else {
-            style::border()
+            style::BORDER
         }));
 
         let selected = match action {
@@ -468,9 +468,9 @@ fn update_button_styles(
             _ => false,
         };
         let want = if selected {
-            style::surface_active()
+            style::SURFACE_ACTIVE
         } else {
-            style::surface()
+            style::SURFACE
         };
         background.set_if_neq(BackgroundColor(want));
     }

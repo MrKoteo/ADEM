@@ -1,6 +1,7 @@
 //! UI: нижняя панель, FPS-счётчик, модальные меню, инвентарь, станции.
 
 pub mod bottom_panel;
+pub mod building_inspector;
 pub mod construction;
 pub mod creative;
 pub mod fps;
@@ -106,6 +107,7 @@ impl Plugin for UiPlugin {
             .add_plugins(construction::ConstructionPlugin)
             .add_plugins(stations::StationPlugin)
             .add_plugins(inspector::InspectorPlugin)
+            .add_plugins(building_inspector::BuildingInspectorPlugin)
             .add_plugins(loading::LoadingPlugin)
             .add_plugins(tooltip::TooltipPlugin);
     }

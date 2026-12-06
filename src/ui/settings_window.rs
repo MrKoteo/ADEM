@@ -357,7 +357,7 @@ pub(crate) fn capture_keybind(
         if button.0 != action {
             continue;
         }
-        bg.0 = style::surface();
+        bg.0 = style::SURFACE;
         for child in children {
             if let Ok(mut t) = texts.get_mut(*child)
                 && t.as_str() != name
@@ -378,11 +378,11 @@ pub(crate) fn build_settings_root(parent: &mut ChildSpawnerCommands, fonts: &Men
             fonts,
             category.name(),
             MenuAction::OpenCategory(category),
-            style::text(),
+            style::TEXT,
         );
     }
-    action_button(parent, fonts, "Сбросить настройки", MenuAction::ResetSettings, style::danger());
-    action_button(parent, fonts, "Назад", MenuAction::BackToRoot, style::text());
+    action_button(parent, fonts, "Сбросить настройки", MenuAction::ResetSettings, style::RED);
+    action_button(parent, fonts, "Назад", MenuAction::BackToRoot, style::TEXT);
 }
 
 /// Содержимое категории настроек.
@@ -399,31 +399,31 @@ pub(crate) fn build_category(
                 fonts,
                 &focus_loss_label(settings),
                 MenuAction::TogglePauseOnFocusLoss,
-                style::text(),
+                style::TEXT,
             );
         }
         SettingsCategory::Graphics => {
-            action_button(parent, fonts, &fps_label(settings), MenuAction::CycleFpsLimit, style::text());
+            action_button(parent, fonts, &fps_label(settings), MenuAction::CycleFpsLimit, style::TEXT);
             action_button(
                 parent,
                 fonts,
                 &window_mode_label(settings),
                 MenuAction::CycleWindowMode,
-                style::text(),
+                style::TEXT,
             );
             action_button(
                 parent,
                 fonts,
                 &antialias_label(settings),
                 MenuAction::CycleAntialias,
-                style::text(),
+                style::TEXT,
             );
             action_button(
                 parent,
                 fonts,
                 &lighting_label(settings),
                 MenuAction::ToggleLighting,
-                style::text(),
+                style::TEXT,
             );
         }
         SettingsCategory::Sounds => {
@@ -437,7 +437,7 @@ pub(crate) fn build_category(
             }
         }
     }
-    action_button(parent, fonts, "Назад", MenuAction::BackToSettings, style::text());
+    action_button(parent, fonts, "Назад", MenuAction::BackToSettings, style::TEXT);
 }
 
 /// Строка слайдера: подпись слева, полоса справа с заливкой.
@@ -465,7 +465,7 @@ fn spawn_slider_row(
                     font_size: 15.0.into(),
                     ..default()
                 },
-                TextColor(style::text()),
+                TextColor(style::TEXT),
                 SliderLabel(kind),
             ));
             row.spawn((
@@ -477,7 +477,7 @@ fn spawn_slider_row(
                     ..default()
                 },
                 BackgroundColor(Color::srgba(0.08, 0.08, 0.08, 0.9)),
-                BorderColor::all(style::border()),
+                BorderColor::all(style::BORDER),
                 SliderBar(kind),
             ))
             .with_children(|bar| {
@@ -488,7 +488,7 @@ fn spawn_slider_row(
                         border_radius: BorderRadius::all(Val::Px(5.0)),
                         ..default()
                     },
-                    BackgroundColor(style::surface_active()),
+                    BackgroundColor(style::SURFACE_ACTIVE),
                     SliderFill(kind),
                 ));
             });
@@ -515,8 +515,8 @@ fn spawn_bind_button(
                 border: UiRect::all(Val::Px(1.0)),
                 ..default()
             },
-            BackgroundColor(style::surface()),
-            BorderColor::all(style::border()),
+            BackgroundColor(style::SURFACE),
+            BorderColor::all(style::BORDER),
             Outline::new(Val::Px(2.0), Val::Px(0.0), Color::NONE),
             BindButton(action),
         ))
@@ -528,7 +528,7 @@ fn spawn_bind_button(
                     font_size: 16.0.into(),
                     ..default()
                 },
-                TextColor(style::text()),
+                TextColor(style::TEXT),
             ));
             b.spawn((
                 Text::new(keycode_name(settings.controls.key(action)).to_string()),
@@ -537,7 +537,7 @@ fn spawn_bind_button(
                     font_size: 16.0.into(),
                     ..default()
                 },
-                TextColor(style::surface_active()),
+                TextColor(style::SURFACE_ACTIVE),
                 BindLabelValue,
             ));
         });

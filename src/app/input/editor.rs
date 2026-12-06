@@ -9,10 +9,12 @@ use bevy::prelude::*;
 use crate::app::state::{CommandQueueRes, EditorSelection, GameMode, GameState, ToolCategory, WindowFocusState};
 use crate::rendering::{EntitySpriteVisuals, TextureAtlases};
 use crate::simulation::commands::Command;
+use crate::simulation::containers;
 use crate::simulation::objects::{ObjectKind, WorldObject};
 use crate::simulation::world::WorldPos;
 use crate::simulation::TILE_SIZE;
 use crate::ui::bottom_panel::{PanelMenu, PanelMenuState};
+use crate::ui::building_inspector::BuildingInspectorUi;
 use crate::ui::{BlocksWorldInput, cursor_over_ui};
 
 use super::helpers::{cursor_world_pos, cursor_world_tile, entity_at};
@@ -134,6 +136,7 @@ pub(crate) fn editor_entity_drag(
     focus: Res<WindowFocusState>,
     state: Res<GameState>,
     mut selection: ResMut<EditorSelection>,
+    mut building: ResMut<BuildingInspectorUi>,
     mut queue: ResMut<CommandQueueRes>,
     cameras: Query<(&Camera, &Transform), With<Camera2d>>,
     blockers: Query<(&ComputedNode, &UiGlobalTransform, &Visibility), With<BlocksWorldInput>>,
@@ -177,7 +180,8 @@ pub(crate) fn editor_entity_drag(
             .and_then(|world| entity_at(world, window, &cameras, atlases, &visuals))
     };
 
-    // Нажатие на существо начинает перетаскивание. Клик мимо — ничего.
+    // Нажатие СКМ: существо — перетаскивание/инспектор существа,
+    // постройка с контейнером — инспектор постройки, мимо — закрыть окно.
     if mouse.just_pressed(MouseButton::Middle) {
         *dragged = None;
         *drag_distance = 0.0;
@@ -187,10 +191,30 @@ pub(crate) fn editor_entity_drag(
         let Some(world) = state.world.as_ref() else {
             return;
         };
-        if cursor_world_pos(window, &cameras, world).is_none() {
+        let Some(tile) = cursor_world_tile(window, &cameras, Some(world)) else {
+            building.open = None;
             return;
+        };
+        if let Some(id) = entity_at(world, window, &cameras, atlases, &visuals) {
+            // Существо: инспектор существа; окно постройки закрываем.
+            building.open = None;
+            *dragged = Some(id);
+        } else if world
+            .object_at(tile)
+            .map(|object| object.kind)
+            .and_then(containers::capacity)
+            .is_some()
+        {
+            // Постройка с контейнером: повторный клик закрывает окно.
+            building.open = if building.open == Some(tile) {
+                None
+            } else {
+                Some(tile)
+            };
+            selection.selected = None;
+        } else {
+            building.open = None;
         }
-        *dragged = entity_at(world, window, &cameras, atlases, &visuals);
     }
     // Дрожание руки при клике не должно открывать инспектор вместо
     // перетаскивания: порог тот же, что у удаления ПКМ.

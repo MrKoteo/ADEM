@@ -201,8 +201,8 @@ fn spawn_window(
                         border: UiRect::all(Val::Px(1.0)),
                         ..default()
                     },
-                    BackgroundColor(style::background()),
-                    BorderColor::from(style::border()),
+                    BackgroundColor(style::BACKGROUND),
+                    BorderColor::from(style::BORDER),
                     BlocksWorldInput,
                     ConstructionPanel,
                 ))
@@ -214,7 +214,7 @@ fn spawn_window(
                             font_size: 20.0.into(),
                             ..default()
                         },
-                        TextColor(style::text()),
+                        TextColor(style::TEXT),
                     ));
                     panel.spawn((
                         Text::new("ПКМ по карте — построить, ESC или C — отмена"),
@@ -223,7 +223,7 @@ fn spawn_window(
                             font_size: 11.0.into(),
                             ..default()
                         },
-                        TextColor(style::text_dim()),
+                        TextColor(style::TEXT_DIM),
                     ));
                     // В меню только постройки с назначенной ценой: станции
                     // появятся, когда будут их крафты (пока ставятся
@@ -263,8 +263,8 @@ fn spawn_entry(
                 border: UiRect::all(Val::Px(1.0)),
                 ..default()
             },
-            BackgroundColor(style::surface()),
-            BorderColor::all(style::border()),
+            BackgroundColor(style::SURFACE),
+            BorderColor::all(style::BORDER),
             Hovered::default(),
             BuildEntry(kind),
         ))
@@ -281,7 +281,7 @@ fn spawn_entry(
                     font_size: 15.0.into(),
                     ..default()
                 },
-                TextColor(style::text()),
+                TextColor(style::TEXT),
             ));
             row.spawn((
                 Text::new(price),
@@ -290,7 +290,7 @@ fn spawn_entry(
                     font_size: 13.0.into(),
                     ..default()
                 },
-                TextColor(style::text_dim()),
+                TextColor(style::TEXT_DIM),
             ));
         });
 }
@@ -385,17 +385,17 @@ fn refresh_entries(
     for (entry, mut border, mut bg) in &mut entries {
         let selected = construction.selected == Some(entry.0);
         let want_border = BorderColor::all(if selected {
-            style::surface_active()
+            style::SURFACE_ACTIVE
         } else {
-            style::border()
+            style::BORDER
         });
         if *border != want_border {
             *border = want_border;
         }
         let want_bg = if selected {
-            style::surface_active()
+            style::SURFACE_ACTIVE
         } else {
-            style::surface()
+            style::SURFACE
         };
         if bg.0 != want_bg {
             bg.0 = want_bg;

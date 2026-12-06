@@ -293,3 +293,88 @@ fn station_move_swaps_occupied_slots() {
         Some(ItemStack { kind: ItemKind::Rock, count: 3 })
     );
 }
+
+/// Инспектор постройки: перенос внутри контейнера без захваченного
+/// существа (актор `None`). Пустой слот, обмен, долив.
+#[test]
+fn container_move_item_without_actor() {
+    let (mut world, book) = furnace_world(BuildingKind::Barrel);
+    let pos = TilePos { x: 10, y: 10 };
+    put(&mut world, pos, 0, ItemStack { kind: ItemKind::Rock, count: 3 });
+    put(&mut world, pos, 1, ItemStack { kind: ItemKind::Apple, count: 2 });
+
+    let mut sched = crate::simulation::Scheduler::default();
+    let mut queue = crate::simulation::CommandQueue::default();
+    let mut dirty = DirtyTiles::default();
+
+    // Пустой слот: весь стак переезжает.
+    queue.push(Command::ContainerMoveItem { pos, from: 0, to: 2 });
+    queue.apply_all(&mut world, None, &mut dirty, &mut sched, 0, &book);
+    assert_eq!(container_at(&world, pos).unwrap().get(0), None);
+    assert_eq!(
+        container_at(&world, pos).unwrap().get(2),
+        Some(ItemStack { kind: ItemKind::Rock, count: 3 })
+    );
+
+    // Обмен двух занятых слотов.
+    queue.push(Command::ContainerMoveItem { pos, from: 1, to: 2 });
+    queue.apply_all(&mut world, None, &mut dirty, &mut sched, 0, &book);
+    assert_eq!(
+        container_at(&world, pos).unwrap().get(1),
+        Some(ItemStack { kind: ItemKind::Rock, count: 3 })
+    );
+    assert_eq!(
+        container_at(&world, pos).unwrap().get(2),
+        Some(ItemStack { kind: ItemKind::Apple, count: 2 })
+    );
+
+    // Долив того же вида: 3 + 2 = 5 в целевом, источник пуст.
+    put(&mut world, pos, 3, ItemStack { kind: ItemKind::Rock, count: 2 });
+    queue.push(Command::ContainerMoveItem { pos, from: 3, to: 1 });
+    queue.apply_all(&mut world, None, &mut dirty, &mut sched, 0, &book);
+    assert_eq!(
+        container_at(&world, pos).unwrap().get(1),
+        Some(ItemStack { kind: ItemKind::Rock, count: 5 })
+    );
+    assert_eq!(container_at(&world, pos).unwrap().get(3), None);
+}
+
+/// Выход и отходы контейнера только забирают: перенос в них отклоняется,
+/// а выброс из входа создаёт дроп-сущность на земле.
+#[test]
+fn container_move_rejects_output_and_drops_to_ground() {
+    let (mut world, book) = furnace_world(BuildingKind::Furnace);
+    let pos = TilePos { x: 10, y: 10 };
+    put(
+        &mut world,
+        pos,
+        FURNACE_INPUT,
+        ItemStack { kind: ItemKind::Potato, count: 2 },
+    );
+
+    let mut sched = crate::simulation::Scheduler::default();
+    let mut queue = crate::simulation::CommandQueue::default();
+    let mut dirty = DirtyTiles::default();
+
+    // В выход класть нельзя — вход остаётся на месте.
+    queue.push(Command::ContainerMoveItem {
+        pos,
+        from: FURNACE_INPUT,
+        to: FURNACE_OUTPUT,
+    });
+    queue.apply_all(&mut world, None, &mut dirty, &mut sched, 0, &book);
+    assert_eq!(
+        container_at(&world, pos).unwrap().get(FURNACE_INPUT),
+        Some(ItemStack { kind: ItemKind::Potato, count: 2 })
+    );
+    assert_eq!(container_at(&world, pos).unwrap().get(FURNACE_OUTPUT), None);
+
+    // Выброс из входа: слот пуст, предмет стал дроп-сущностью.
+    queue.push(Command::ContainerDropItem {
+        pos,
+        from: FURNACE_INPUT,
+    });
+    queue.apply_all(&mut world, None, &mut dirty, &mut sched, 0, &book);
+    assert_eq!(container_at(&world, pos).unwrap().get(FURNACE_INPUT), None);
+    assert_eq!(world.item_entities.len(), 1);
+}

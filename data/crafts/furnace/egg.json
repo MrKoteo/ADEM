@@ -1,6 +1,9 @@
 {
   "id": "egg_roasted",
   "parent": ["furnace", "campfire"],
+  "knowledge": [
+    "fire_control"
+  ],
   "input": { "item": "egg", "count": 1 },
   "result": { "item": "egg_roasted", "count": 1 }
 }

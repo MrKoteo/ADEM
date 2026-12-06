@@ -9,6 +9,7 @@ use bevy::ui_widgets::Button;
 use crate::simulation::crafts::GRID_SLOTS;
 use crate::simulation::items::{ARMOR_LAYOUT, SlotArea, SlotRef};
 use crate::simulation::ItemStack;
+use crate::simulation::KnowledgeSet;
 use crate::ui::UiFont;
 use crate::ui::bottom_panel::{FitDone, FitIcon};
 use crate::ui::icons::UiIcons;
@@ -70,8 +71,8 @@ pub(crate) fn spawn_inventory(commands: &mut Commands, font: &UiFont) {
                         border: UiRect::all(Val::Px(1.0)),
                         ..default()
                     },
-                    BackgroundColor(style::background()),
-                    BorderColor::from(style::border()),
+                    BackgroundColor(style::BACKGROUND),
+                    BorderColor::from(style::BORDER),
                     BlocksWorldInput,
                     InventoryPanel,
                 ))
@@ -83,7 +84,7 @@ pub(crate) fn spawn_inventory(commands: &mut Commands, font: &UiFont) {
                             font_size: 20.0.into(),
                             ..default()
                         },
-                        TextColor(style::text()),
+                        TextColor(style::TEXT),
                     ));
                     // Слева — броня, одежда и косметика (столбцы), справа —
                     // основные слоты и крафт; фон панели растягивается
@@ -163,7 +164,7 @@ fn spawn_section(
                     font_size: 13.0.into(),
                     ..default()
                 },
-                TextColor(style::text_dim()),
+                TextColor(style::TEXT_DIM),
             ));
             block
                 .spawn(Node {
@@ -209,8 +210,8 @@ fn spawn_trash(content: &mut ChildSpawnerCommands, font: &UiFont) {
             border: UiRect::all(Val::Px(1.0)),
             ..default()
         },
-        BackgroundColor(style::surface()),
-        BorderColor::all(style::border()),
+        BackgroundColor(style::SURFACE),
+        BorderColor::all(style::BORDER),
         Hovered::default(),
         InvSlot { area: SlotArea::Trash, index: 0 },
         InventoryWindowSlot,
@@ -231,7 +232,7 @@ fn spawn_trash(content: &mut ChildSpawnerCommands, font: &UiFont) {
                 font_size: 12.0.into(),
                 ..default()
             },
-            TextColor(style::text()),
+            TextColor(style::TEXT),
             SlotCount,
         ));
     });
@@ -257,8 +258,8 @@ fn spawn_slot(
             border: UiRect::all(Val::Px(1.0)),
             ..default()
         },
-        BackgroundColor(style::surface()),
-        BorderColor::all(style::border()),
+        BackgroundColor(style::SURFACE),
+        BorderColor::all(style::BORDER),
         Hovered::default(),
         InvSlot { area, index },
         InventoryWindowSlot,
@@ -279,7 +280,7 @@ fn spawn_slot(
                 font_size: 12.0.into(),
                 ..default()
             },
-            TextColor(style::text()),
+            TextColor(style::TEXT),
             SlotCount,
         ));
     });
@@ -313,9 +314,9 @@ pub(crate) fn refresh_slots(
 
         // Рамка: выбранный слот-перенос подсвечивается активным цветом.
         let want_border = if inv.selected == Some(SlotRef { area: slot.area, index: slot.index }) {
-            style::surface_active()
+            style::SURFACE_ACTIVE
         } else {
-            style::border()
+            style::BORDER
         };
         let want_border = BorderColor::all(want_border);
         if *border != want_border {
@@ -374,7 +375,7 @@ fn spawn_crafting(panel: &mut ChildSpawnerCommands, font: &UiFont) {
                     font_size: 13.0.into(),
                     ..default()
                 },
-                TextColor(style::text_dim()),
+                TextColor(style::TEXT_DIM),
             ));
             block
                 .spawn(Node {
@@ -412,8 +413,8 @@ fn spawn_crafting(panel: &mut ChildSpawnerCommands, font: &UiFont) {
                                             border: UiRect::all(Val::Px(1.0)),
                                             ..default()
                                         },
-                                        BackgroundColor(style::surface()),
-                                        BorderColor::all(style::border()),
+                                        BackgroundColor(style::SURFACE),
+                                        BorderColor::all(style::BORDER),
                                         CraftSlot { index: i },
                                     ))
                                     .with_children(|slot| {
@@ -432,7 +433,7 @@ fn spawn_crafting(panel: &mut ChildSpawnerCommands, font: &UiFont) {
                                                 font_size: 12.0.into(),
                                                 ..default()
                                             },
-                                            TextColor(style::text()),
+                                            TextColor(style::TEXT),
                                             SlotCount,
                                         ));
                                     });
@@ -451,8 +452,8 @@ fn spawn_crafting(panel: &mut ChildSpawnerCommands, font: &UiFont) {
                             border: UiRect::all(Val::Px(1.0)),
                             ..default()
                         },
-                        BackgroundColor(style::surface()),
-                        BorderColor::all(style::border()),
+                        BackgroundColor(style::SURFACE),
+                        BorderColor::all(style::BORDER),
                         Hovered::default(),
                         CraftResultSlot,
                     ))
@@ -472,7 +473,7 @@ fn spawn_crafting(panel: &mut ChildSpawnerCommands, font: &UiFont) {
                                 font_size: 12.0.into(),
                                 ..default()
                             },
-                            TextColor(style::text()),
+                            TextColor(style::TEXT),
                         ));
                     });
                 });
@@ -485,13 +486,17 @@ fn spawn_crafting(panel: &mut ChildSpawnerCommands, font: &UiFont) {
 #[derive(Default)]
 pub(crate) struct CraftResultCache {
     grid: Option<[Option<ItemStack>; GRID_SLOTS]>,
+    known: Option<KnowledgeSet>,
     result: Option<ItemStack>,
+    /// Рецепт найден, но знаний не хватает: слот результата красный.
+    locked: bool,
 }
 
 pub(crate) fn refresh_crafting(
     mut commands: Commands,
     craft: Res<CraftingUi>,
     book: Res<CraftBookRes>,
+    state: Res<GameState>,
     mut cache: Local<CraftResultCache>,
     mut slots: Query<(&CraftSlot, &mut BorderColor, &Children), Without<CraftResultSlot>>,
     mut results: Query<(&mut BorderColor, &Children), With<CraftResultSlot>>,
@@ -499,21 +504,34 @@ pub(crate) fn refresh_crafting(
     mut texts: Query<&mut Text>,
     icons: Res<UiIcons>,
 ) {
-    // Поиск рецепта — только при смене содержимого сетки: система идёт
-    // каждый кадр, а рецепт от чего-либо другого не зависит.
-    if cache.grid != Some(craft.slots) {
+    // Поиск рецепта — только при смене содержимого сетки или набора знаний:
+    // система идёт каждый кадр, а рецепт от чего-либо другого не зависит.
+    let known = state.controlled_mind().map(|mind| mind.knowledge);
+    if cache.grid != Some(craft.slots) || cache.known != known {
         cache.grid = Some(craft.slots);
-        cache.result = book.0.matching_recipe(&craft.slots).map(|recipe| recipe.result);
+        cache.known = known;
+        let recipe = book.0.matching_recipe(&craft.slots);
+        cache.result = recipe.map(|recipe| recipe.result);
+        cache.locked = recipe.is_some_and(|recipe| {
+            let Some(known) = known else {
+                return true;
+            };
+            let Some(world) = state.world.as_ref() else {
+                return true;
+            };
+            !recipe.knowledge_satisfied(&known, &world.knowledge)
+        });
     }
     let result = cache.result;
+    let locked = cache.locked;
 
     for (slot, mut border, children) in &mut slots {
         let stack = craft.slots[slot.index];
         let selected = craft.selected == Some(slot.index);
         let want_border = if selected {
-            style::surface_active()
+            style::SURFACE_ACTIVE
         } else {
-            style::border()
+            style::BORDER
         };
         *border = BorderColor::all(want_border);
         for child in children.iter() {
@@ -538,12 +556,13 @@ pub(crate) fn refresh_crafting(
         }
     }
 
-    // Слот результата: подсвечивается, когда сетка образует рецепт.
+    // Слот результата: синий, когда сетка образует доступный рецепт;
+    // красный — рецепт есть, но не изучен.
     for (mut border, children) in &mut results {
-        *border = BorderColor::all(if result.is_some() {
-            style::surface_active()
-        } else {
-            style::border()
+        *border = BorderColor::all(match result {
+            Some(_) if locked => style::RED,
+            Some(_) => style::SURFACE_ACTIVE,
+            None => style::BORDER,
         });
         for child in children.iter() {
             if let Ok(mut image) = images.get_mut(child) {

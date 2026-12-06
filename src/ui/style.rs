@@ -2,66 +2,49 @@
 
 use bevy::prelude::*;
 
+// ##################################################
+
+pub const RED: Color = Color::srgba(0.96, 0.24, 0.24, 1.0);
+
+pub const YELLOW: Color = Color::srgba(0.96, 0.84, 0.32, 1.0);
+
+// ##################################################
+
 /// Фон панелей.
-pub fn background() -> Color {
-    Color::srgba(0.13, 0.13, 0.13, 0.90)
-}
+pub const BACKGROUND: Color = Color::srgba(0.13, 0.13, 0.13, 0.90);
 
 /// Поверхность кнопки (обычная).
-pub fn surface() -> Color {
-    Color::srgba(0.20, 0.20, 0.20, 0.90)
-}
+pub const SURFACE: Color = Color::srgba(0.20, 0.20, 0.20, 0.90);
 
 /// Поверхность кнопки при наведении.
-pub fn surface_hover() -> Color {
-    Color::srgba(0.30, 0.30, 0.30, 0.90)
-}
+pub const SURFACE_HOVER: Color = Color::srgba(0.30, 0.30, 0.30, 0.90);
 
 /// Активная кнопка (например, выбранная скорость).
-pub fn surface_active() -> Color {
-    Color::srgba(0.35, 0.52, 0.85, 0.90)
-}
+pub const SURFACE_ACTIVE: Color = Color::srgba(0.4, 0.6, 0.8, 0.90);
 
-/// Приглушённая (недоступная в текущем режиме) кнопка инструментов.
-pub fn surface_disabled() -> Color {
-    Color::srgba(0.16, 0.16, 0.16, 0.60)
-}
+/// Приглушённая (недоступная в текущем режиме) кнопка.
+pub const SURFACE_DISABLED: Color = Color::srgba(0.16, 0.16, 0.16, 0.60);
 
-/// Оверлей модального окна. Деревья технологий/институтов перешли на
-/// глухой полноэкранный фон; полупрозрачный оверлей останется для
-/// будущих модалок поверх мира.
-#[allow(dead_code)]
-pub fn overlay() -> Color {
-    Color::srgba(0.0, 0.0, 0.0, 0.45)
-}
-
-/// Глухой оверлей пауз-меню: мир позади затемнён сильнее, чем у
-/// обычных модалок, чтобы строки меню читались поверх карты.
-pub fn overlay_strong() -> Color {
-    Color::srgba(0.0, 0.0, 0.0, 0.75)
-}
+/// Оверлей модального окна.
+pub const OVERLAY: Color = Color::srgba(0.0, 0.0, 0.0, 0.75);
 
 /// Кнопка, ожидающая назначения клавиши (захват бинда).
-pub fn surface_capture() -> Color {
-    Color::srgba(0.42, 0.45, 0.52, 0.90)
-}
-
-/// Опасные действия (выход из игры): красный, чтобы не нажать случайно.
-pub fn danger() -> Color {
-    Color::srgba(0.85, 0.30, 0.28, 0.90)
-}
+pub const SURFACE_CAPTURE: Color = Color::srgba(0.42, 0.45, 0.52, 0.90);
 
 /// Основной цвет текста.
-pub fn text() -> Color {
-    Color::srgba(0.92, 0.92, 0.92, 0.90)
-}
+pub const TEXT: Color = Color::srgba(0.92, 0.92, 0.92, 0.90);
 
 /// Приглушённый текст.
-pub fn text_dim() -> Color {
-    Color::srgba(0.70, 0.70, 0.70, 0.90)
-}
+pub const TEXT_DIM: Color = Color::srgba(0.70, 0.70, 0.70, 0.90);
 
 /// Разделительная линия.
-pub fn border() -> Color {
-    Color::srgba(0.38, 0.38, 0.38, 0.90)
-}
+pub const BORDER: Color = Color::srgba(0.38, 0.38, 0.38, 0.90);
+
+/// Урон в расширенном тултипе предмета.
+pub const STAT_DAMAGE: Color = Color::srgba(0.95, 0.38, 0.34, 0.95);
+
+/// Питательность еды в расширенном тултипе предмета.
+pub const STAT_FOOD: Color = Color::srgba(0.45, 0.85, 0.36, 0.95);
+
+/// Скорость атаки в расширенном тултипе предмета.
+pub const STAT_ATTACK_SPEED: Color = Color::srgba(0.38, 0.84, 0.88, 0.95);
