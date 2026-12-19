@@ -27,7 +27,7 @@ fn shaped_recipe_matches_trimmed_pattern_anywhere() {
     let pattern = recipe.pattern().unwrap();
     assert_eq!((pattern.width, pattern.height), (1, 2));
 
-    let stack = |kind| Some(ItemStack { kind, count: 2 });
+    let stack = |kind| Some(ItemStack { kind, tag: None, count: 2 });
     // Пустая сетка не должна вызывать переполнение при поиске границ.
     assert!(!recipe.matches(&[None; GRID_SLOTS]));
     let mut grid: [Option<ItemStack>; GRID_SLOTS] = [None; GRID_SLOTS];
@@ -63,7 +63,7 @@ fn shapeless_recipe_matches_counts_and_consumes() {
     .expect("рецепт должен разбираться");
     assert!(recipe.is_shapeless());
 
-    let grass = |count| Some(ItemStack { kind: ItemKind::GrassBunch, count });
+    let grass = |count| Some(ItemStack { kind: ItemKind::GrassBunch, tag: None, count });
     let mut grid: [Option<ItemStack>; GRID_SLOTS] = [None; GRID_SLOTS];
     grid[0] = grass(1);
     grid[8] = grass(1);
@@ -101,7 +101,7 @@ fn bulk_craft_uses_grid_and_inventory_ingredients() {
     .expect("рецепт должен разбираться");
 
     let mut grid: [Option<ItemStack>; GRID_SLOTS] = [None; GRID_SLOTS];
-    grid[0] = Some(ItemStack { kind: ItemKind::GrassBunch, count: 2 });
+    grid[0] = Some(ItemStack { kind: ItemKind::GrassBunch, tag: None, count: 2 });
     let mut inventory = Inventory::default();
     inventory.add(ItemKind::GrassBunch, 4);
 
@@ -135,16 +135,16 @@ fn bulk_craft_respects_inventory_space() {
     .expect("рецепт должен разбираться");
 
     let mut grid: [Option<ItemStack>; GRID_SLOTS] = [None; GRID_SLOTS];
-    grid[0] = Some(ItemStack { kind: ItemKind::Stick, count: 1 });
+    grid[0] = Some(ItemStack { kind: ItemKind::Stick, tag: None, count: 1 });
     let mut inventory = Inventory::default();
     for slot in &mut inventory.items {
-        *slot = Some(ItemStack { kind: ItemKind::Arrow, count: ItemKind::Arrow.max_stack() });
+        *slot = Some(ItemStack { kind: ItemKind::Arrow, tag: None, count: ItemKind::Arrow.max_stack() });
     }
     assert_eq!(inventory.items.len(), MISC_SLOTS);
 
     assert_eq!(recipe.max_crafts(&grid, &inventory), 0);
     assert!(!recipe.try_craft_one(&mut grid, &mut inventory));
-    assert_eq!(grid[0], Some(ItemStack { kind: ItemKind::Stick, count: 1 }));
+    assert_eq!(grid[0], Some(ItemStack { kind: ItemKind::Stick, tag: None, count: 1 }));
 
     // Один arrow можно доложить — ровно один крафт.
     inventory.items[0].as_mut().unwrap().count -= 1;
@@ -172,17 +172,17 @@ fn stick_bundle_recipe_is_bidirectional() {
     let book = load.book;
 
     let mut grid: [Option<ItemStack>; GRID_SLOTS] = [None; GRID_SLOTS];
-    grid[0] = Some(ItemStack { kind: ItemKind::Stick, count: 8 });
+    grid[0] = Some(ItemStack { kind: ItemKind::Stick, tag: None, count: 8 });
     let pack = book.matching_recipe(&grid).expect("8 палок должны давать связку");
-    assert_eq!(pack.result, ItemStack { kind: ItemKind::StickBundle, count: 1 });
+    assert_eq!(pack.result, ItemStack { kind: ItemKind::StickBundle, tag: None, count: 1 });
 
     let mut inventory = Inventory::default();
     assert!(pack.try_craft_one(&mut grid, &mut inventory));
     assert_eq!(inventory.count_of(ItemKind::StickBundle), 1);
 
-    grid[0] = Some(ItemStack { kind: ItemKind::StickBundle, count: 1 });
+    grid[0] = Some(ItemStack { kind: ItemKind::StickBundle, tag: None, count: 1 });
     let unpack = book.matching_recipe(&grid).expect("связка должна развязываться");
-    assert_eq!(unpack.result, ItemStack { kind: ItemKind::Stick, count: 8 });
+    assert_eq!(unpack.result, ItemStack { kind: ItemKind::Stick, tag: None, count: 8 });
 
     let mut inventory = Inventory::default();
     assert!(unpack.try_craft_one(&mut grid, &mut inventory));
@@ -206,7 +206,7 @@ fn parent_accepts_one_or_many_and_cooking_schema() {
     )
     .expect("одиночный parent должен разбираться");
     assert_eq!(single.parents, vec![CrafterKind::Furnace]);
-    assert_eq!(single.cooking_input(), Some((ItemKind::Apple, 1)));
+    assert_eq!(single.cooking_input(), Some((ItemKind::Apple, None, 1)));
 
     let shared = parse_recipe(
         r#"{
@@ -247,10 +247,10 @@ fn shaped_recipe_resolves_symbols() {
     assert_eq!(
         pattern.cells,
         vec![
-            Some(ItemKind::Rock),
-            Some(ItemKind::Stick),
+            Some((ItemKind::Rock, None)),
+            Some((ItemKind::Stick, None)),
             None,
-            Some(ItemKind::Rock),
+            Some((ItemKind::Rock, None)),
         ]
     );
 
@@ -322,7 +322,7 @@ fn crafting_table_inherits_manual_but_smithing_does_not() {
     let book = load.book;
 
     let mut grid: [Option<ItemStack>; GRID_SLOTS] = [None; GRID_SLOTS];
-    grid[0] = Some(ItemStack { kind: ItemKind::Stick, count: 8 });
+    grid[0] = Some(ItemStack { kind: ItemKind::Stick, tag: None, count: 8 });
     assert!(
         book.matching_recipe_for(
             CrafterKind::Workshop.recipe_chain(),
@@ -354,21 +354,21 @@ fn shared_food_recipe_is_visible_in_both_cookers() {
     let book = load.book;
 
     let campfire = book
-        .cooking_recipe(CrafterKind::Campfire, ItemKind::Apple)
+        .cooking_recipe(CrafterKind::Campfire, ItemKind::Apple, None)
         .expect("костёр должен жарить яблоко");
     let furnace = book
-        .cooking_recipe(CrafterKind::Furnace, ItemKind::Apple)
+        .cooking_recipe(CrafterKind::Furnace, ItemKind::Apple, None)
         .expect("печь должна печь яблоко");
     assert_eq!(campfire.result, furnace.result);
     assert_eq!(campfire.id, furnace.id);
-    assert!(book.cooking_recipe(CrafterKind::Manual, ItemKind::Apple).is_none());
+    assert!(book.cooking_recipe(CrafterKind::Manual, ItemKind::Apple, None).is_none());
 
     let torch = book
-        .cooking_recipe(CrafterKind::Campfire, ItemKind::Stick)
+        .cooking_recipe(CrafterKind::Campfire, ItemKind::Stick, None)
         .expect("костёр должен превращать палку в факел");
     assert_eq!(torch.result.kind, ItemKind::Torch);
     assert_eq!(torch.result.count, 1);
-    assert!(book.cooking_recipe(CrafterKind::Furnace, ItemKind::Stick).is_none());
+    assert!(book.cooking_recipe(CrafterKind::Furnace, ItemKind::Stick, None).is_none());
 }
 
 /// Раскладка «папка не из parent» — предупреждение, но рецепт загружается.
@@ -399,9 +399,102 @@ fn folder_mismatch_warns_but_recipe_loads() {
     assert_eq!(load.book.recipes.len(), 1);
     assert!(
         load.book
-            .cooking_recipe(CrafterKind::Campfire, ItemKind::Apple)
+            .cooking_recipe(CrafterKind::Campfire, ItemKind::Apple, None)
             .is_some()
     );
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// Тег ингредиента участвует в матчинге и расходуется: разные культуры
+/// универсальных семян не взаимозаменяемы, результат сохраняет тег.
+#[test]
+fn tagged_ingredient_requires_matching_tag() {
+    use crate::simulation::crafts::{GRID_SLOTS, parse_recipe};
+    use crate::simulation::crops::CropKind;
+    use crate::simulation::items::{Inventory, ItemKind, ItemStack, ItemTag};
+
+    let recipe = parse_recipe(
+        r#"{
+            "id": "tagged_seeds_pack",
+            "parent": "manual",
+            "ingredients": { "S": { "item": "seeds", "tag": { "crop": "wheat" } } },
+            "grid": [
+                ["S", null, null],
+                [null, null, null],
+                [null, null, null]
+            ],
+            "result": { "item": "seeds", "tag": { "crop": "wheat" }, "count": 2 }
+        }"#,
+    )
+    .expect("рецепт с тегами должен разбираться");
+    let wheat_tag = Some(ItemTag::for_crop(CropKind::Wheat));
+    let beet_tag = Some(ItemTag::for_crop(CropKind::Beetroot));
+    let mut grid: [Option<ItemStack>; GRID_SLOTS] = [None; GRID_SLOTS];
+    grid[0] = Some(ItemStack::tagged(ItemKind::Seeds, wheat_tag, 2));
+    assert!(recipe.matches(&grid));
+    assert_eq!(recipe.cost(), &[(ItemKind::Seeds, wheat_tag, 1)]);
+
+    // Другая культура и безымянные семена не подходят.
+    grid[0] = Some(ItemStack::tagged(ItemKind::Seeds, beet_tag, 2));
+    assert!(!recipe.matches(&grid));
+    grid[0] = Some(ItemStack::new(ItemKind::Seeds, 2));
+    assert!(!recipe.matches(&grid));
+
+    // Забирает ровно тегированный ингредиент и кладёт тегированный результат;
+    // сетка добирается из инвентаря обратно до шаблона.
+    let mut inventory = Inventory::default();
+    grid[0] = Some(ItemStack::tagged(ItemKind::Seeds, wheat_tag, 2));
+    assert!(recipe.try_craft_one(&mut grid, &mut inventory));
+    assert_eq!(
+        grid[0],
+        Some(ItemStack::tagged(ItemKind::Seeds, wheat_tag, 2))
+    );
+    assert_eq!(inventory.count_of_tagged(ItemKind::Seeds, wheat_tag), 1);
+    assert_eq!(inventory.count_of(ItemKind::Seeds), 0);
+}
+
+/// Тег в JSON: пустой объект — всё равно отсутствие тега, неизвестная
+/// культура и лишние поля — ошибка загрузки рецепта.
+#[test]
+fn tag_json_normalizes_empty_and_rejects_bad_fields() {
+    use crate::simulation::crafts::parse_recipe;
+    use crate::simulation::items::ItemKind;
+
+    let empty_tag = parse_recipe(
+        r#"{
+            "id": "empty_tag",
+            "parent": "manual",
+            "shapeless": true,
+            "ingredients": [ { "item": "seeds", "tag": {} } ],
+            "result": { "item": "apple", "tag": {}, "count": 1 }
+        }"#,
+    )
+    .expect("пустой тег допустим и равен отсутствию тега");
+    assert_eq!(empty_tag.cost(), &[(ItemKind::Seeds, None, 1)]);
+    assert!(!empty_tag.result.has_tag());
+
+    let bad_crop = parse_recipe(
+        r#"{
+            "id": "bad_crop",
+            "parent": "manual",
+            "shapeless": true,
+            "ingredients": [ { "item": "seeds", "tag": { "crop": "rice" } } ],
+            "result": { "item": "apple", "count": 1 }
+        }"#,
+    )
+    .expect_err("неизвестная культура должна быть ошибкой");
+    assert!(bad_crop.contains("культура"), "неожиданная ошибка: {bad_crop}");
+
+    let bad_field = parse_recipe(
+        r#"{
+            "id": "bad_field",
+            "parent": "manual",
+            "shapeless": true,
+            "ingredients": [ { "item": "seeds", "tag": { "color": "red" } } ],
+            "result": { "item": "apple", "count": 1 }
+        }"#,
+    )
+    .expect_err("лишнее поле тега должно быть ошибкой");
+    assert!(!bad_field.is_empty());
 }

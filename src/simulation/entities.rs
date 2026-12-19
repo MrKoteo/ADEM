@@ -328,8 +328,8 @@ pub struct HumanMind {
     pub known_storage: Option<TilePos>,
     /// Тик, с которого можно снова поделиться знанием.
     pub share_ready_tick: u64,
-    /// Что готовится на костре: предмет и количество. Transient.
-    pub cooking: Option<(ItemKind, u32)>,
+    /// Что готовится на костре: результат и количество. Transient.
+    pub cooking: Option<super::items::ItemStack>,
     /// Тик готовности текущего блюда. Transient.
     pub cook_finish_tick: u64,
 }
@@ -387,10 +387,15 @@ impl HumanMind {
         }
     }
 
+    /// Стек в выбранном слоте хотбара, если там что-то лежит.
+    pub fn selected_stack(&self) -> Option<super::items::ItemStack> {
+        let slot = self.selected_slot.min(super::items::MISC_SLOTS - 1);
+        self.inventory.items[slot]
+    }
+
     /// Предмет в выбранном слоте хотбара, если там что-то лежит.
     pub fn selected_item(&self) -> Option<super::items::ItemKind> {
-        let slot = self.selected_slot.min(super::items::MISC_SLOTS - 1);
-        self.inventory.items[slot].map(|stack| stack.kind)
+        self.selected_stack().map(|stack| stack.kind)
     }
 }
 

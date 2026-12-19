@@ -304,7 +304,9 @@ fn result_fits(container: &Container, output: usize, recipe: &CraftRecipe) -> bo
     match container.get(output) {
         None => true,
         Some(out) => {
-            out.kind == recipe.result.kind && out.count + recipe.result.count <= MAX_STACK
+            out.kind == recipe.result.kind
+                && out.tag == recipe.result.tag
+                && out.count + recipe.result.count <= MAX_STACK
         }
     }
 }
@@ -342,8 +344,8 @@ fn try_ignite(world: &mut World, book: &CraftBook, pos: TilePos, kind: ObjectKin
     let mut input_kind = None;
     for &input_slot in l.inputs {
         if let Some(stack) = container.get(input_slot)
-            && let Some(recipe) = book.cooking_recipe(crafter, stack.kind)
-            && let Some((_, need)) = recipe.cooking_input()
+            && let Some(recipe) = book.cooking_recipe(crafter, stack.kind, stack.tag)
+            && let Some((_, _, need)) = recipe.cooking_input()
             && need <= stack.count
             && result_fits(container, l.output, recipe)
         {
@@ -373,7 +375,7 @@ fn try_ignite(world: &mut World, book: &CraftBook, pos: TilePos, kind: ObjectKin
         };
         let burn = stack.kind.burn_time() as u64;
         let left = stack.count - 1;
-        let fuel_stack = (left > 0).then_some(ItemStack { kind: stack.kind, count: left });
+        let fuel_stack = (left > 0).then_some(ItemStack { count: left, ..stack });
         *container.slot_mut(fuel_slot).unwrap() = fuel_stack;
         burn_out = Some(tick + burn);
         burning_fuel = Some(stack.kind);
@@ -428,14 +430,14 @@ pub fn apply_station_tick(
         container.cook_finish_tick = None;
         if let Some(&input_slot) = l.inputs.first()
             && let Some(stack) = container.get(input_slot)
-            && let Some(recipe) = book.cooking_recipe(crafter, stack.kind)
-            && let Some((_, need)) = recipe.cooking_input() {
+            && let Some(recipe) = book.cooking_recipe(crafter, stack.kind, stack.tag)
+            && let Some((_, _, need)) = recipe.cooking_input() {
                 // Место под результат и запас ингредиента проверялись
                 // поджигом; повторная проверка — на случай ручного
                 // вмешательства через UI.
                 if result_fits(container, l.output, recipe) && stack.count >= need {
                     let left = stack.count - need;
-                    let next = (left > 0).then_some(ItemStack { kind: stack.kind, count: left });
+                    let next = (left > 0).then_some(ItemStack { count: left, ..stack });
                     *container.slot_mut(input_slot).unwrap() = next;
                     let out_stack = match container.get(l.output) {
                         None => recipe.result,
@@ -466,7 +468,7 @@ pub fn apply_station_tick(
             let container = container_at_mut(world, pos).unwrap();
             for &slot in l.waste {
                 if container.get(slot).is_none() {
-                    container.put(slot, ItemStack { kind: ItemKind::DustPitAsh, count: 1 });
+                    container.put(slot, ItemStack::new(ItemKind::DustPitAsh, 1));
                     dirty.decor(pos);
                     break;
                 }

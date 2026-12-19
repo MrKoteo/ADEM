@@ -107,10 +107,9 @@ fn place_one_into_craft_cell(
         inv.selected = None;
         return false;
     };
-    let kind = stack.kind;
     let can_place = match craft.slots[target] {
         None => true,
-        Some(existing) => existing.kind == kind && existing.count < kind.max_stack(),
+        Some(existing) => existing.kind == stack.kind && existing.tag == stack.tag && existing.count < stack.kind.max_stack(),
     };
     if !can_place {
         return false;
@@ -129,7 +128,7 @@ fn place_one_into_craft_cell(
     }
     match &mut craft.slots[target] {
         Some(existing) => existing.count += 1,
-        None => craft.slots[target] = Some(ItemStack { kind, count: 1 }),
+        None => craft.slots[target] = Some(ItemStack { count: 1, ..stack }),
     }
     if emptied {
         inv.selected = None;
@@ -146,10 +145,10 @@ fn take_one_from_craft_cell(craft: &mut CraftingUi, state: &mut GameState, targe
     let Some(p) = state.controlled_mind_mut() else {
         return false;
     };
-    if !p.inventory.can_fit(stack.kind, 1) {
+    if !p.inventory.can_fit_stack(ItemStack { count: 1, ..stack }) {
         return false;
     }
-    p.inventory.add(stack.kind, 1);
+    p.inventory.add_stack(ItemStack { count: 1, ..stack });
     take_from_craft_cell(craft, target, 1);
     true
 }
@@ -212,7 +211,7 @@ pub(crate) fn on_craft_slot_activated(
         let Some(stack) = craft.slots[target] else {
             return;
         };
-        let left = p.inventory.add(stack.kind, stack.count);
+        let left = p.inventory.add_stack(stack);
         take_from_craft_cell(&mut craft, target, stack.count - left);
         return;
     }
@@ -237,7 +236,7 @@ pub(crate) fn on_craft_slot_activated(
         let dest = craft.slots[target];
         match (source, dest) {
             (Some(s), None) => {
-                craft.slots[target] = Some(ItemStack { kind: s.kind, count: 1 });
+                craft.slots[target] = Some(ItemStack { count: 1, ..s });
                 if let Some(cell) = craft.slots[src].as_mut() {
                     cell.count -= 1;
                     if cell.count == 0 {
@@ -246,7 +245,7 @@ pub(crate) fn on_craft_slot_activated(
                     }
                 }
             }
-            (Some(s), Some(d)) if s.kind == d.kind && d.count < d.kind.max_stack() => {
+            (Some(s), Some(d)) if s.kind == d.kind && s.tag == d.tag && d.count < d.kind.max_stack() => {
                 if let Some(cell) = craft.slots[target].as_mut() {
                     cell.count += 1;
                 }
@@ -258,7 +257,7 @@ pub(crate) fn on_craft_slot_activated(
                     }
                 }
             }
-            (Some(s), Some(d)) if s.kind != d.kind => {
+            (Some(s), Some(d)) if s.kind != d.kind || s.tag != d.tag => {
                 // обмен разными предметами
                 craft.slots[target] = Some(s);
                 craft.slots[src] = Some(d);
@@ -294,13 +293,13 @@ fn split_craft_cell(craft: &mut CraftingUi, state: &mut GameState, target: usize
     } else {
         stack.count - stack.count / 2
     };
-    while movable > 0 && !p.inventory.can_fit(stack.kind, movable) {
+    while movable > 0 && !p.inventory.can_fit_stack(ItemStack { count: movable, ..stack }) {
         movable -= 1;
     }
     if movable == 0 {
         return false;
     }
-    p.inventory.add(stack.kind, movable);
+    p.inventory.add_stack(ItemStack { count: movable, ..stack });
     take_from_craft_cell(craft, target, movable);
     true
 }
@@ -501,11 +500,11 @@ pub(crate) fn reset_crafting_on_close(
         let Some(stack) = *cell else {
             continue;
         };
-        let left = p.inventory.add(stack.kind, stack.count);
+        let left = p.inventory.add_stack(stack);
         if left > 0 {
             queue.0.push(Command::PlayerDropStack {
                 pos: center,
-                stack: ItemStack { kind: stack.kind, count: left },
+                stack: ItemStack { count: left, ..stack },
             });
         }
         *cell = None;

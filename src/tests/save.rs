@@ -40,6 +40,7 @@ fn save_roundtrip_world() {
         TilePos { x: 12, y: 8 },
         Some(crate::simulation::ItemStack {
             kind: crate::simulation::ItemKind::Stick,
+            tag: None,
             count: 7,
         }),
     );
@@ -290,9 +291,12 @@ fn save_roundtrip_rabbit() {
 /// Повторное сохранение загруженного мира даёт те же байты.
 #[test]
 fn save_roundtrip_human_mind() {
+    use crate::simulation::crops::CropKind;
     use crate::simulation::entities::{EntityKind, HumanGoal};
     use crate::simulation::hunger::Hunger;
-    use crate::simulation::items::{Inventory, ItemKind, ItemStack, SlotArea, SlotRef};
+    use crate::simulation::items::{
+        Inventory, ItemKind, ItemStack, ItemTag, SlotArea, SlotRef,
+    };
     use crate::simulation::save::{load_game, save_game};
     use crate::simulation::time::GameClock;
     use crate::simulation::world::WorldPos;
@@ -309,22 +313,32 @@ fn save_roundtrip_human_mind() {
         mind.selected_slot = 3;
         mind.inventory.add(ItemKind::Apple, 7);
         mind.inventory.add(ItemKind::Stick, 2);
+        mind.inventory.add_stack(ItemStack::tagged(
+            ItemKind::Seeds,
+            Some(ItemTag::for_crop(CropKind::Wheat)),
+            12,
+        ));
+        mind.inventory.add_stack(ItemStack::tagged(
+            ItemKind::Seeds,
+            Some(ItemTag::for_crop(CropKind::Beetroot)),
+            5,
+        ));
         // Надетая кольчуга: каждый предмет в свой слот брони (секция
         // отдельная, предметы в misc не мешают).
         mind.inventory.put(
             SlotRef { area: SlotArea::Armor, index: 0 },
-            ItemStack { kind: ItemKind::HelmetChainmail, count: 1 },
+            ItemStack { kind: ItemKind::HelmetChainmail, tag: None, count: 1 },
         );
         mind.inventory.put(
             SlotRef { area: SlotArea::Armor, index: 1 },
-            ItemStack { kind: ItemKind::ChestplateChainmail, count: 1 },
+            ItemStack { kind: ItemKind::ChestplateChainmail, tag: None, count: 1 },
         );
         mind.inventory.put(
             SlotRef { area: SlotArea::Armor, index: 3 },
-            ItemStack { kind: ItemKind::BootsChainmail, count: 1 },
+            ItemStack { kind: ItemKind::BootsChainmail, tag: None, count: 1 },
         );
         // Мусорка с затёртым стеком.
-        mind.inventory.trash = Some(ItemStack { kind: ItemKind::Rock, count: 5 });
+        mind.inventory.trash = Some(ItemStack { kind: ItemKind::Rock, tag: None, count: 5 });
         // Кулдауны и цель ИИ «горячие» на момент сохранения — в файл
         // не пишутся.
         mind.attack_ready_tick = 1000;
@@ -359,18 +373,27 @@ fn save_roundtrip_human_mind() {
     assert_eq!(inv.count_of(ItemKind::Apple), 7);
     assert_eq!(inv.count_of(ItemKind::Stick), 2);
     assert_eq!(
+        inv.count_of_tagged(ItemKind::Seeds, Some(ItemTag::for_crop(CropKind::Wheat))),
+        12
+    );
+    assert_eq!(
+        inv.count_of_tagged(ItemKind::Seeds, Some(ItemTag::for_crop(CropKind::Beetroot))),
+        5
+    );
+    assert_eq!(inv.count_of(ItemKind::Seeds), 0, "теги не теряются в безымянные");
+    assert_eq!(
         inv.get(SlotRef { area: SlotArea::Armor, index: 0 }),
-        Some(ItemStack { kind: ItemKind::HelmetChainmail, count: 1 })
+        Some(ItemStack { kind: ItemKind::HelmetChainmail, tag: None, count: 1 })
     );
     assert_eq!(
         inv.get(SlotRef { area: SlotArea::Armor, index: 1 }),
-        Some(ItemStack { kind: ItemKind::ChestplateChainmail, count: 1 })
+        Some(ItemStack { kind: ItemKind::ChestplateChainmail, tag: None, count: 1 })
     );
     assert_eq!(
         inv.get(SlotRef { area: SlotArea::Armor, index: 3 }),
-        Some(ItemStack { kind: ItemKind::BootsChainmail, count: 1 })
+        Some(ItemStack { kind: ItemKind::BootsChainmail, tag: None, count: 1 })
     );
-    assert_eq!(inv.trash, Some(ItemStack { kind: ItemKind::Rock, count: 5 }));
+    assert_eq!(inv.trash, Some(ItemStack { kind: ItemKind::Rock, tag: None, count: 5 }));
     // Секция одежды существует и пуста.
     assert_eq!(restored.inventory.clothes, [None; 4]);
 
@@ -409,6 +432,7 @@ fn save_rejects_wrong_item_in_clothes_slot() {
         .inventory
         .clothes[0] = Some(crate::simulation::ItemStack {
         kind: ItemKind::Apple,
+        tag: None,
         count: 1,
     });
 
@@ -429,8 +453,8 @@ fn save_rejects_wrong_item_in_clothes_slot() {
 #[test]
 fn save_roundtrip_crops_containers_and_item_entities() {
     use crate::simulation::crops::{Crop, CropKind};
-    use crate::simulation::containers::FURNACE_FUEL;
-    use crate::simulation::items::ItemKind;
+    use crate::simulation::containers::{FURNACE_FUEL, FURNACE_OUTPUT};
+    use crate::simulation::items::{ItemKind, ItemStack, ItemTag};
     use crate::simulation::objects::WorldObject;
     use crate::simulation::save::{load_game, save_game};
     use crate::simulation::time::GameClock;
@@ -449,14 +473,30 @@ fn save_roundtrip_crops_containers_and_item_entities() {
     let container = crate::simulation::containers::container_at_mut(&mut world, station).unwrap();
     container.put(
         FURNACE_FUEL,
-        crate::simulation::items::ItemStack { kind: ItemKind::Coal, count: 7 },
+        ItemStack { kind: ItemKind::Coal, tag: None, count: 7 },
     );
+    let tagged_seeds = ItemStack::tagged(
+        ItemKind::Seeds,
+        Some(ItemTag::for_crop(CropKind::Beetroot)),
+        4,
+    );
+    container.put(FURNACE_OUTPUT, tagged_seeds);
 
     world.item_entities.drop_stack(
         3,
         WorldPos { x: 7.5, y: 7.5 },
-        crate::simulation::items::ItemStack { kind: ItemKind::MeatPredatorRaw, count: 2 },
+        ItemStack { kind: ItemKind::MeatPredatorRaw, tag: None, count: 2 },
         100,
+    );
+    world.item_entities.drop_stack(
+        3,
+        WorldPos { x: 7.6, y: 7.5 },
+        ItemStack::tagged(
+            ItemKind::Seeds,
+            Some(ItemTag::for_crop(CropKind::Wheat)),
+            6,
+        ),
+        101,
     );
 
     // Планировщик должен быть на том же тике, что и часы (проверка load_game).
@@ -473,11 +513,20 @@ fn save_roundtrip_crops_containers_and_item_entities() {
     let container = crate::simulation::containers::container_at(&world, station).unwrap();
     assert_eq!(
         container.get(FURNACE_FUEL),
-        Some(crate::simulation::items::ItemStack { kind: ItemKind::Coal, count: 7 })
+        Some(crate::simulation::items::ItemStack { kind: ItemKind::Coal, tag: None, count: 7 })
     );
-    assert_eq!(world.item_entities.len(), 1);
+    assert_eq!(container.get(FURNACE_OUTPUT), Some(tagged_seeds));
+    assert_eq!(world.item_entities.len(), 2);
     assert_eq!(world.item_entities.items[0].stack.count, 2);
     assert_eq!(world.item_entities.items[0].spawn_tick, 100);
+    assert_eq!(
+        world.item_entities.items[1].stack,
+        ItemStack::tagged(
+            ItemKind::Seeds,
+            Some(ItemTag::for_crop(CropKind::Wheat)),
+            6,
+        )
+    );
 }
 
 /// Мох появляется пятнами в лесу: у мира с любым seed есть лесные области,

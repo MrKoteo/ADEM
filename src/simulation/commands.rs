@@ -373,7 +373,8 @@ impl CommandQueue {
                     }
                     // Вид культуры берём из предмета в руке до посева:
                     // после списания слот может опустеть.
-                    let Some(crop_kind) = actions::selected_item(world, actor).and_then(CropKind::from_seed_item)
+                    let Some(crop_kind) = actions::selected_stack(world, actor)
+                        .and_then(|stack| CropKind::from_seed_item(stack.kind, stack.tag))
                     else {
                         continue;
                     };
@@ -672,7 +673,7 @@ fn station_move_item(
     if amount == 0 {
         return false;
     }
-    let moving = ItemStack { kind: source.kind, count: amount };
+    let moving = ItemStack { count: amount, ..source };
     let left_in_source = source.count - amount;
 
     // Правило целевого слота. Кодировка адреса: misc актора — (0xFF, индекс),
@@ -692,7 +693,7 @@ fn station_move_item(
         // требование `knowledge`.
         if target_slot == containers::CAMPFIRE_INPUT
             && let Some(crafter) = containers::cooking_crafter(kind)
-            && let Some(recipe) = book.cooking_recipe(crafter, moving.kind)
+            && let Some(recipe) = book.cooking_recipe(crafter, moving.kind, moving.tag)
         {
             let known = mind_of(world, actor).map(|m| m.knowledge).unwrap_or_default();
             if !recipe.knowledge_satisfied(&known, &world.knowledge) {
@@ -714,8 +715,8 @@ fn station_move_item(
         container.take(usize::from(from.0));
     }
     let mut back_to_source = (left_in_source > 0).then_some(ItemStack {
-        kind: source.kind,
         count: left_in_source,
+        ..source
     });
     let mut changed = true;
 
@@ -726,14 +727,19 @@ fn station_move_item(
         let slot = &mut m.inventory.items[target_slot];
         match *slot {
             None => *slot = Some(moving),
-            Some(mut existing) if existing.kind == moving.kind => {
+            Some(mut existing)
+                if existing.kind == moving.kind && existing.tag == moving.tag =>
+            {
                 let cap = existing.kind.max_stack();
                 let free = cap.saturating_sub(existing.count).min(moving.count);
                 existing.count += free;
                 *slot = Some(existing);
                 let unplaced = moving.count - free;
                 if unplaced > 0 {
-                    back_to_source = Some(ItemStack { kind: moving.kind, count: unplaced });
+                    back_to_source = Some(ItemStack {
+                        count: unplaced,
+                        ..moving
+                    });
                     changed = free > 0;
                 }
             }
@@ -757,7 +763,7 @@ fn station_move_item(
             None => {
                 container.put(target_index, moving);
             }
-            Some(existing) if existing.kind == moving.kind => {
+            Some(existing) if existing.kind == moving.kind && existing.tag == moving.tag => {
                 let cap = existing.kind.max_stack();
                 let free = cap.saturating_sub(existing.count).min(moving.count);
                 let mut merged = existing;
@@ -765,7 +771,10 @@ fn station_move_item(
                 container.replace(target_index, merged);
                 let unplaced = moving.count - free;
                 if unplaced > 0 {
-                    back_to_source = Some(ItemStack { kind: moving.kind, count: unplaced });
+                    back_to_source = Some(ItemStack {
+                        count: unplaced,
+                        ..moving
+                    });
                     changed = free > 0;
                 }
             }
@@ -848,7 +857,7 @@ fn container_move_item(world: &mut World, pos: TilePos, from: usize, to: usize) 
             container.put(to, source);
             container.take(from);
         }
-        Some(existing) if existing.kind == source.kind => {
+        Some(existing) if existing.kind == source.kind && existing.tag == source.tag => {
             if !containers::can_put_into(kind, to, source.kind) {
                 return false;
             }
@@ -865,8 +874,8 @@ fn container_move_item(world: &mut World, pos: TilePos, from: usize, to: usize) 
                 container.replace(
                     from,
                     ItemStack {
-                        kind: source.kind,
                         count: left,
+                        ..source
                     },
                 );
             } else {
@@ -900,8 +909,10 @@ pub(crate) fn try_place_item(world: &mut World, pos: TilePos, stack: ItemStack) 
             world.set_item(pos, Some(stack));
             true
         }
-        Some(existing) if existing.kind == stack.kind
-            && existing.count + stack.count <= stack.kind.max_stack() =>
+        Some(existing)
+            if existing.kind == stack.kind
+                && existing.tag == stack.tag
+                && existing.count + stack.count <= stack.kind.max_stack() =>
         {
             let mut merged = existing;
             merged.count += stack.count;
@@ -934,7 +945,9 @@ fn find_drop_tile(world: &World, center: TilePos, stack: ItemStack) -> Option<Ti
                     && match world.item_at(pos) {
                         None => true,
                         Some(existing) => {
-                            existing.kind == stack.kind && existing.count + stack.count <= stack.kind.max_stack()
+                            existing.kind == stack.kind
+                                && existing.tag == stack.tag
+                                && existing.count + stack.count <= stack.kind.max_stack()
                         }
                     };
                 if fits {

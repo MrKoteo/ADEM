@@ -15,6 +15,7 @@ fn spawn_angler(world: &mut World, pos: WorldPos) -> u64 {
     let mind = world.entities.get_mut(id).unwrap().mind.as_mut().unwrap();
     mind.inventory.items[0] = Some(ItemStack {
         kind: ItemKind::FishingRodPrimal,
+        tag: None,
         count: 1,
     });
     mind.selected_slot = 0;

@@ -33,7 +33,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use super::items::{ITEM_KIND_COUNT, Inventory, ItemKind, ItemStack};
+use super::crops::CropKind;
+use super::items::{ITEM_KIND_COUNT, Inventory, ItemKind, ItemStack, ItemTag};
 use super::knowledge::{KnowledgeCatalog, KnowledgeSet};
 use super::objects::BuildingKind;
 
@@ -162,10 +163,10 @@ impl CrafterKind {
 pub enum RecipeBody {
     /// Форма сетки: обрезана по занятым клеткам.
     Shaped(ShapedPattern),
-    /// Набор ингредиентов: виды + количества, слитые и отсортированные.
-    Shapeless(Vec<(ItemKind, u32)>),
-    /// Кулинарный вход: вид + количество.
-    Cooking { input: (ItemKind, u32) },
+    /// Набор ингредиентов: вид + тег + количество, слитые и отсортированные.
+    Shapeless(Vec<(ItemKind, Option<ItemTag>, u32)>),
+    /// Кулинарный вход: вид + тег + количество.
+    Cooking { input: (ItemKind, Option<ItemTag>, u32) },
 }
 
 /// Разобранный рецепт с уже разрешёнными видами предметов.
@@ -184,7 +185,7 @@ pub struct CraftRecipe {
     pub tools: Vec<ItemKind>,
     /// Стоимость одного крафта (слитая и отсортированная). Для готовки —
     /// вход. Считается один раз при загрузке: массовый крафт не аллоцирует.
-    cost: Vec<(ItemKind, u32)>,
+    cost: Vec<(ItemKind, Option<ItemTag>, u32)>,
     /// Требуемые технологии/SI (id карточек). Пусто — требований нет.
     pub knowledge: Vec<String>,
 }
@@ -196,7 +197,7 @@ pub struct ShapedPattern {
     pub height: usize,
     /// Клетки row-major, длина `width * height`. `None` — пустая клетка
     /// внутри формы (дырка, которая должна остаться пустой).
-    pub cells: Vec<Option<ItemKind>>,
+    pub cells: Vec<Option<(ItemKind, Option<ItemTag>)>>,
 }
 
 /// Набор рецептов с индексами по крафтерам. Загружается один раз при старте.
@@ -291,14 +292,29 @@ impl CraftBook {
         None
     }
 
-    /// Кулинарный рецепт для входа — O(1) по индексу предмета.
+    /// Кулинарный рецепт для входа: без тега — O(1) по индексу предмета,
+    /// с тегом — линейный обход группы (редкий путь, рецептов с тегами мало).
     pub fn cooking_recipe(
         &self,
         crafter: CrafterKind,
         input: ItemKind,
+        tag: Option<ItemTag>,
     ) -> Option<&CraftRecipe> {
         let index = self.cooking[crafter as usize][input as usize];
-        (index != u32::MAX).then(|| &self.recipes[index as usize])
+        if tag.is_none() {
+            return (index != u32::MAX).then(|| &self.recipes[index as usize]);
+        }
+        self.groups[crafter as usize].iter().find_map(|&index| {
+            let recipe = &self.recipes[index as usize];
+            match &recipe.body {
+                RecipeBody::Cooking { input: wanted }
+                    if wanted.0 == input && wanted.1 == tag =>
+                {
+                    Some(recipe)
+                }
+                _ => None,
+            }
+        })
     }
 
     /// Рецепты группы в порядке загрузки (отладка, тесты, будущий справочник).
@@ -426,7 +442,9 @@ fn push_recipe(
     for &parent in &recipe.parents {
         seen.insert((parent, recipe.id.clone()));
         book.groups[parent as usize].push(index);
-        if let RecipeBody::Cooking { input } = &recipe.body {
+        if let RecipeBody::Cooking { input } = &recipe.body
+            && input.1.is_none()
+        {
             let slot = &mut book.cooking[parent as usize][input.0 as usize];
             if *slot == u32::MAX {
                 *slot = index;
@@ -456,8 +474,8 @@ impl CraftRecipe {
         }
     }
 
-    /// Вход кулинарного рецепта (вид + количество).
-    pub fn cooking_input(&self) -> Option<(ItemKind, u32)> {
+    /// Вход кулинарного рецепта (вид + тег + количество).
+    pub fn cooking_input(&self) -> Option<(ItemKind, Option<ItemTag>, u32)> {
         match &self.body {
             RecipeBody::Cooking { input } => Some(*input),
             _ => None,
@@ -511,7 +529,7 @@ impl CraftRecipe {
         missing
     }
     /// Стоимость рецепта без инструментов.
-    pub fn cost(&self) -> &[(ItemKind, u32)] {
+    pub fn cost(&self) -> &[(ItemKind, Option<ItemTag>, u32)] {
         &self.cost
     }
 
@@ -523,7 +541,7 @@ impl CraftRecipe {
         }
         self.cost
             .iter()
-            .all(|&(kind, count)| inventory.count_of(kind) >= count)
+            .all(|&(kind, tag, count)| inventory.count_of_tagged(kind, tag) >= count)
     }
 
     /// Крафт напрямую из инвентаря, без сетки 3×3. Используется ИИ.
@@ -535,19 +553,20 @@ impl CraftRecipe {
         }
 
         let mut probe = *inventory;
-        for &(kind, count) in &self.cost {
-            if !probe.take_items(kind, count) {
+        for &(kind, tag, count) in &self.cost {
+            if !probe.take_tagged(kind, tag, count) {
                 return false;
             }
         }
-        if probe.add(self.result.kind, self.result.count) != 0 {
+        if probe.add_stack(self.result) != 0 {
             return false;
         }
 
-        for &(kind, count) in &self.cost {
-            let _ = inventory.take_items(kind, count);
+        for &(kind, tag, count) in &self.cost {
+            let _ = inventory.take_tagged(kind, tag, count);
         }
-        let _ = inventory.add(self.result.kind, self.result.count);
+        let left = inventory.add_stack(self.result);
+        debug_assert_eq!(left, 0, "проверка места должна гарантировать стак");
         true
     }
 
@@ -558,7 +577,7 @@ impl CraftRecipe {
     pub fn consume(&self, grid: &mut [Option<ItemStack>; GRID_SLOTS]) {
         match &self.body {
             RecipeBody::Shapeless(ingredients) => {
-                for &(kind, count) in ingredients {
+                for &(kind, tag, count) in ingredients {
                     if is_grid_tool(kind) {
                         continue;
                     }
@@ -568,7 +587,7 @@ impl CraftRecipe {
                             break;
                         }
                         let Some(stack) = cell else { continue };
-                        if stack.kind != kind || is_grid_tool(stack.kind) {
+                        if stack.kind != kind || stack.tag != tag || is_grid_tool(stack.kind) {
                             continue;
                         }
                         let take = stack.count.min(left);
@@ -596,10 +615,10 @@ impl CraftRecipe {
         }
     }
 
-    /// Стоимость одного крафта по видам предметов. Для формы — по одному
-    /// предмету с каждой занятой клетки, для бесформенного — количества из
-    /// рецепта. Одинаковые виды сложены при загрузке.
-    fn ingredient_cost(&self) -> &[(ItemKind, u32)] {
+    /// Стоимость одного крафта по видам и тегам предметов. Для формы — по
+    /// одному предмету с каждой занятой клетки, для бесформенного — количества
+    /// из рецепта. Одинаковые вид+тег сложены при загрузке.
+    fn ingredient_cost(&self) -> &[(ItemKind, Option<ItemTag>, u32)] {
         &self.cost
     }
 
@@ -611,17 +630,17 @@ impl CraftRecipe {
         inventory: &Inventory,
     ) -> u32 {
         let mut max = u32::MAX;
-        for &(kind, need) in self.ingredient_cost() {
+        for &(kind, tag, need) in self.ingredient_cost() {
             if need == 0 {
                 continue;
             }
             let in_grid: u32 = grid
                 .iter()
                 .flatten()
-                .filter(|stack| stack.kind == kind)
+                .filter(|stack| stack.kind == kind && stack.tag == tag)
                 .map(|stack| stack.count)
                 .sum();
-            let available = in_grid + inventory.count_of(kind);
+            let available = in_grid + inventory.count_of_tagged(kind, tag);
             max = max.min(available / need);
         }
         // Пустой рецепт не должен давать бесконечность.
@@ -672,14 +691,14 @@ impl CraftRecipe {
         if !self.is_grid() {
             return false;
         }
-        let enough_ingredients = self.ingredient_cost().iter().all(|&(kind, need)| {
+        let enough_ingredients = self.ingredient_cost().iter().all(|&(kind, tag, need)| {
             let in_grid: u32 = grid
                 .iter()
                 .flatten()
-                .filter(|stack| stack.kind == kind)
+                .filter(|stack| stack.kind == kind && stack.tag == tag)
                 .map(|stack| stack.count)
                 .sum();
-            in_grid + inventory.count_of(kind) >= need
+            in_grid + inventory.count_of_tagged(kind, tag) >= need
         });
         if !enough_ingredients {
             return false;
@@ -689,11 +708,11 @@ impl CraftRecipe {
         self.consume(grid);
         // Результат проверяем после списания: ингредиенты могли освободить
         // слот. Не влез — возвращаем сетку в исходное состояние.
-        if !inventory.can_fit(self.result.kind, self.result.count) {
+        if !inventory.can_fit_stack(self.result) {
             *grid = template;
             return false;
         }
-        let left = inventory.add(self.result.kind, self.result.count);
+        let left = inventory.add_stack(self.result);
         debug_assert_eq!(left, 0, "проверка can_fit должна гарантировать место");
         self.refill_grid(grid, inventory, &template);
         true
@@ -714,11 +733,14 @@ impl CraftRecipe {
             };
             let current = cell.map_or(0, |stack| stack.count);
             let missing = template_stack.count.saturating_sub(current);
-            if missing == 0 || !inventory.take_items(template_stack.kind, missing) {
+            if missing == 0
+                || !inventory.take_tagged(template_stack.kind, template_stack.tag, missing)
+            {
                 continue;
             }
             *cell = Some(ItemStack {
                 kind: template_stack.kind,
+                tag: template_stack.tag,
                 count: current + missing,
             });
         }
@@ -738,7 +760,7 @@ impl CraftRecipe {
         for stack in grid.iter().flatten() {
             let Some(index) = ingredients
                 .iter()
-                .position(|(kind, _)| *kind == stack.kind)
+                .position(|(kind, tag, _)| *kind == stack.kind && *tag == stack.tag)
             else {
                 return false;
             };
@@ -747,7 +769,7 @@ impl CraftRecipe {
         ingredients
             .iter()
             .enumerate()
-            .all(|(index, &(_, need))| actual[index] == need)
+            .all(|(index, &(_, _, need))| actual[index] == need)
     }
 
     /// Совпадение по форме: та же обрезанная ширина/высота и те же виды
@@ -765,9 +787,9 @@ impl CraftRecipe {
         for row in 0..height {
             for col in 0..width {
                 let index = (top + row) * 3 + left + col;
-                let cell_kind = grid[index].map(|stack| stack.kind);
+                let cell = grid[index].map(|stack| (stack.kind, stack.tag));
                 let want = pattern.cells[row * width + col];
-                if cell_kind != want {
+                if cell != want {
                     return false;
                 }
             }
@@ -784,39 +806,56 @@ fn is_grid_tool(kind: ItemKind) -> bool {
     kind.tool_class().is_some()
 }
 
-/// Складывает стоимость одного ингредиента в список «вид → количество».
-fn add_cost(cost: &mut Vec<(ItemKind, u32)>, kind: ItemKind, count: u32) {
-    match cost.iter_mut().find(|(existing, _)| *existing == kind) {
-        Some((_, total)) => *total += count,
-        None => cost.push((kind, count)),
+/// Ключ сортировки ингредиентов: вид, затем тег (культура или конец).
+fn ingredient_sort_key(ingredient: &(ItemKind, Option<ItemTag>, u32)) -> (u8, u8) {
+    let (kind, tag, _) = *ingredient;
+    let crop = tag
+        .and_then(|tag| tag.crop)
+        .map_or(u8::MAX, |crop| crop as u8);
+    (kind as u8, crop)
+}
+
+/// Складывает стоимость одного ингредиента в список «вид+тег → количество».
+fn add_cost(
+    cost: &mut Vec<(ItemKind, Option<ItemTag>, u32)>,
+    kind: ItemKind,
+    tag: Option<ItemTag>,
+    count: u32,
+) {
+    match cost
+        .iter_mut()
+        .find(|(existing_kind, existing_tag, _)| *existing_kind == kind && *existing_tag == tag)
+    {
+        Some((_, _, total)) => *total += count,
+        None => cost.push((kind, tag, count)),
     }
 }
 
 /// Стоимость одного крафта по телу рецепта (считается при загрузке).
 /// Инструменты в сетке — помощники и не расходуются, поэтому в стоимость
 /// не входят: иначе один топор ограничивал бы массовый крафт одним разом.
-fn build_cost(body: &RecipeBody) -> Vec<(ItemKind, u32)> {
+fn build_cost(body: &RecipeBody) -> Vec<(ItemKind, Option<ItemTag>, u32)> {
     let mut cost = Vec::new();
     match body {
         RecipeBody::Shaped(pattern) => {
-            for kind in pattern.cells.iter().flatten() {
-                if is_grid_tool(*kind) {
-                    continue;
-                }
-                add_cost(&mut cost, *kind, 1);
-            }
-        }
-        RecipeBody::Shapeless(ingredients) => {
-            for &(kind, count) in ingredients {
+            for &(kind, tag) in pattern.cells.iter().flatten() {
                 if is_grid_tool(kind) {
                     continue;
                 }
-                add_cost(&mut cost, kind, count);
+                add_cost(&mut cost, kind, tag, 1);
             }
         }
-        RecipeBody::Cooking { input } => add_cost(&mut cost, input.0, input.1),
+        RecipeBody::Shapeless(ingredients) => {
+            for &(kind, tag, count) in ingredients {
+                if is_grid_tool(kind) {
+                    continue;
+                }
+                add_cost(&mut cost, kind, tag, count);
+            }
+        }
+        RecipeBody::Cooking { input } => add_cost(&mut cost, input.0, input.1, input.2),
     }
-    cost.sort_by_key(|(kind, _)| *kind as u8);
+    cost.sort_by_key(ingredient_sort_key);
     cost
 }
 
@@ -870,8 +909,23 @@ struct RawRecipe {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum RawIngredients {
-    Keyed(BTreeMap<String, String>),
+    Keyed(BTreeMap<String, RawItemRef>),
     List(Vec<RawIngredient>),
+}
+
+/// Ссылка на предмет в карте символов: строка или объект с тегом.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawItemRef {
+    Id(String),
+    Detailed(RawItemObject),
+}
+
+#[derive(Deserialize)]
+struct RawItemObject {
+    item: String,
+    #[serde(default)]
+    tag: Option<RawTag>,
 }
 
 #[derive(Deserialize)]
@@ -879,6 +933,8 @@ struct RawIngredient {
     item: String,
     #[serde(default = "one")]
     count: u32,
+    #[serde(default)]
+    tag: Option<RawTag>,
 }
 
 #[derive(Deserialize)]
@@ -886,6 +942,31 @@ struct RawStack {
     item: String,
     #[serde(default = "one")]
     count: u32,
+    #[serde(default)]
+    tag: Option<RawTag>,
+}
+
+/// Тег предмета в JSON: дополнительные данные стека. Поля строгие, чтобы
+/// опечатка в данных не молча теряла тег; пустой объект — отсутствие тега.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawTag {
+    #[serde(default)]
+    crop: Option<String>,
+}
+
+/// Разрешает тег из JSON. `None` и пустой объект нормализуются в `None`;
+/// неизвестная культура — ошибка загрузки рецепта.
+fn parse_tag(raw: Option<&RawTag>) -> Result<Option<ItemTag>, String> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let Some(crop) = raw.crop.as_deref() else {
+        return Ok(None);
+    };
+    CropKind::from_id(crop)
+        .map(|crop| Some(ItemTag::for_crop(crop)))
+        .ok_or_else(|| format!("неизвестная культура в теге: {crop}"))
 }
 
 /// `parent` в JSON: одна строка или массив строк.
@@ -941,6 +1022,7 @@ pub fn parse_recipe(json: &str) -> Result<CraftRecipe, String> {
     if raw.result.count == 0 {
         return Err("количество результата должно быть больше нуля".to_string());
     }
+    let result_tag = parse_tag(raw.result.tag.as_ref())?;
 
     // Требуемые инструменты: известные предметы, не больше слотов стола.
     if raw.tools.len() > 4 {
@@ -976,7 +1058,11 @@ pub fn parse_recipe(json: &str) -> Result<CraftRecipe, String> {
         id: raw.id,
         parents,
         body,
-        result: ItemStack { kind: result_kind, count: raw.result.count },
+        result: ItemStack {
+            kind: result_kind,
+            tag: result_tag,
+            count: raw.result.count,
+        },
         tools,
         cost,
         knowledge: raw.knowledge,
@@ -1003,7 +1089,8 @@ fn parse_cooking_body(raw: &RawRecipe) -> Result<RecipeBody, String> {
     if input.count == 0 {
         return Err(format!("нулевое количество входа: {}", input.item));
     }
-    Ok(RecipeBody::Cooking { input: (kind, input.count) })
+    let tag = parse_tag(input.tag.as_ref())?;
+    Ok(RecipeBody::Cooking { input: (kind, tag, input.count) })
 }
 
 /// Тело сеточного рецепта: shaped (карта символов + grid) или shapeless.
@@ -1030,12 +1117,13 @@ fn parse_grid_body(raw: &RawRecipe) -> Result<RecipeBody, String> {
             if ingredient.count == 0 {
                 return Err(format!("нулевое количество ингредиента: {}", ingredient.item));
             }
-            add_cost(&mut ingredients, kind, ingredient.count);
+            let tag = parse_tag(ingredient.tag.as_ref())?;
+            add_cost(&mut ingredients, kind, tag, ingredient.count);
         }
         if ingredients.len() > GRID_SLOTS {
             return Err("у бесформенного рецепта больше девяти разных ингредиентов".to_string());
         }
-        ingredients.sort_by_key(|(kind, _)| *kind as u8);
+        ingredients.sort_by_key(ingredient_sort_key);
         return Ok(RecipeBody::Shapeless(ingredients));
     }
 
@@ -1047,30 +1135,40 @@ fn parse_grid_body(raw: &RawRecipe) -> Result<RecipeBody, String> {
     if keys.is_empty() {
         return Err("у shaped-рецепта пустая карта ingredients".to_string());
     }
-    let mut resolved: BTreeMap<&str, ItemKind> = BTreeMap::new();
+    let mut resolved: BTreeMap<&str, (ItemKind, Option<ItemTag>)> = BTreeMap::new();
     for (symbol, item) in keys {
         if symbol.is_empty() {
             return Err("пустой символ в ingredients".to_string());
         }
-        let kind = ItemKind::from_id(item)
-            .ok_or_else(|| format!("неизвестный ингредиент формы: {item}"))?;
-        resolved.insert(symbol.as_str(), kind);
+        let (kind, tag) = match item {
+            RawItemRef::Id(id) => {
+                let kind = ItemKind::from_id(id)
+                    .ok_or_else(|| format!("неизвестный ингредиент формы: {id}"))?;
+                (kind, None)
+            }
+            RawItemRef::Detailed(object) => {
+                let kind = ItemKind::from_id(&object.item)
+                    .ok_or_else(|| format!("неизвестный ингредиент формы: {}", object.item))?;
+                (kind, parse_tag(object.tag.as_ref())?)
+            }
+        };
+        resolved.insert(symbol.as_str(), (kind, tag));
     }
     let pattern = parse_pattern(&raw.grid, &resolved)?;
     Ok(RecipeBody::Shaped(pattern))
 }
 
-/// Проверяет сетку 3×3, разворачивает символы в `ItemKind` и обрезает
+/// Проверяет сетку 3×3, разворачивает символы в вид+тег и обрезает
 /// форму по занятым клеткам.
 fn parse_pattern(
     grid: &[Vec<Option<String>>],
-    keys: &BTreeMap<&str, ItemKind>,
+    keys: &BTreeMap<&str, (ItemKind, Option<ItemTag>)>,
 ) -> Result<ShapedPattern, String> {
     if grid.len() != 3 || grid.iter().any(|row| row.len() != 3) {
         return Err("форма рецепта должна быть сеткой 3×3".to_string());
     }
 
-    let mut cells: [Option<ItemKind>; GRID_SLOTS] = [None; GRID_SLOTS];
+    let mut cells: [Option<(ItemKind, Option<ItemTag>)>; GRID_SLOTS] = [None; GRID_SLOTS];
     let mut left = 3;
     let mut top = 3;
     let mut right = 0;
@@ -1080,10 +1178,10 @@ fn parse_pattern(
     for (y, row) in grid.iter().enumerate() {
         for (x, cell) in row.iter().enumerate() {
             let Some(symbol) = cell else { continue };
-            let Some(&kind) = keys.get(symbol.as_str()) else {
+            let Some(&item) = keys.get(symbol.as_str()) else {
                 return Err(format!("символ '{symbol}' не описан в ingredients"));
             };
-            cells[y * 3 + x] = Some(kind);
+            cells[y * 3 + x] = Some(item);
             left = left.min(x);
             top = top.min(y);
             right = right.max(x);

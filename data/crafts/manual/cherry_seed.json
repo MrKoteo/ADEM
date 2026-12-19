@@ -1,0 +1,9 @@
+{
+  "id": "cherry_seed",
+  "parent": "manual",
+  "shapeless": true,
+  "ingredients": [
+    { "item": "cherry", "count": 1 }
+  ],
+  "result": { "item": "seeds", "tag":{"crop":"cherry"}, "count": 1 }
+}

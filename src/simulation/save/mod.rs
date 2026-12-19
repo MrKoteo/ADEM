@@ -19,11 +19,11 @@
 //!       высоты:   tag u8: 0 = Uniform + u8 | 1 = Full + 256 байт
 //!       ресурсы:  u16 count + [index u8, kind u8, amount u16] по индексам
 //!       объекты:  u16 count + [index u8, kind u8, stage u8, charge u16]
-//!       предметы: u16 count + [index u8, kind u8, count u32] по индексам
+//!       предметы: u16 count + [index u8, stack] по индексам
 //!       культуры: u16 count + [index u8, kind u8, stage u8] по индексам
 //!       контейнеры: u16 count + [index u8, kind u8, cook u8+u64,
 //!                     burn u8+u64, fuel u8, u16 slots + слоты]
-//!       слот контейнера: tag u8: 0 = пусто | 1 = kind u8 + count u32
+//!       слот контейнера: tag u8: 0 = пусто | 1 = stack
 //!   существа:
 //!     next_id u64
 //!     count   u32 + [id u64, kind u8, x f32, y f32, prev_x f32, prev_y f32,
@@ -35,8 +35,7 @@
 //!                    mind u8: 0 = нет (неразумное) | 1 = запись ниже]
 //!                    mind:  selected_slot u8,
 //!                           слоты misc / брони / одежды / косметики /
-//!                           мусорки (слот: tag u8: 0 = пусто | 1 =
-//!                           kind u8 + count u32)]
+//!                           мусорки (слот: tag u8: 0 = пусто | 1 = stack)]
 //!                    по возрастанию id
 //!   поселения:
 //!     count u32 + [id u64, center_x u32, center_y u32,
@@ -52,7 +51,7 @@
 //!   воткнутые копья:
 //!     count   u32 + [x f32, y f32, heading f32, pitch f32]
 //!   item-сущности (дроп):
-//!     count   u32 + [id u64, x f32, y f32, kind u8, count u32,
+//!     count   u32 + [id u64, x f32, y f32, stack,
 //!                    spawn_tick u64, pickup_after_tick u64] по возрастанию id
 //!   планировщик:
 //!     current_tick     u64 (должен совпадать с tick из заголовка)
@@ -61,6 +60,9 @@
 //!     ближнее окно:    u64 число бакетов + бакеты
 //!                      [u64 count + [id u64, вид задачи] на бакет]
 //!     дальние:         u64 count + [tick u64, id u64, вид задачи] по (tick, id)
+//!
+//! Стек (`stack`): байт вида (бит `0x80` — есть тег), при теге байт
+//! дискриминанта культуры, затем `count u32`. Пустой тег не пишется.
 //! ```
 //!
 //! Обход разреженных слоёв идёт по возрастанию индексов, списки
@@ -77,7 +79,7 @@ use std::fmt;
 
 /// Версия формата сохранения. При несовместимых изменениях — увеличить
 /// и решить, поддерживать ли чтение старых версий.
-pub const SAVE_FORMAT_VERSION: u32 = 11;
+pub const SAVE_FORMAT_VERSION: u32 = 12;
 
 /// MAGIC в начале файла.
 pub(super) const MAGIC: [u8; 4] = *b"ADEM";

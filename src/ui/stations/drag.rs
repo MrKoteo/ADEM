@@ -13,7 +13,7 @@ use crate::simulation::commands::Command;
 use crate::simulation::containers::{self, capacity, can_put_into, SLOT_AREA_PLAYER_MISC};
 use crate::simulation::items::{self, SlotArea, SlotRef};
 use crate::simulation::objects::ObjectKind;
-use crate::simulation::{ItemKind, TilePos};
+use crate::simulation::TilePos;
 use crate::ui::icons::UiIcons;
 use crate::ui::inventory::{DragGhost, GHOST_HALF};
 use crate::ui::stations::shared::{
@@ -78,7 +78,7 @@ pub(crate) fn on_station_slot_activated(
         && let StationAddress::Container(index) = address
         && containers::is_output_slot(kind, index)
         && let Some(stack) = stack_at(&station, &state, address)
-        && let Some(target) = opposite_target(&state, pos, kind, address, stack.kind, stack.count)
+        && let Some(target) = opposite_target(&state, pos, kind, address, stack, stack.count)
     {
         queue.0.push(Command::StationMoveItem {
             pos,
@@ -127,7 +127,7 @@ fn move_half(
         return;
     };
     let half = stack.count.div_ceil(2);
-    let Some(target) = opposite_target(state, pos, kind, address, stack.kind, half) else {
+    let Some(target) = opposite_target(state, pos, kind, address, stack, half) else {
         return;
     };
     queue.0.push(Command::StationMoveItem {
@@ -152,7 +152,7 @@ fn quick_move(
     let Some(stack) = stack_at(station, state, address) else {
         return;
     };
-    let Some(target) = opposite_target(state, pos, kind, address, stack.kind, stack.count)
+    let Some(target) = opposite_target(state, pos, kind, address, stack, stack.count)
     else {
         return;
     };
@@ -174,10 +174,11 @@ fn opposite_target(
     pos: TilePos,
     kind: ObjectKind,
     address: StationAddress,
-    item: ItemKind,
+    stack: items::ItemStack,
     count: u32,
 ) -> Option<(u8, u8)> {
     let p = state.controlled_mind()?;
+    let item = stack.kind;
     match address {
         StationAddress::Container(_) => {
             // В misc игрока: сначала частичный стек того же предмета
@@ -185,7 +186,11 @@ fn opposite_target(
             (0..items::MISC_SLOTS)
                 .find(|&i| match p.inventory.items.get(i).copied().flatten() {
                     None => true,
-                    Some(s) => s.kind == item && s.count + count <= item.max_stack(),
+                    Some(s) => {
+                        s.kind == item
+                            && s.tag == stack.tag
+                            && s.count + count <= item.max_stack()
+                    }
                 })
                 .map(|i| (SLOT_AREA_PLAYER_MISC, i as u8))
         }
@@ -200,7 +205,11 @@ fn opposite_target(
                 .find(|&slot| {
                     match containers::container_at(world, pos).and_then(|c| c.get(slot)) {
                         None => true,
-                        Some(s) => s.kind == item && s.count + count <= item.max_stack(),
+                        Some(s) => {
+                            s.kind == item
+                                && s.tag == stack.tag
+                                && s.count + count <= item.max_stack()
+                        }
                     }
                 })
                 .map(|slot| (slot as u8, 0))

@@ -7,7 +7,7 @@
 //! хранится — урожай сеется от (seed, тик, координаты), поэтому детерминирован
 //! и воспроизводим после загрузки сохранения.
 
-use super::items::ItemKind;
+use super::items::{ItemKind, ItemStack, ItemTag};
 use super::dirty::DirtyTiles;
 use super::scheduler::{Scheduler, TaskKind};
 use super::vegetation;
@@ -57,6 +57,33 @@ impl CropKind {
             _ => None,
         }
     }
+    /// Стабильный строковый id культуры для тегов и JSON.
+    pub fn id(self) -> &'static str {
+        match self {
+            CropKind::Wheat => "wheat",
+            CropKind::Beetroot => "beetroot",
+            CropKind::Carrot => "carrot",
+            CropKind::Potato => "potato",
+            CropKind::Cherry => "cherry",
+        }
+    }
+
+    /// Культура по строковому id из тега/JSON.
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|crop| crop.id() == id)
+    }
+
+    /// Отображаемое название культуры (тултип семян).
+    pub fn name(self) -> &'static str {
+        match self {
+            CropKind::Wheat => "Пшеница",
+            CropKind::Beetroot => "Свёкла",
+            CropKind::Carrot => "Морковь",
+            CropKind::Potato => "Картофель",
+            CropKind::Cherry => "Вишня",
+        }
+    }
+
     /// Число стадий роста вида: стадия 0 — всходы, последняя — зрелость.
     pub fn stage_count(self) -> usize {
         match self {
@@ -69,18 +96,32 @@ impl CropKind {
     pub fn stage_interval_ticks(self) -> u64 {
         GROWTH_CYCLE_TICKS / (self.stage_count() as u64 - 1)
     }
-    /// Предмет, которым культура сажается (семена у пшеницы и свёклы,
-    /// корнеплоды и ягода — сами плодом, как в Minecraft).
-    pub fn seed_item(self) -> ItemKind {
+    /// Предмет и тег, которым культура сажается: пшеница и свёкла —
+    /// универсальные семена с тегом культуры, остальные — самим плодом.
+    pub fn seed_item(self) -> (ItemKind, Option<ItemTag>) {
         match self {
-            CropKind::Wheat => ItemKind::WheatSeeds,
-            CropKind::Beetroot => ItemKind::BeetrootSeeds,
-            CropKind::Carrot | CropKind::Potato | CropKind::Cherry => self.product_item(),
+            CropKind::Wheat | CropKind::Beetroot | CropKind::Carrot | CropKind::Cherry => (
+                ItemKind::Seeds,
+                Some(ItemTag::for_crop(self)),
+            ),
+            CropKind::Potato => {
+                (self.product_item(), None)
+            }
         }
     }
-    /// Культура по сажаемому предмету (`CropKind::seed_item`).
-    pub fn from_seed_item(kind: ItemKind) -> Option<Self> {
-        Self::ALL.into_iter().find(|crop| crop.seed_item() == kind)
+    /// Культура по сажаемому предмету и тегу (`CropKind::seed_item`).
+    /// Универсальные семена несут культуру в теге; плоды сажаются без тега.
+    pub fn from_seed_item(kind: ItemKind, tag: Option<ItemTag>) -> Option<Self> {
+        if kind == ItemKind::Seeds {
+            return tag.and_then(|tag| tag.crop);
+        }
+        if tag.is_some() {
+            return None;
+        }
+        match kind {
+            ItemKind::Potato => Some(CropKind::Potato),
+            _ => None,
+        }
     }
     /// Основной предмет урожая.
     pub fn product_item(self) -> ItemKind {
@@ -92,22 +133,47 @@ impl CropKind {
             CropKind::Cherry => ItemKind::Cherry,
         }
     }
-    /// Урожай зрелой культуры: пары (предмет, количество). Детерминированный
-    /// (без бросков — одинаков для тайла и стадии): зерно/свёкла возвращают
-    /// семена на повторный посев, корнеплоды и вишня — сам плод.
-    pub fn harvest_yield(self) -> [(ItemKind, u32); 2] {
+    /// Урожай зрелой культуры: два стека (нулевой count — пустая позиция).
+    /// Детерминированный: зерно/свёкла возвращают семена на повторный
+    /// посев, корнеплоды и вишня — сам плод.
+    pub fn harvest_yield(self) -> [ItemStack; 2] {
         match self {
             CropKind::Wheat => [
-                (ItemKind::Wheat, 1),
-                (ItemKind::WheatSeeds, 2),
+                ItemStack::new(ItemKind::Wheat, 1),
+                ItemStack::tagged(
+                    ItemKind::Seeds,
+                    Some(ItemTag::for_crop(CropKind::Wheat)),
+                    2,
+                ),
             ],
             CropKind::Beetroot => [
-                (ItemKind::Beetroot, 1),
-                (ItemKind::BeetrootSeeds, 2),
+                ItemStack::new(ItemKind::Beetroot, 1),
+                ItemStack::tagged(
+                    ItemKind::Seeds,
+                    Some(ItemTag::for_crop(CropKind::Beetroot)),
+                    2,
+                ),
             ],
-            CropKind::Carrot => [(ItemKind::Carrot, 2), (ItemKind::Carrot, 0)],
-            CropKind::Potato => [(ItemKind::Potato, 2), (ItemKind::Potato, 0)],
-            CropKind::Cherry => [(ItemKind::Cherry, 2), (ItemKind::Cherry, 0)],
+            CropKind::Carrot => [
+                ItemStack::new(ItemKind::Carrot, 2),
+                ItemStack::tagged(
+                    ItemKind::Seeds,
+                    Some(ItemTag::for_crop(CropKind::Carrot)),
+                    2,
+                ),
+            ],
+            CropKind::Potato => [
+                ItemStack::new(ItemKind::Potato, 2),
+                ItemStack::new(ItemKind::Potato, 0),
+            ],
+            CropKind::Cherry => [
+                ItemStack::new(ItemKind::Cherry, 2),
+                ItemStack::tagged(
+                    ItemKind::Seeds,
+                    Some(ItemTag::for_crop(CropKind::Cherry)),
+                    2,
+                ),
+            ],
         }
     }
 }

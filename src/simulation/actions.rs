@@ -76,6 +76,11 @@ pub fn selected_item(world: &World, actor: u64) -> Option<ItemKind> {
     mind(world, actor).and_then(|m| m.selected_item())
 }
 
+/// Стек с тегом в выбранном слоте хотбара существа.
+pub fn selected_stack(world: &World, actor: u64) -> Option<ItemStack> {
+    mind(world, actor).and_then(|m| m.selected_stack())
+}
+
 /// Позиция существа; `None` — существа с таким id нет.
 pub fn pos_of(world: &World, actor: u64) -> Option<WorldPos> {
     Some(world.entities.get(actor)?.pos)
@@ -337,19 +342,22 @@ pub fn harvest_crop(world: &mut World, actor: u64, pos: TilePos) -> bool {
     }
     let yields = crop.kind.harvest_yield();
     // Место проверяется до уборки: урожай не исчезает «в никуда».
+    // Проба на копии инвентаря учитывает и общий остаток слотов.
     let fits = mind(world, actor).is_some_and(|m| {
-        yields.iter().all(|(kind, count)| {
-            *count == 0 || m.inventory.can_fit(*kind, *count)
-        })
+        let mut probe = m.inventory;
+        yields
+            .iter()
+            .all(|stack| stack.count == 0 || probe.add_stack(*stack) == 0)
     });
     if !fits {
         return false;
     }
-    for (kind, count) in yields {
-        if count > 0
-            && let Some(m) = mind_mut(world, actor)
-        {
-            m.inventory.add(kind, count);
+    if let Some(m) = mind_mut(world, actor) {
+        for stack in yields {
+            if stack.count > 0 {
+                let left = m.inventory.add_stack(stack);
+                debug_assert_eq!(left, 0, "проверка места должна гарантировать стаки");
+            }
         }
     }
     world.set_crop(pos, None);
@@ -357,11 +365,14 @@ pub fn harvest_crop(world: &mut World, actor: u64, pos: TilePos) -> bool {
 }
 
 /// Посев культуры в пашню предметом из выбранного слота хотбара
-/// (семена пшеницы/свёклы, корнеплоды, вишня). Списывает один предмет,
+/// (семена с тегом культуры, корнеплоды, вишня). Списывает один предмет,
 /// кладёт всходы. Задачу роста ставит команда `PlayerSow` — ей доступен
 /// планировщик.
 pub fn sow(world: &mut World, actor: u64, pos: TilePos) -> bool {
-    let Some(crop_kind) = selected_item(world, actor).and_then(CropKind::from_seed_item) else {
+    let Some(seed) = selected_stack(world, actor) else {
+        return false;
+    };
+    let Some(crop_kind) = CropKind::from_seed_item(seed.kind, seed.tag) else {
         return false;
     };
     if !reachable(world, actor, pos) {
@@ -492,6 +503,7 @@ fn chop_tree(world: &mut World, actor: u64, pos: TilePos, obj: WorldObject, tick
         center,
         ItemStack {
             kind: ItemKind::TreeLog,
+            tag: None,
             count: logs,
         },
         tick,
@@ -502,6 +514,7 @@ fn chop_tree(world: &mut World, actor: u64, pos: TilePos, obj: WorldObject, tick
             center,
             ItemStack {
                 kind: ItemKind::Apple,
+                tag: None,
                 count: obj.charge as u32,
             },
             tick,
@@ -679,12 +692,13 @@ pub fn pickup_item(world: &mut World, actor: u64, pos: TilePos) -> bool {
         return false;
     }
     let fits = mind(world, actor)
-        .is_some_and(|m| m.inventory.can_fit(stack.kind, stack.count));
+        .is_some_and(|m| m.inventory.can_fit_stack(stack));
     if !fits {
         return false;
     }
     if let Some(m) = mind_mut(world, actor) {
-        m.inventory.add(stack.kind, stack.count);
+        let left = m.inventory.add_stack(stack);
+        debug_assert_eq!(left, 0, "проверка места должна гарантировать стак");
     }
     world.set_item(pos, None);
     true
@@ -780,7 +794,7 @@ pub fn break_building(world: &mut World, actor: u64, pos: TilePos, tick: u64) ->
         for &(item, count) in cost {
             world
                 .item_entities
-                .drop_stack(world.seed, center, ItemStack { kind: item, count }, tick);
+                .drop_stack(world.seed, center, ItemStack::new(item, count), tick);
         }
     }
 
@@ -908,7 +922,7 @@ pub fn throw_selected(world: &mut World, actor: u64, target: TilePos, tick: u64)
     let Some(stack) = stack else {
         return;
     };
-    throw_items(world, origin, ItemStack { kind: stack.kind, count: 1 }, target, tick);
+    throw_items(world, origin, ItemStack { count: 1, ..stack }, target, tick);
 }
 
 /// Бросает весь стек из слота misc в сторону тайла (перетаскивание за

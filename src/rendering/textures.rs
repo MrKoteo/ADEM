@@ -1133,7 +1133,7 @@ pub(crate) fn crop_stage_slot(kind: CropKind, stage: u8) -> usize {
     kind as usize * MAX_CROP_STAGES + stage
 }
 
-/// Пути предметов в порядке `ItemKind::ALL` (91 вид).
+/// Пути предметов в порядке `ItemKind::ALL` (93 вида).
 const ITEM_FILES: [&str; ITEM_KIND_COUNT] = [
     "textures/items/stick.png",
     "textures/items/rock.png",
@@ -1166,7 +1166,6 @@ const ITEM_FILES: [&str; ITEM_KIND_COUNT] = [
     "textures/items/clods/clod_clay.png",
     "textures/items/ceramics/brick_clay_unfired.png",
     "textures/items/ceramics/brick_clay_baked.png",
-    "textures/items/seeds/seeds_wheat.png",
     "textures/items/wheat.png",
     "textures/items/tools/hammer_stone.png",
     "textures/items/nugget/nugget_copper.png",
@@ -1221,7 +1220,6 @@ const ITEM_FILES: [&str; ITEM_KIND_COUNT] = [
     "textures/items/tools/shears_copper.png",
     "textures/items/tools/shovel_copper.png",
     "textures/items/tools/sickle_copper.png",
-    "textures/items/seeds/seeds_beetroot.png",
     "textures/items/food/beetroot.png",
     "textures/items/food/beetroot_roasted.png",
     "textures/items/food/cherry.png",
@@ -1229,6 +1227,7 @@ const ITEM_FILES: [&str; ITEM_KIND_COUNT] = [
     "textures/items/gem/gem_charcoal.png",
     "textures/items/torch.png",
     "textures/items/tree_log.png",
+    "textures/items/seeds/seeds_universal.png",
 ];
 
 #[cfg(test)]

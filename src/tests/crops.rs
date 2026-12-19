@@ -5,7 +5,7 @@ use crate::simulation::actions;
 use crate::simulation::crops::{self, Crop, CropKind};
 use crate::simulation::dirty::DirtyTiles;
 use crate::simulation::entities::EntityKind;
-use crate::simulation::items::{ItemKind, MISC_SLOTS};
+use crate::simulation::items::{ItemKind, ItemStack, ItemTag, MISC_SLOTS};
 use crate::simulation::scheduler::Scheduler;
 use crate::simulation::tile::TileType;
 use crate::simulation::time::TICKS_PER_MONTH;
@@ -40,7 +40,11 @@ fn sow_requires_farmland_and_plantable_item() {
     assert!(!actions::sow(&mut world, actor, TilePos { x: 10, y: 10 }));
 
     // Не пашня — посев невозможен даже с семенами.
-    mind_mut(&mut world, actor).inventory.add(ItemKind::WheatSeeds, 2);
+    mind_mut(&mut world, actor).inventory.add_stack(ItemStack::tagged(
+        ItemKind::Seeds,
+        Some(ItemTag::for_crop(CropKind::Wheat)),
+        2,
+    ));
     world.set_terrain(TilePos { x: 10, y: 10 }, TileType::Grass);
     assert!(!actions::sow(&mut world, actor, TilePos { x: 10, y: 10 }));
 
@@ -48,7 +52,9 @@ fn sow_requires_farmland_and_plantable_item() {
     assert!(actions::sow(&mut world, actor, TilePos { x: 10, y: 10 }));
     // Семя списано, всходы на тайле, вторая посадка на занятый тайл — нет.
     assert_eq!(
-        mind_mut(&mut world, actor).inventory.count_of(ItemKind::WheatSeeds),
+        mind_mut(&mut world, actor)
+            .inventory
+            .count_of_tagged(ItemKind::Seeds, Some(ItemTag::for_crop(CropKind::Wheat))),
         1
     );
     assert_eq!(
@@ -126,11 +132,13 @@ fn harvest_mature_crop_gives_yield_and_frees_tile() {
     // Место под весь урожай есть — уборка проходит.
     assert!(actions::interact(&mut world, actor, pos, 0));
     let yield_wheat = CropKind::Wheat.harvest_yield();
-    for (kind, count) in yield_wheat {
-        if count > 0 {
+    for stack in yield_wheat {
+        if stack.count > 0 {
             assert_eq!(
-                mind_mut(&mut world, actor).inventory.count_of(kind),
-                count
+                mind_mut(&mut world, actor)
+                    .inventory
+                    .count_of_tagged(stack.kind, stack.tag),
+                stack.count
             );
         }
     }
@@ -151,7 +159,7 @@ fn harvest_immune_to_full_inventory() {
     // Забитый инвентарь чужими предметами: урожаю деться некуда.
     for slot in 0..MISC_SLOTS {
         mind_mut(&mut world, actor).inventory.items[slot] =
-            Some(crate::simulation::items::ItemStack { kind: ItemKind::Rock, count: 64 });
+            Some(crate::simulation::items::ItemStack { kind: ItemKind::Rock, tag: None, count: 64 });
     }
     assert!(!actions::interact(&mut world, actor, pos, 0));
     // Культура не потеряна.

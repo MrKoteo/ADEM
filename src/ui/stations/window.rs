@@ -99,11 +99,11 @@ pub(crate) fn close_station_window(
         let Some(stack) = *cell else {
             continue;
         };
-        let left = p.inventory.add(stack.kind, stack.count);
+        let left = p.inventory.add_stack(stack);
         if left > 0 {
             queue.0.push(Command::PlayerDropStack {
                 pos: center,
-                stack: ItemStack { kind: stack.kind, count: left },
+                stack: ItemStack { count: left, ..stack },
             });
         }
         *cell = None;

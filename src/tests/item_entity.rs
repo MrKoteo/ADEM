@@ -34,7 +34,7 @@ fn mind_mut(world: &mut World, actor: u64) -> &mut crate::simulation::HumanMind 
 fn drop_scatters_within_radius_and_assigns_ids() {
     let mut items = ItemEntities::default();
     let pos = WorldPos { x: 10.0, y: 10.0 };
-    let stack = ItemStack { kind: crate::simulation::items::ItemKind::Bone, count: 1 };
+    let stack = ItemStack { kind: crate::simulation::items::ItemKind::Bone, tag: None, count: 1 };
     let id = items.drop_stack(SEED, pos, stack, 100);
     assert!(id > 0);
     let entity = items.get(id).unwrap();
@@ -45,12 +45,39 @@ fn drop_scatters_within_radius_and_assigns_ids() {
 }
 
 #[test]
+fn drops_with_different_tags_do_not_merge() {
+    use crate::simulation::crops::CropKind;
+    use crate::simulation::items::{ItemKind, ItemTag};
+
+    let mut items = ItemEntities::default();
+    let pos = WorldPos { x: 10.0, y: 10.0 };
+    let wheat_tag = Some(ItemTag::for_crop(CropKind::Wheat));
+    let wheat = ItemStack::tagged(ItemKind::Seeds, wheat_tag, 2);
+    let beet = ItemStack::tagged(
+        ItemKind::Seeds,
+        Some(ItemTag::for_crop(CropKind::Beetroot)),
+        3,
+    );
+    let plain = ItemStack::new(ItemKind::Seeds, 4);
+    assert!(items.drop_stack(SEED, pos, wheat, 100) > 0);
+    assert!(items.drop_stack(SEED, pos, beet, 101) > 0);
+    assert!(items.drop_stack(SEED, pos, plain, 102) > 0);
+    assert_eq!(items.len(), 3, "разные теги — разные стеки");
+
+    let more_wheat = ItemStack::tagged(ItemKind::Seeds, wheat_tag, 5);
+    assert_eq!(items.drop_stack(SEED, pos, more_wheat, 103), 0);
+    assert_eq!(items.len(), 3);
+    assert_eq!(items.items[0].stack.tag, wheat_tag);
+    assert_eq!(items.items[0].stack.count, 7);
+}
+
+#[test]
 fn nearby_same_kind_stacks_merge() {
     let mut items = ItemEntities::default();
     let pos = WorldPos { x: 10.0, y: 10.0 };
     let kind = crate::simulation::items::ItemKind::Bone;
-    let first = items.drop_stack(SEED, pos, ItemStack { kind, count: 2 }, 100);
-    let second = items.drop_stack(SEED, pos, ItemStack { kind, count: 3 }, 101);
+    let first = items.drop_stack(SEED, pos, ItemStack { kind, tag: None, count: 2 }, 100);
+    let second = items.drop_stack(SEED, pos, ItemStack { kind, tag: None, count: 3 }, 101);
     // Первый дроп получил id, второй влился в него.
     assert!(first > 0);
     assert_eq!(second, 0);
@@ -58,7 +85,7 @@ fn nearby_same_kind_stacks_merge() {
     assert_eq!(items.items[0].stack.count, 5);
     // Далёкий дроп того же вида не сливается.
     let far = WorldPos { x: 12.0, y: 12.0 };
-    assert!(items.drop_stack(SEED, far, ItemStack { kind, count: 1 }, 102) > 0);
+    assert!(items.drop_stack(SEED, far, ItemStack { kind, tag: None, count: 1 }, 102) > 0);
     assert_eq!(items.len(), 2);
 }
 
@@ -69,7 +96,7 @@ fn human_picks_up_nearby_drops_after_delay() {
     world.item_entities.drop_stack(
         SEED,
         WorldPos { x: 10.2, y: 10.2 },
-        ItemStack { kind, count: 3 },
+        ItemStack { kind, tag: None, count: 3 },
         0,
     );
 
@@ -95,15 +122,15 @@ fn pickup_keeps_leftover_when_inventory_full() {
     {
         let m = mind_mut(&mut world, human);
         m.inventory.add(kind, MISC_SLOTS as u32 * MAX_STACK);
-        m.inventory.items[0] = Some(ItemStack { kind, count: MAX_STACK - 5 });
+        m.inventory.items[0] = Some(ItemStack { kind, tag: None, count: MAX_STACK - 5 });
         for slot in m.inventory.items.iter_mut().skip(1) {
-            *slot = Some(ItemStack { kind: crate::simulation::items::ItemKind::Rock, count: MAX_STACK });
+            *slot = Some(ItemStack { kind: crate::simulation::items::ItemKind::Rock, tag: None, count: MAX_STACK });
         }
     }
     world.item_entities.drop_stack(
         SEED,
         WorldPos { x: 10.1, y: 10.1 },
-        ItemStack { kind, count: 8 },
+        ItemStack { kind, tag: None, count: 8 },
         0,
     );
 
@@ -122,7 +149,7 @@ fn pickup_keeps_leftover_when_inventory_full() {
 fn old_drops_despawn() {
     let mut items = ItemEntities::default();
     let kind = crate::simulation::items::ItemKind::MeatPredatorRaw;
-    items.drop_stack(SEED, WorldPos { x: 10.0, y: 10.0 }, ItemStack { kind, count: 1 }, 0);
+    items.drop_stack(SEED, WorldPos { x: 10.0, y: 10.0 }, ItemStack { kind, tag: None, count: 1 }, 0);
     // Без людей despawn продолжается (наблюдатель).
     items.tick(7201);
     assert!(items.is_empty());

@@ -4,8 +4,9 @@
 //! плату и проверит тайл. Пока постройка выбрана, рендер рисует на курсоре
 //! голограмму (см. `rendering`), зелёную на допустимом тайле и красную на
 //! недопустимом, а окно меню скрывается — место установки ищется без меню
-//! посреди экрана. ESC или C снимают выбор (окно снова видно), повторные —
-//! закрывают меню.
+//! посреди экрана. ESC или C снимают выбор (окно снова видно); если же
+//! постройка уже размещалась, строительство прекращается целиком — выбор
+//! снимается и окно закрывается. Повторные нажатия закрывают меню.
 
 use bevy::input_focus::InputFocus;
 use bevy::picking::hover::Hovered;
@@ -54,6 +55,8 @@ impl Plugin for ConstructionPlugin {
 pub struct ConstructionUi {
     pub open: bool,
     pub selected: Option<BuildingKind>,
+    /// Была ли поставлена хотя бы одна постройка с момента выбора.
+    pub placed: bool,
 }
 
 impl ConstructionUi {
@@ -62,6 +65,21 @@ impl ConstructionUi {
     /// (`app/input.rs`).
     pub(crate) fn building_selected(&self) -> bool {
         self.open && self.selected.is_some()
+    }
+
+    /// C/ESC при выбранной постройке. Если постройка уже размещалась,
+    /// строительство прекращается целиком: выбор снят, окно закрыто —
+    /// возвращает `true` (корни окна нужно снести). Иначе снимается только
+    /// выбор, и окно снова показывает список (false).
+    pub(crate) fn cancel_selection(&mut self) -> bool {
+        self.selected = None;
+        if self.placed {
+            self.open = false;
+            self.placed = false;
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -108,15 +126,21 @@ fn toggle_construction(
         return;
     }
 
-    // Повторный бинд при выбранной постройке — отмена строительства:
-    // выбор сбрасывается, окно снова видно (узлы не пересоздаются).
+    // Повторный бинд при выбранной постройке — отмена строительства.
+    // Если постройка уже размещалась, окно закрывается; иначе только
+    // сбрасывается выбор, и окно снова видно (узлы не пересоздаются).
     if construction.open && construction.selected.is_some() {
-        construction.selected = None;
+        if construction.cancel_selection() {
+            for e in &roots {
+                commands.entity(e).despawn();
+            }
+        }
         return;
     }
 
     construction.open = !construction.open;
     construction.selected = None;
+    construction.placed = false;
     for e in &roots {
         commands.entity(e).despawn();
     }
@@ -141,6 +165,7 @@ fn close_on_mode_change(
     }
     construction.open = false;
     construction.selected = None;
+    construction.placed = false;
     for e in &roots {
         commands.entity(e).despawn();
     }
@@ -328,6 +353,7 @@ fn on_entry_activated(
     if mouse.just_released(MouseButton::Right) || mouse.just_released(MouseButton::Middle) {
         return;
     }
+    construction.placed = false;
     construction.selected = if construction.selected == Some(entry.0) {
         None
     } else {
@@ -342,7 +368,7 @@ fn construction_place_input(
     mouse: Res<ButtonInput<MouseButton>>,
     windows: Query<&Window>,
     state: Res<GameState>,
-    construction: Res<ConstructionUi>,
+    mut construction: ResMut<ConstructionUi>,
     mut queue: ResMut<CommandQueueRes>,
     cameras: Query<(&Camera, &Transform), With<Camera2d>>,
     blockers: Query<(&ComputedNode, &UiGlobalTransform, &Visibility), With<BlocksWorldInput>>,
@@ -378,6 +404,7 @@ fn construction_place_input(
         return;
     }
     queue.0.push(Command::PlayerBuild { pos: tile, kind });
+    construction.placed = true;
     *drag = Some(tile);
 }
 

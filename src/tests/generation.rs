@@ -956,27 +956,6 @@ fn generation_spawns_rabbits_on_grass() {
     }
 }
 
-/// Генерация даёт яблоням запас плодов 4–10.
-#[test]
-fn generated_apple_trees_have_four_to_ten_fruits() {
-    let world = generate_world(WorldSize::new(256), 42);
-    let mut found = 0;
-    for chunk in &world.chunks {
-        for object in chunk.objects.values() {
-            if object.kind != ObjectKind::AppleTree {
-                continue;
-            }
-            found += 1;
-            assert!(
-                (4..=10).contains(&object.charge),
-                "запас плодов вне диапазона: {}",
-                object.charge
-            );
-        }
-    }
-    assert!(found > 0, "на карте нет яблонь");
-}
-
 // --- Слой высот ---
 
 /// Кривая высот согласована с новыми полосами рельефа: море 0, камень

@@ -214,11 +214,6 @@ impl WorldObject {
         Self { kind: ObjectKind::Rock, stage: ObjectStage::Mature, charge: amount }
     }
 
-    /// Взрослая яблоня со стандартным запасом плодов.
-    pub fn apple_tree() -> Self {
-        Self::apple_tree_with_fruit(6)
-    }
-
     /// Объект для постройки по виду постройки.
     pub fn building(kind: BuildingKind) -> Self {
         Self {
@@ -228,7 +223,7 @@ impl WorldObject {
         }
     }
 
-    /// Взрослая яблоня с заданным числом плодов (при генерации — 4–10).
+    /// Взрослая яблоня с заданным числом плодов (при генерации диапазон: 32..80 ).
     pub fn apple_tree_with_fruit(fruit: u16) -> Self {
         Self {
             kind: ObjectKind::AppleTree,
@@ -236,14 +231,12 @@ impl WorldObject {
             charge: fruit,
         }
     }
-
-    /// Взрослый вишнёвый куст со стандартным запасом плодов: у яблони по
-    /// умолчанию 6 плодов, полуторный запас — 9.
-    pub fn cherry_bush() -> Self {
-        Self::cherry_bush_with_fruit(9)
+    /// Взрослая яблоня со стандартным запасом плодов.
+    pub fn apple_tree() -> Self {
+        Self::apple_tree_with_fruit(48)
     }
 
-    /// Взрослый вишнёвый куст с заданным числом плодов (генерация — 6–15).
+    /// Взрослый вишнёвый куст с заданным числом плодов (при генерации диапазон: 32..80 ).
     pub fn cherry_bush_with_fruit(fruit: u16) -> Self {
         Self {
             kind: ObjectKind::CherryBush,
@@ -251,12 +244,16 @@ impl WorldObject {
             charge: fruit,
         }
     }
+    /// Взрослый вишнёвый куст со стандартным запасом плодов.
+    pub fn cherry_bush() -> Self {
+        Self::cherry_bush_with_fruit(48)
+    }
 
     /// Что даёт объект при добыче/сборе. None — руками не добывается.
     pub fn harvest_yield(&self) -> Option<(ResourceKind, u16)> {
         match self.kind {
             // Куст (и вишнёвый) при сборе ломается и даёт две палки.
-            ObjectKind::Bush | ObjectKind::CherryBush => Some((ResourceKind::Stick, 2)),
+            ObjectKind::Bush | ObjectKind::CherryBush => Some((ResourceKind::Stick, 3)),
             // От валуна откалывают камень, пока есть запас.
             ObjectKind::Rock if self.charge > 0 => Some((ResourceKind::Stone, 1)),
             _ => None,

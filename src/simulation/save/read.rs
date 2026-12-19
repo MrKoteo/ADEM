@@ -9,7 +9,8 @@ use crate::simulation::climate::build_climate_maps;
 use crate::simulation::heightmap::Heightmap;
 use crate::simulation::entities::{EntityKind, EntityState, EntityStore, Facing, Gender, HumanMind, SimEntity};
 use crate::simulation::items::{
-    Inventory, ItemKind, ItemStack, SlotArea, ARMOR_SLOTS, BAUBLE_SLOTS, CLOTHES_SLOTS, MISC_SLOTS,
+    Inventory, ItemKind, ItemStack, ItemTag, SlotArea, ARMOR_SLOTS, BAUBLE_SLOTS, CLOTHES_SLOTS,
+    MISC_SLOTS,
 };
 use crate::simulation::needs::NeedKind;
 use crate::simulation::objects::{BuildingKind, ObjectKind, ObjectStage, WorldObject};
@@ -290,6 +291,25 @@ fn read_sparse_objects(
     }
     Ok(map)
 }
+/// Читает стек: байт вида (бит `0x80` — есть тег), при теге байт
+/// дискриминанта культуры, затем `count u32`. Проверяет вид и предел стака.
+fn read_stack(r: &mut Reader<'_>, error: &'static str) -> Result<ItemStack, SaveError> {
+    let raw_kind = r.read_u8()?;
+    let kind = ItemKind::from_discriminant(raw_kind & 0x7F)
+        .ok_or(SaveError::BadData("вид предмета"))?;
+    let tag = if raw_kind & 0x80 != 0 {
+        let crop = crate::simulation::crops::CropKind::from_discriminant(r.read_u8()?)
+            .ok_or(SaveError::BadData("вид культуры в теге"))?;
+        Some(ItemTag::for_crop(crop))
+    } else {
+        None
+    };
+    let count = r.read_u32()?;
+    if count == 0 || count > kind.max_stack() {
+        return Err(SaveError::BadData(error));
+    }
+    Ok(ItemStack { kind, tag, count })
+}
 /// Читает разреженный слой предметов на земле.
 fn read_sparse_items(
     r: &mut Reader<'_>,
@@ -298,13 +318,8 @@ fn read_sparse_items(
     let mut map = std::collections::HashMap::with_capacity(count);
     for _ in 0..count {
         let idx = r.read_u8()?;
-        let kind = ItemKind::from_discriminant(r.read_u8()?)
-            .ok_or(SaveError::BadData("вид предмета"))?;
-        let stack_count = r.read_u32()?;
-        if stack_count == 0 {
-            return Err(SaveError::BadData("пустой стек предметов"));
-        }
-        if map.insert(idx, ItemStack { kind, count: stack_count }).is_some() {
+        let stack = read_stack(r, "пустой стек предметов")?;
+        if map.insert(idx, stack).is_some() {
             return Err(SaveError::BadData("дубликат индекса предмета"));
         }
     }
@@ -629,16 +644,11 @@ fn read_slots<const N: usize>(
         match r.read_u8()? {
             0 => *slot = None,
             1 => {
-                let kind = ItemKind::from_discriminant(r.read_u8()?)
-                    .ok_or(SaveError::BadData("вид предмета ума"))?;
-                let stack_count = r.read_u32()?;
-                if stack_count == 0 || stack_count > kind.max_stack() {
-                    return Err(SaveError::BadData("размер стака ума"));
-                }
-                if !Inventory::accepts(kind, area, index) {
+                let stack = read_stack(r, "размер стака ума")?;
+                if !Inventory::accepts(stack.kind, area, index) {
                     return Err(SaveError::BadData("предмет в чужом слоте"));
                 }
-                *slot = Some(ItemStack { kind, count: stack_count });
+                *slot = Some(stack);
             }
             _ => return Err(SaveError::BadData("тег слота ума")),
         }
@@ -700,15 +710,7 @@ fn read_sparse_containers(
         for _ in 0..slots_len {
             match r.read_u8()? {
                 0 => slots.push(None),
-                1 => {
-                    let kind = ItemKind::from_discriminant(r.read_u8()?)
-                        .ok_or(SaveError::BadData("вид предмета в контейнере"))?;
-                    let stack_count = r.read_u32()?;
-                    if stack_count == 0 || stack_count > kind.max_stack() {
-                        return Err(SaveError::BadData("размер стака контейнера"));
-                    }
-                    slots.push(Some(ItemStack { kind, count: stack_count }));
-                }
+                1 => slots.push(Some(read_stack(r, "размер стака контейнера")?)),
                 _ => return Err(SaveError::BadData("тег слота контейнера")),
             }
         }
@@ -749,12 +751,7 @@ fn read_item_entities(r: &mut Reader<'_>, side: u32) -> Result<crate::simulation
         {
             return Err(SaveError::BadData("координаты item-сущности"));
         }
-        let kind = ItemKind::from_discriminant(r.read_u8()?)
-            .ok_or(SaveError::BadData("вид предмета item-сущности"))?;
-        let stack_count = r.read_u32()?;
-        if stack_count == 0 || stack_count > kind.max_stack() {
-            return Err(SaveError::BadData("стак item-сущности"));
-        }
+        let stack = read_stack(r, "стак item-сущности")?;
         let spawn_tick = r.read_u64()?;
         let pickup_after_tick = r.read_u64()?;
         if pickup_after_tick < spawn_tick {
@@ -767,7 +764,7 @@ fn read_item_entities(r: &mut Reader<'_>, side: u32) -> Result<crate::simulation
         store.items.push(crate::simulation::item_entity::ItemEntity {
             id,
             pos: WorldPos { x, y },
-            stack: ItemStack { kind, count: stack_count },
+            stack,
             spawn_tick,
             pickup_after_tick,
             // Полёт — транзиентное состояние: предмет сохраняется лежащим.

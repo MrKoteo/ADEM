@@ -509,11 +509,11 @@ fn place_content(
                                 Some(WorldObject::tree())
                             } else if r < 0.22 {
                                 Some(WorldObject::apple_tree_with_fruit(
-                                    rng.random_range(4..=10),
+                                    rng.random_range(32..=80),
                                 ))
                             } else if r < 0.25 {
                                 Some(if rng.random::<f32>() < CHERRY_BUSH_CHANCE {
-                                    WorldObject::cherry_bush_with_fruit(rng.random_range(6..=15))
+                                    WorldObject::cherry_bush_with_fruit(rng.random_range(32..=80))
                                 } else {
                                     WorldObject::bush()
                                 })
@@ -529,7 +529,7 @@ fn place_content(
                         TileType::Grass if height < TREE_LINE_SUB => {
                             if rng.random::<f32>() < 0.03 {
                                 let object = if rng.random::<f32>() < CHERRY_BUSH_CHANCE {
-                                    WorldObject::cherry_bush_with_fruit(rng.random_range(6..=15))
+                                    WorldObject::cherry_bush_with_fruit(rng.random_range(32..=80))
                                 } else {
                                     WorldObject::bush()
                                 };

@@ -139,9 +139,11 @@ impl ItemEntities {
         if stack.count == 0 {
             return 0;
         }
-        // Слияние с ближайшим стеком того же вида в радиусе MERGE_RADIUS.
+        // Слияние с ближайшим стеком того же вида и тега в радиусе MERGE_RADIUS.
         if let Some(target) = self.items.iter_mut().find(|entity| {
-            entity.stack.kind == stack.kind && entity.pos.dist(pos) <= MERGE_RADIUS
+            entity.stack.kind == stack.kind
+                && entity.stack.tag == stack.tag
+                && entity.pos.dist(pos) <= MERGE_RADIUS
         }) {
             target.stack.count += stack.count;
             return 0;
@@ -298,7 +300,7 @@ impl World {
             else {
                 continue;
             };
-            let leftover = m.inventory.add(stack.kind, stack.count);
+            let leftover = m.inventory.add_stack(stack);
             if leftover == 0 {
                 leftover_ids.push(entity.id);
             } else if leftover < stack.count {

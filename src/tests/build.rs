@@ -58,27 +58,27 @@ fn apply(queue: &mut CommandQueue, world: &mut World, actor: u64) {
 #[test]
 fn take_items_spreads_across_stacks() {
     let mut inv = crate::simulation::Inventory::default();
-    inv.items[0] = Some(ItemStack { kind: ItemKind::Stick, count: 10 });
-    inv.items[3] = Some(ItemStack { kind: ItemKind::Stick, count: 10 });
+    inv.items[0] = Some(ItemStack { kind: ItemKind::Stick, tag: None, count: 10 });
+    inv.items[3] = Some(ItemStack { kind: ItemKind::Stick, tag: None, count: 10 });
 
     assert!(inv.take_items(ItemKind::Stick, 16));
     assert_eq!(inv.count_of(ItemKind::Stick), 4);
     // Первый стек опустел и освободился, во втором осталось 4.
     assert!(inv.items[0].is_none());
-    assert_eq!(inv.items[3], Some(ItemStack { kind: ItemKind::Stick, count: 4 }));
+    assert_eq!(inv.items[3], Some(ItemStack { kind: ItemKind::Stick, tag: None, count: 4 }));
 }
 
 /// Нехватка предметов списывает ничего: стройка не должна «есть» частями.
 #[test]
 fn take_items_insufficient_takes_nothing() {
     let mut inv = crate::simulation::Inventory::default();
-    inv.items[0] = Some(ItemStack { kind: ItemKind::Stick, count: 10 });
+    inv.items[0] = Some(ItemStack { kind: ItemKind::Stick, tag: None, count: 10 });
 
     assert!(!inv.take_items(ItemKind::Stick, 16));
     assert_eq!(inv.count_of(ItemKind::Stick), 10);
     assert_eq!(
         inv.items[0],
-        Some(ItemStack { kind: ItemKind::Stick, count: 10 })
+        Some(ItemStack { kind: ItemKind::Stick, tag: None, count: 10 })
     );
 }
 
@@ -138,7 +138,7 @@ fn buildable_tile_rules() {
     assert!(!buildable_at(&world, pos), "тайл занят объектом");
     world.set_object(pos, None);
 
-    world.set_item(pos, Some(ItemStack { kind: ItemKind::Stick, count: 1 }));
+    world.set_item(pos, Some(ItemStack { kind: ItemKind::Stick, tag: None, count: 1 }));
     assert!(!buildable_at(&world, pos), "тайл занят предметами");
 }
 
@@ -168,7 +168,7 @@ fn setup_building() -> (World, u64, TilePos) {
     let mut container = crate::simulation::containers::Container::new(
         crate::simulation::ObjectKind::Building(BuildingKind::Campfire),
     );
-    container.put(0, ItemStack { kind: ItemKind::Rock, count: 3 });
+    container.put(0, ItemStack { kind: ItemKind::Rock, tag: None, count: 3 });
     world.set_container(pos, Some(container));
     (world, actor, pos)
 }

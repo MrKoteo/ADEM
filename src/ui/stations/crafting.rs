@@ -180,8 +180,10 @@ pub(crate) fn on_station_craft_slot_activated(
 
     // ПКМ: забрать один предмет обратно в инвентарь.
     if mouse.just_released(MouseButton::Right) {
-        if let Some(stack) = station.grid[target] && p.inventory.can_fit(stack.kind, 1) {
-            p.inventory.add(stack.kind, 1);
+        if let Some(stack) = station.grid[target]
+            && p.inventory.can_fit_stack(ItemStack { count: 1, ..stack })
+        {
+            p.inventory.add_stack(ItemStack { count: 1, ..stack });
             take_from_station_cell(&mut station.grid, target, 1);
         }
         return;
@@ -189,7 +191,7 @@ pub(crate) fn on_station_craft_slot_activated(
     // Shift+ЛКМ: вернуть весь слот.
     if keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
         if let Some(stack) = station.grid[target] {
-            let left = p.inventory.add(stack.kind, stack.count);
+            let left = p.inventory.add_stack(stack);
             take_from_station_cell(&mut station.grid, target, stack.count - left);
         }
         return;
@@ -204,7 +206,11 @@ pub(crate) fn on_station_craft_slot_activated(
         let kind = stack.kind;
         let can_place = match station.grid[target] {
             None => true,
-            Some(existing) => existing.kind == kind && existing.count < kind.max_stack(),
+            Some(existing) => {
+                existing.kind == kind
+                    && existing.tag == stack.tag
+                    && existing.count < kind.max_stack()
+            }
         };
         if !can_place {
             return;
@@ -219,7 +225,7 @@ pub(crate) fn on_station_craft_slot_activated(
         }
         match &mut station.grid[target] {
             Some(existing) => existing.count += 1,
-            None => station.grid[target] = Some(ItemStack { kind, count: 1 }),
+            None => station.grid[target] = Some(ItemStack { count: 1, ..stack }),
         }
         if emptied {
             station.selected = None;

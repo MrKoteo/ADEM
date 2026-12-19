@@ -297,13 +297,13 @@ fn return_drag_stack(
             }
         }
         DragSource::Craft(index) => match &mut craft.slots[index] {
-            Some(cell) if cell.kind == stack.kind => cell.count += stack.count,
+            Some(cell) if cell.kind == stack.kind && cell.tag == stack.tag => cell.count += stack.count,
             cell @ None => *cell = Some(stack),
             // Клетку успел занять другой предмет: страховка от потери —
             // стек уходит в инвентарь.
             Some(_) => {
                 if let Some(p) = state.controlled_mind_mut() {
-                    p.inventory.add(stack.kind, stack.count);
+                    p.inventory.add_stack(stack);
                 }
             }
         },
@@ -334,14 +334,16 @@ fn drop_drag_into_craft(
     let max = kind.max_stack();
     let space = match craft.slots[target] {
         None => max,
-        Some(cell) if cell.kind == kind => max.saturating_sub(cell.count),
+        Some(cell) if cell.kind == kind && cell.tag == drag.stack.tag => {
+            max.saturating_sub(cell.count)
+        }
         Some(_) => 0,
     };
     let moved = drag.stack.count.min(space);
     if moved > 0 {
         match &mut craft.slots[target] {
             Some(cell) => cell.count += moved,
-            None => craft.slots[target] = Some(ItemStack { kind, count: moved }),
+            None => craft.slots[target] = Some(ItemStack { count: moved, ..drag.stack }),
         }
         // Стек «в руке» больше не выбран как источник для кликов.
         inv.selected = None;
@@ -352,7 +354,7 @@ fn drop_drag_into_craft(
             craft,
             state,
             drag.from,
-            ItemStack { kind, count: left },
+            ItemStack { count: left, ..drag.stack },
         );
     }
 }

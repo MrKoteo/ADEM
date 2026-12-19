@@ -515,7 +515,8 @@ pub(crate) fn player_pickup_input(
     // поедания всё равно отбрасывал бы команды). НО сажаемый предмет
     // (семена, корнеплоды — тоже еда) по подходящей пашне сажается,
     // а не съедается: проверка как в `rmb_action`/`Player::sow`.
-    let held = state.controlled_mind().and_then(|m| m.selected_item());
+    let held_stack = state.controlled_mind().and_then(|m| m.selected_stack());
+    let held = held_stack.map(|stack| stack.kind);
 
     // Удочка: ПКМ — заброс, подсечка или сматывание. Клик не ест и не
     // подбирает, поэтому ветка перехватывает ПКМ раньше еды и станций.
@@ -538,9 +539,9 @@ pub(crate) fn player_pickup_input(
             return;
         }
     }
-    let sow_ready = match (held, state.world.as_ref()) {
-        (Some(item), Some(world)) => {
-            CropKind::from_seed_item(item).is_some()
+    let sow_ready = match (held_stack, state.world.as_ref()) {
+        (Some(stack), Some(world)) => {
+            CropKind::from_seed_item(stack.kind, stack.tag).is_some()
                 && cursor_world_tile(window, &cameras, Some(world)).is_some_and(|tile| {
                     world.terrain_kind(tile) == TileType::Farmland
                         && world.object_at(tile).is_none()
@@ -612,7 +613,7 @@ fn rmb_action(
     let Some(actor) = state.controlled else {
         return;
     };
-    let held = state.controlled_mind().and_then(|m| m.selected_item());
+    let held_stack = state.controlled_mind().and_then(|m| m.selected_stack());
     let Some(world) = state.world.as_ref() else {
         return;
     };
@@ -647,7 +648,7 @@ fn rmb_action(
         return;
     }
     // Сажаемый предмет в руке и пашня без объекта — посев.
-    if held.is_some_and(|kind| CropKind::from_seed_item(kind).is_some())
+    if held_stack.is_some_and(|stack| CropKind::from_seed_item(stack.kind, stack.tag).is_some())
         && world.terrain_kind(tile) == TileType::Farmland
         && world.object_at(tile).is_none()
         && world.crop_at(tile).is_none()

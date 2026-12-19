@@ -238,11 +238,16 @@ fn handle_escape(
     }
 
     // Меню строительства — тот же слой не-модальных окон, что и инвентарь.
-    // ESC сначала снимает выбор постройки (окно снова видно), повторный —
-    // закрывает меню.
+    // ESC при выбранной постройке снимает выбор (окно снова видно), а если
+    // постройка уже размещалась — прекращает строительство и закрывает окно.
+    // Повторный ESC без выбора закрывает меню.
     if construction.open {
         if construction.selected.is_some() {
-            construction.selected = None;
+            if construction.cancel_selection() {
+                for e in &construction_roots {
+                    commands.entity(e).despawn();
+                }
+            }
         } else {
             construction.open = false;
             for e in &construction_roots {

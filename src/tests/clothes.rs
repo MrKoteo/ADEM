@@ -24,14 +24,14 @@ fn warmth_counts_equipped_clothes_slots_only() {
 
     // Предметы в основных слотах и мусорке не надеты.
     inv.add(ItemKind::Stick, 3);
-    inv.trash = Some(ItemStack { kind: ItemKind::Rock, count: 1 });
+    inv.trash = Some(ItemStack { kind: ItemKind::Rock, tag: None, count: 1 });
     assert_eq!(warmth(&inv), 0.0);
 
     // Слот одежды с не-одеждой (кладка напрямую, мимо `accepts`) тоже
     // даёт ноль: тепло считается по `warmth_of`.
     inv.put(
         SlotRef { area: SlotArea::Clothes, index: 2 },
-        ItemStack { kind: ItemKind::Apple, count: 1 },
+        ItemStack { kind: ItemKind::Apple, tag: None, count: 1 },
     );
     assert_eq!(warmth(&inv), 0.0, "яблоко в слоте одежды не греет");
 }

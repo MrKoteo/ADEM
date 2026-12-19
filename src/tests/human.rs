@@ -76,15 +76,15 @@ fn inventory_respects_per_kind_max_stack() {
     assert_eq!(inv.add(ItemKind::SpearPrimal, 3), 0);
     assert_eq!(
         inv.items[0],
-        Some(ItemStack { kind: ItemKind::SpearPrimal, count: 1 })
+        Some(ItemStack { kind: ItemKind::SpearPrimal, tag: None, count: 1 })
     );
     assert_eq!(
         inv.items[1],
-        Some(ItemStack { kind: ItemKind::SpearPrimal, count: 1 })
+        Some(ItemStack { kind: ItemKind::SpearPrimal, tag: None, count: 1 })
     );
     assert_eq!(
         inv.items[2],
-        Some(ItemStack { kind: ItemKind::SpearPrimal, count: 1 })
+        Some(ItemStack { kind: ItemKind::SpearPrimal, tag: None, count: 1 })
     );
     assert_eq!(inv.count_of(ItemKind::SpearPrimal), 3);
 
@@ -96,15 +96,15 @@ fn inventory_respects_per_kind_max_stack() {
     assert_eq!(stash.add(ItemKind::Arrow, MAX_STACK + 1), 0);
     assert_eq!(
         stash.items[0],
-        Some(ItemStack { kind: ItemKind::Arrow, count: MAX_STACK })
+        Some(ItemStack { kind: ItemKind::Arrow, tag: None, count: MAX_STACK })
     );
-    assert_eq!(stash.items[1], Some(ItemStack { kind: ItemKind::Arrow, count: 1 }));
+    assert_eq!(stash.items[1], Some(ItemStack { kind: ItemKind::Arrow, tag: None, count: 1 }));
 
     // Перенос единичного предмета между слотами и обмен с другим видом.
     let from = SlotRef { area: SlotArea::Misc, index: 0 };
     let to = SlotRef { area: SlotArea::Misc, index: 5 };
     assert!(stash.transfer(from, to));
-    assert_eq!(stash.items[5], Some(ItemStack { kind: ItemKind::Arrow, count: MAX_STACK }));
+    assert_eq!(stash.items[5], Some(ItemStack { kind: ItemKind::Arrow, tag: None, count: MAX_STACK }));
     assert_eq!(stash.items[0], None);
 }
 
@@ -169,26 +169,26 @@ fn inventory_transfer_respects_slot_types() {
     inv.add(ItemKind::Stick, 10);
     assert!(inv.transfer(refs(misc, 0), refs(misc, 3)));
     assert_eq!(inv.items[0], None);
-    assert_eq!(inv.items[3], Some(ItemStack { kind: ItemKind::Stick, count: 10 }));
+    assert_eq!(inv.items[3], Some(ItemStack { kind: ItemKind::Stick, tag: None, count: 10 }));
 
     // Обмен предметами между двумя занятыми слотами.
-    inv.items[4] = Some(ItemStack { kind: ItemKind::Rock, count: 5 });
+    inv.items[4] = Some(ItemStack { kind: ItemKind::Rock, tag: None, count: 5 });
     assert!(inv.transfer(refs(misc, 3), refs(misc, 4)));
-    assert_eq!(inv.items[3], Some(ItemStack { kind: ItemKind::Rock, count: 5 }));
-    assert_eq!(inv.items[4], Some(ItemStack { kind: ItemKind::Stick, count: 10 }));
+    assert_eq!(inv.items[3], Some(ItemStack { kind: ItemKind::Rock, tag: None, count: 5 }));
+    assert_eq!(inv.items[4], Some(ItemStack { kind: ItemKind::Stick, tag: None, count: 10 }));
 
     // Долив в частично заполненный стек того же вида: цель дорастает до
     // предела, остаток возвращается в исходный слот.
     let mut inv2 = Inventory::default();
-    inv2.items[0] = Some(ItemStack { kind: ItemKind::Rock, count: 3 });
-    inv2.items[1] = Some(ItemStack { kind: ItemKind::Rock, count: MAX_STACK });
+    inv2.items[0] = Some(ItemStack { kind: ItemKind::Rock, tag: None, count: 3 });
+    inv2.items[1] = Some(ItemStack { kind: ItemKind::Rock, tag: None, count: MAX_STACK });
     assert!(inv2.transfer(refs(misc, 1), refs(misc, 0)));
-    assert_eq!(inv2.items[0], Some(ItemStack { kind: ItemKind::Rock, count: MAX_STACK }));
-    assert_eq!(inv2.items[1], Some(ItemStack { kind: ItemKind::Rock, count: 3 }));
+    assert_eq!(inv2.items[0], Some(ItemStack { kind: ItemKind::Rock, tag: None, count: MAX_STACK }));
+    assert_eq!(inv2.items[1], Some(ItemStack { kind: ItemKind::Rock, tag: None, count: 3 }));
 
     // Некуда доливать (целевой стек полон): перенос отклоняется без изменений.
     assert!(!inv2.transfer(refs(misc, 1), refs(misc, 0)));
-    assert_eq!(inv2.items[1], Some(ItemStack { kind: ItemKind::Rock, count: 3 }));
+    assert_eq!(inv2.items[1], Some(ItemStack { kind: ItemKind::Rock, tag: None, count: 3 }));
 
     // Обмен стеков разных видов: misc-слот лоялен к любому предмету,
     // встречный обмен допускается.
@@ -205,6 +205,59 @@ fn inventory_transfer_respects_slot_types() {
 
     // Перенос из пустого слота — отказ.
     assert!(!inv4.transfer(refs(misc, 2), refs(misc, 0)));
+}
+
+/// Универсальные семена с разными тегами — разные стеки: не сливаются
+/// в один слот, списываются и переносятся только по своему тегу.
+#[test]
+fn inventory_keeps_tags_in_separate_stacks() {
+    use crate::simulation::crops::CropKind;
+    use crate::simulation::items::{Inventory, ItemKind, ItemStack, ItemTag, SlotArea, SlotRef};
+
+    let wheat_tag = Some(ItemTag::for_crop(CropKind::Wheat));
+    let beet_tag = Some(ItemTag::for_crop(CropKind::Beetroot));
+    let mut inv = Inventory::default();
+    assert_eq!(
+        inv.add_stack(ItemStack::tagged(ItemKind::Seeds, wheat_tag, 30)),
+        0
+    );
+    assert_eq!(
+        inv.add_stack(ItemStack::tagged(ItemKind::Seeds, beet_tag, 20)),
+        0
+    );
+    assert_eq!(inv.items[0], Some(ItemStack::tagged(ItemKind::Seeds, wheat_tag, 30)));
+    assert_eq!(inv.items[1], Some(ItemStack::tagged(ItemKind::Seeds, beet_tag, 20)));
+
+    // Долив идёт только в свой тег.
+    assert_eq!(
+        inv.add_stack(ItemStack::tagged(ItemKind::Seeds, wheat_tag, 5)),
+        0
+    );
+    assert_eq!(inv.count_of_tagged(ItemKind::Seeds, wheat_tag), 35);
+    assert_eq!(inv.count_of_tagged(ItemKind::Seeds, beet_tag), 20);
+    assert_eq!(inv.count_of(ItemKind::Seeds), 0);
+
+    // Перенос к другому тегу не сливает стеки: происходит обмен.
+    let misc = SlotArea::Misc;
+    inv.items[2] = Some(ItemStack::tagged(ItemKind::Seeds, wheat_tag, 1));
+    assert!(inv.transfer(
+        SlotRef { area: misc, index: 2 },
+        SlotRef { area: misc, index: 1 }
+    ));
+    assert_eq!(
+        inv.items[1],
+        Some(ItemStack::tagged(ItemKind::Seeds, wheat_tag, 1))
+    );
+    assert_eq!(
+        inv.items[2],
+        Some(ItemStack::tagged(ItemKind::Seeds, beet_tag, 20))
+    );
+    assert_eq!(inv.count_of_tagged(ItemKind::Seeds, wheat_tag), 36);
+
+    // Списание снимает только запрошенный тег.
+    assert!(inv.take_tagged(ItemKind::Seeds, beet_tag, 20));
+    assert_eq!(inv.items[2], None);
+    assert_eq!(inv.count_of_tagged(ItemKind::Seeds, wheat_tag), 36);
 }
 
 /// Правила типов слотов: misc-предмет не кладётся в бронь, одежду и
@@ -294,6 +347,7 @@ fn inventory_slot_type_rules() {
     // Шлем в слот поножей — отказ без изменений.
     inv.items[0] = Some(crate::simulation::ItemStack {
         kind: ItemKind::HelmetChainmail,
+        tag: None,
         count: 1,
     });
     let to_legs = SlotRef { area: armor, index: 2 };
@@ -408,6 +462,7 @@ fn starvation_damages_and_eating_restores() {
     mind_mut(&mut world, id).inventory.items[0] = None;
     mind_mut(&mut world, id).inventory.items[1] = Some(crate::simulation::ItemStack {
         kind: ItemKind::Stick,
+        tag: None,
         count: 1,
     });
     mind_mut(&mut world, id).selected_slot = 1;
@@ -416,6 +471,7 @@ fn starvation_damages_and_eating_restores() {
     // Сытость зажимается максимумом.
     mind_mut(&mut world, id).inventory.items[1] = Some(crate::simulation::ItemStack {
         kind: ItemKind::Apple,
+        tag: None,
         count: 1,
     });
     entity_mut(&mut world, id).hunger = Hunger::with_value(99.0);
@@ -473,6 +529,7 @@ fn command_player_eat_consumes_apple() {
     // Не еда в руке: команда ничего не меняет.
     mind_mut(&mut world, id).inventory.items[0] = Some(crate::simulation::ItemStack {
         kind: ItemKind::Rock,
+        tag: None,
         count: 1,
     });
     let hunger_before = entity(&world, id).hunger.value();
@@ -561,11 +618,11 @@ fn human_interact_mines_objects() {
     assert_eq!(mind(&world, id).inventory.count_of(ItemKind::Rock), 2);
     assert!(world.object_at(pos).is_none(), "пустой валун исчезает");
 
-    // Куст ломается и даёт две палки.
+    // Куст ломается и даёт три палки.
     let bush_pos = TilePos { x: 12, y: 10 };
     world.set_object(bush_pos, Some(WorldObject::bush()));
     assert!(actions::interact(&mut world, id, bush_pos, 0));
-    assert_eq!(mind(&world, id).inventory.count_of(ItemKind::Stick), 3);
+    assert_eq!(mind(&world, id).inventory.count_of(ItemKind::Stick), 4);
     assert!(world.object_at(bush_pos).is_none());
 
     // Дальний тайл — отказ, объект не тронут.
@@ -697,7 +754,7 @@ fn human_interact_blocked_when_inventory_full() {
     let id = spawn_human(&mut world, WorldPos::of_tile_center(TilePos { x: 11, y: 11 }));
     let mut full = Inventory::default();
     for slot in full.items.iter_mut() {
-        *slot = Some(ItemStack { kind: ItemKind::Rock, count: MAX_STACK });
+        *slot = Some(ItemStack { kind: ItemKind::Rock, tag: None, count: MAX_STACK });
     }
     mind_mut(&mut world, id).inventory = full;
     assert_eq!(MISC_SLOTS, mind(&world, id).inventory.items.len());
@@ -752,15 +809,15 @@ fn command_drop_stack_finds_free_tile() {
     let center = TilePos { x: 10, y: 10 };
 
     // На центральном тайле лежат палки: доливка того же вида, обход чужого.
-    world.set_item(center, Some(ItemStack { kind: ItemKind::Stick, count: 10 }));
+    world.set_item(center, Some(ItemStack { kind: ItemKind::Stick, tag: None, count: 10 }));
 
     queue.push(Command::PlayerDropStack {
         pos: center,
-        stack: ItemStack { kind: ItemKind::Stick, count: 5 },
+        stack: ItemStack { kind: ItemKind::Stick, tag: None, count: 5 },
     });
     queue.push(Command::PlayerDropStack {
         pos: center,
-        stack: ItemStack { kind: ItemKind::Rock, count: 3 },
+        stack: ItemStack { kind: ItemKind::Rock, tag: None, count: 3 },
     });
 
     let mut dirty = DirtyTiles::default();
@@ -795,13 +852,13 @@ fn command_drop_stack_searches_until_free_tile() {
     for dy in -2..=2_i32 {
         for dx in -2..=2_i32 {
             let pos = TilePos { x: center.x + dx, y: center.y + dy };
-            world.set_item(pos, Some(ItemStack { kind: ItemKind::Rock, count: 1 }));
+            world.set_item(pos, Some(ItemStack { kind: ItemKind::Rock, tag: None, count: 1 }));
         }
     }
 
     queue.push(Command::PlayerDropStack {
         pos: center,
-        stack: ItemStack { kind: ItemKind::Stick, count: 2 },
+        stack: ItemStack { kind: ItemKind::Stick, tag: None, count: 2 },
     });
     let mut dirty = DirtyTiles::default();
     queue.apply_all(&mut world, None, &mut dirty, &mut sched, 0, &CraftBook::default());
@@ -825,7 +882,7 @@ fn drop_and_pickup_roundtrip_through_actions() {
     let pos = TilePos { x: 11, y: 10 };
     world.set_terrain(pos, TileType::Grass);
     mind_mut(&mut world, id).inventory.items[0] =
-        Some(ItemStack { kind: ItemKind::Apple, count: 4 });
+        Some(ItemStack { kind: ItemKind::Apple, tag: None, count: 4 });
 
     // Выкладывание: стек целиком на тайл, слот опустел.
     assert!(actions::drop_item(&mut world, id, pos));
@@ -858,7 +915,7 @@ fn throw_selected_flies_and_is_picked_up_again() {
     let id = spawn_human(&mut world, WorldPos::of_tile_center(TilePos { x: 10, y: 10 }));
     world.set_terrain(TilePos { x: 11, y: 10 }, TileType::Grass);
     mind_mut(&mut world, id).inventory.items[0] =
-        Some(ItemStack { kind: ItemKind::Apple, count: 3 });
+        Some(ItemStack { kind: ItemKind::Apple, tag: None, count: 3 });
 
     // Бросок в соседний тайл: улетел один предмет, слот не опустел.
     actions::throw_selected(&mut world, id, TilePos { x: 11, y: 10 }, 100);
@@ -934,7 +991,7 @@ fn fruit_harvest_gives_one_fruit_per_action() {
     assert_eq!(mind(&world, actor).inventory.count_of(ItemKind::Cherry), 9);
 }
 
-/// Добыча вишнёвого куста: куст ломается, в инвентарь идут 2 палки и
+/// Добыча вишнёвого куста: куст ломается, в инвентарь идут 3 палки и
 /// половина оставшихся плодов (нечётный остаток округляется вниз).
 #[test]
 fn destroying_cherry_bush_yields_sticks_and_half_fruit() {
@@ -949,7 +1006,7 @@ fn destroying_cherry_bush_yields_sticks_and_half_fruit() {
     assert!(actions::interact(&mut world, actor, pos, 0));
     assert!(world.object_at(pos).is_none(), "куст должен исчезнуть");
     let inventory = &mind(&world, actor).inventory;
-    assert_eq!(inventory.count_of(ItemKind::Stick), 2);
+    assert_eq!(inventory.count_of(ItemKind::Stick), 3);
     assert_eq!(inventory.count_of(ItemKind::Cherry), 4);
 }
 
@@ -992,6 +1049,7 @@ fn grass_gathering_yields_one_per_action_and_converts_rarely() {
     world.set_terrain(blocked, TileType::ForestGrass);
     mind_mut(&mut world, actor).inventory.items[0] = Some(crate::simulation::ItemStack {
         kind: ItemKind::Stick,
+        tag: None,
         count: 1,
     });
     assert!(!actions::interact(&mut world, actor, blocked, 0));
@@ -1000,6 +1058,7 @@ fn grass_gathering_yields_one_per_action_and_converts_rarely() {
     // С ножом — можно (даже если тайл в этот раз остался травой).
     mind_mut(&mut world, actor).inventory.items[0] = Some(crate::simulation::ItemStack {
         kind: ItemKind::KnifePrimal,
+        tag: None,
         count: 1,
     });
     assert!(actions::interact(&mut world, actor, blocked, 1));
@@ -1087,6 +1146,7 @@ fn hoe_plows_grass_into_farmland() {
     let actor = spawn_human(&mut world, WorldPos::of_tile_center(pos));
     mind_mut(&mut world, actor).inventory.items[0] = Some(crate::simulation::ItemStack {
         kind: ItemKind::HoePrimal,
+        tag: None,
         count: 1,
     });
 

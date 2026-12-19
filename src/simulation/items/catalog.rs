@@ -7,7 +7,7 @@ use crate::simulation::tile::ResourceKind;
 use super::{BodySlot, ItemClass, MAX_STACK};
 
 /// Число видов предметов (иконки UI, текстуры, массивы отображения).
-pub const ITEM_KIND_COUNT: usize = 94;
+pub const ITEM_KIND_COUNT: usize = 93;
 
 /// Вид предмета. Значения — стабильные идентификаторы (repr(u8));
 /// новые виды добавляются только в конец, чтобы не сдвигать существующие.
@@ -76,8 +76,6 @@ pub enum ItemKind {
     ClayBrickUnfired,
     /// Обожжённый глиняный кирпич.
     ClayBrickBaked,
-    /// Семена пшеницы.
-    WheatSeeds,
     /// Пшеница.
     Wheat,
     /// Каменный молот.
@@ -185,8 +183,6 @@ pub enum ItemKind {
     ShovelCopper,
     /// Медный серп.
     SickleCopper,
-    /// Семена свёклы.
-    BeetrootSeeds,
     /// Свёкла.
     Beetroot,
     /// Печёная свёкла (готовка в печи).
@@ -201,6 +197,8 @@ pub enum ItemKind {
     Torch,
     /// Бревно дерева
     TreeLog,
+    /// Универсальные семена: культура для посева задаётся тегом стека.
+    Seeds,
 }
 
 impl ItemKind {
@@ -237,7 +235,6 @@ impl ItemKind {
         ItemKind::ClayClod,
         ItemKind::ClayBrickUnfired,
         ItemKind::ClayBrickBaked,
-        ItemKind::WheatSeeds,
         ItemKind::Wheat,
         ItemKind::HammerStone,
         ItemKind::NuggetCopper,
@@ -292,7 +289,6 @@ impl ItemKind {
         ItemKind::ShearsCopper,
         ItemKind::ShovelCopper,
         ItemKind::SickleCopper,
-        ItemKind::BeetrootSeeds,
         ItemKind::Beetroot,
         ItemKind::BeetrootRoasted,
         ItemKind::Cherry,
@@ -300,107 +296,12 @@ impl ItemKind {
         ItemKind::Charcoal,
         ItemKind::Torch,
         ItemKind::TreeLog,
+        ItemKind::Seeds,
     ];
 
     /// Вид предмета по стабильному значению u8 (сохранения).
     pub fn from_discriminant(value: u8) -> Option<Self> {
-        match value {
-            0 => Some(Self::Stick),
-            1 => Some(Self::Rock),
-            2 => Some(Self::Apple),
-            3 => Some(Self::GrassBunch),
-            4 => Some(Self::PlantFiber),
-            5 => Some(Self::Cordage),
-            6 => Some(Self::AxePrimal),
-            7 => Some(Self::PickaxePrimal),
-            8 => Some(Self::HoePrimal),
-            9 => Some(Self::ShovelPrimal),
-            10 => Some(Self::SpearPrimal),
-            11 => Some(Self::KnifePrimal),
-            12 => Some(Self::FishingRodPrimal),
-            13 => Some(Self::Arrow),
-            14 => Some(Self::Bow),
-            15 => Some(Self::HelmetChainmail),
-            16 => Some(Self::ChestplateChainmail),
-            17 => Some(Self::LeggingsChainmail),
-            18 => Some(Self::BootsChainmail),
-            19 => Some(Self::Bone),
-            20 => Some(Self::ShardBone),
-            21 => Some(Self::ArrowFletching),
-            22 => Some(Self::Feather),
-            23 => Some(Self::String),
-            24 => Some(Self::StickBundle),
-            25 => Some(Self::Book),
-            26 => Some(Self::Paper),
-            27 => Some(Self::PaperPulp),
-            28 => Some(Self::ClayClod),
-            29 => Some(Self::ClayBrickUnfired),
-            30 => Some(Self::ClayBrickBaked),
-            31 => Some(Self::WheatSeeds),
-            32 => Some(Self::Wheat),
-            33 => Some(Self::HammerStone),
-            34 => Some(Self::NuggetCopper),
-            35 => Some(Self::NuggetGold),
-            36 => Some(Self::NuggetSilver),
-            37 => Some(Self::IngotCopper),
-            38 => Some(Self::IngotBronze),
-            39 => Some(Self::IngotTin),
-            40 => Some(Self::IngotGold),
-            41 => Some(Self::IngotSilver),
-            42 => Some(Self::GemQuartz),
-            43 => Some(Self::GemFlint),
-            44 => Some(Self::GemEmerald),
-            45 => Some(Self::GemRuby),
-            46 => Some(Self::DustBronze),
-            47 => Some(Self::DustCharcoal),
-            48 => Some(Self::DustCopper),
-            49 => Some(Self::DustFlour),
-            50 => Some(Self::DustGold),
-            51 => Some(Self::DustPitAsh),
-            52 => Some(Self::DustSilver),
-            53 => Some(Self::DustSugar),
-            54 => Some(Self::DustSulfur),
-            55 => Some(Self::DustTin),
-            56 => Some(Self::DustWoodChips),
-            57 => Some(Self::AppleBaked),
-            58 => Some(Self::Carrot),
-            59 => Some(Self::CarrotBaked),
-            60 => Some(Self::Egg),
-            61 => Some(Self::EggRoasted),
-            62 => Some(Self::Lard),
-            63 => Some(Self::MeatBirdRaw),
-            64 => Some(Self::MeatBirdCooked),
-            65 => Some(Self::MeatHerbivoreRaw),
-            66 => Some(Self::MeatHerbivoreCooked),
-            67 => Some(Self::MeatPredatorRaw),
-            68 => Some(Self::MeatPredatorCooked),
-            69 => Some(Self::FishRaw),
-            70 => Some(Self::FishCooked),
-            71 => Some(Self::Potato),
-            72 => Some(Self::PotatoBaked),
-            73 => Some(Self::StrangeTuber),
-            74 => Some(Self::RawCopper),
-            75 => Some(Self::RawGold),
-            76 => Some(Self::RawSilver),
-            77 => Some(Self::RawTin),
-            78 => Some(Self::AxeCopper),
-            79 => Some(Self::HammerCopper),
-            80 => Some(Self::HoeCopper),
-            81 => Some(Self::PickaxeCopper),
-            82 => Some(Self::SawCopper),
-            83 => Some(Self::ShearsCopper),
-            84 => Some(Self::ShovelCopper),
-            85 => Some(Self::SickleCopper),
-            86 => Some(Self::BeetrootSeeds),
-            87 => Some(Self::Beetroot),
-            88 => Some(Self::BeetrootRoasted),
-            89 => Some(Self::Cherry),
-            90 => Some(Self::Coal),
-            91 => Some(Self::Charcoal),
-            92 => Some(Self::Torch),
-            93 => Some(Self::TreeLog),
-            _ => None,
-        }
+        Self::ALL.get(value as usize).copied()
     }
 
     /// Стабильный строковый идентификатор для JSON-рецептов.
@@ -437,7 +338,6 @@ impl ItemKind {
             ItemKind::ClayClod => "clod_clay",
             ItemKind::ClayBrickUnfired => "brick_clay_unfired",
             ItemKind::ClayBrickBaked => "brick_clay_baked",
-            ItemKind::WheatSeeds => "seeds_wheat",
             ItemKind::Wheat => "wheat",
             ItemKind::HammerStone => "hammer_stone",
             ItemKind::NuggetCopper => "nugget_copper",
@@ -492,7 +392,6 @@ impl ItemKind {
             ItemKind::ShearsCopper => "shears_copper",
             ItemKind::ShovelCopper => "shovel_copper",
             ItemKind::SickleCopper => "sickle_copper",
-            ItemKind::BeetrootSeeds => "seeds_beetroot",
             ItemKind::Beetroot => "beetroot",
             ItemKind::BeetrootRoasted => "beetroot_roasted",
             ItemKind::Cherry => "cherry",
@@ -500,6 +399,7 @@ impl ItemKind {
             ItemKind::Charcoal => "charcoal",
             ItemKind::Torch => "torch",
             ItemKind::TreeLog => "tree_log",
+            ItemKind::Seeds => "seeds",
         }
     }
 
@@ -551,7 +451,6 @@ impl ItemKind {
             | ItemKind::ClayClod
             | ItemKind::ClayBrickUnfired
             | ItemKind::ClayBrickBaked
-            | ItemKind::WheatSeeds
             | ItemKind::Wheat
             | ItemKind::HammerStone
             | ItemKind::NuggetCopper
@@ -606,14 +505,14 @@ impl ItemKind {
             | ItemKind::ShearsCopper
             | ItemKind::ShovelCopper
             | ItemKind::SickleCopper
-            | ItemKind::BeetrootSeeds
             | ItemKind::Beetroot
             | ItemKind::BeetrootRoasted
             | ItemKind::Cherry
             | ItemKind::Coal
             | ItemKind::Charcoal
             | ItemKind::Torch
-            | ItemKind::TreeLog => ItemClass::Misc,
+            | ItemKind::TreeLog
+            | ItemKind::Seeds => ItemClass::Misc,
             ItemKind::HelmetChainmail => ItemClass::Armor(BodySlot::Head),
             ItemKind::ChestplateChainmail => ItemClass::Armor(BodySlot::Chest),
             ItemKind::LeggingsChainmail => ItemClass::Armor(BodySlot::Legs),
@@ -667,7 +566,6 @@ impl ItemKind {
             | ItemKind::ClayClod
             | ItemKind::ClayBrickUnfired
             | ItemKind::ClayBrickBaked
-            | ItemKind::WheatSeeds
             | ItemKind::Wheat
             | ItemKind::NuggetCopper
             | ItemKind::NuggetGold
@@ -713,14 +611,14 @@ impl ItemKind {
             | ItemKind::RawGold
             | ItemKind::RawSilver
             | ItemKind::RawTin
-            | ItemKind::BeetrootSeeds
             | ItemKind::Beetroot
             | ItemKind::BeetrootRoasted
             | ItemKind::Cherry
             | ItemKind::Coal
             | ItemKind::Charcoal
             | ItemKind::Torch
-            | ItemKind::TreeLog => MAX_STACK,
+            | ItemKind::TreeLog
+            | ItemKind::Seeds => MAX_STACK,
         }
     }
 
@@ -794,7 +692,7 @@ impl ItemKind {
         match self {
             ItemKind::Apple => 10.0,
             ItemKind::AppleBaked => 12.0,
-            ItemKind::Cherry => 3.0,
+            ItemKind::Cherry => 2.0,
             ItemKind::Carrot => 4.0,
             ItemKind::CarrotBaked => 7.0,
             ItemKind::Potato => 4.0,
@@ -803,7 +701,6 @@ impl ItemKind {
             ItemKind::BeetrootRoasted => 7.0,
             ItemKind::Egg => 4.0,
             ItemKind::EggRoasted => 6.0,
-            ItemKind::WheatSeeds => 1.0,
             ItemKind::Lard => 10.0,
             ItemKind::StrangeTuber => 6.0,
             ItemKind::MeatBirdRaw => 5.0,

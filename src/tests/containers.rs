@@ -69,8 +69,8 @@ fn run_stations(world: &mut World, sched: &mut crate::simulation::Scheduler, boo
 fn furnace_cooks_food_with_fuel() {
     let (mut world, book) = furnace_world(BuildingKind::Furnace);
     let pos = TilePos { x: 10, y: 10 };
-    put(&mut world, pos, FURNACE_INPUT, ItemStack { kind: ItemKind::MeatHerbivoreRaw, count: 3 });
-    put(&mut world, pos, FURNACE_FUEL, ItemStack { kind: ItemKind::Coal, count: 2 });
+    put(&mut world, pos, FURNACE_INPUT, ItemStack { kind: ItemKind::MeatHerbivoreRaw, tag: None, count: 3 });
+    put(&mut world, pos, FURNACE_FUEL, ItemStack { kind: ItemKind::Coal, tag: None, count: 2 });
 
     // Поджиг: горит, вход ещё на месте, задача на тик готовки.
     let mut sched = crate::simulation::Scheduler::default();
@@ -84,7 +84,7 @@ fn furnace_cooks_food_with_fuel() {
     let container = container_at(&world, pos).unwrap();
     assert_eq!(
         container.get(FURNACE_OUTPUT),
-        Some(ItemStack { kind: ItemKind::MeatHerbivoreCooked, count: 1 })
+        Some(ItemStack { kind: ItemKind::MeatHerbivoreCooked, tag: None, count: 1 })
     );
     assert_eq!(container.get(FURNACE_INPUT).unwrap().count, 2);
 
@@ -96,7 +96,7 @@ fn furnace_cooks_food_with_fuel() {
 fn furnace_stops_without_fuel() {
     let (mut world, book) = furnace_world(BuildingKind::Furnace);
     let pos = TilePos { x: 10, y: 10 };
-    put(&mut world, pos, FURNACE_INPUT, ItemStack { kind: ItemKind::Potato, count: 1 });
+    put(&mut world, pos, FURNACE_INPUT, ItemStack { kind: ItemKind::Potato, tag: None, count: 1 });
     let mut sched = crate::simulation::Scheduler::default();
     wake_station(&mut world, &mut sched, 0, &book, pos);
     // Топлива нет — печь не загорелась.
@@ -114,20 +114,20 @@ fn blast_furnace_accepts_only_coal() {
     // Выход и отходы — только забирать.
     assert!(!can_put_into(ObjectKind::Building(BuildingKind::BlastFurnace), containers::BLAST_OUTPUT, ItemKind::Coal));
 
-    put(&mut world, pos, BLAST_INPUT[0], ItemStack { kind: ItemKind::RawCopper, count: 1 });
-    put(&mut world, pos, BLAST_FUEL[0], ItemStack { kind: ItemKind::Charcoal, count: 5 });
+    put(&mut world, pos, BLAST_INPUT[0], ItemStack { kind: ItemKind::RawCopper, tag: None, count: 1 });
+    put(&mut world, pos, BLAST_FUEL[0], ItemStack { kind: ItemKind::Charcoal, tag: None, count: 5 });
     let mut sched = crate::simulation::Scheduler::default();
     wake_station(&mut world, &mut sched, 0, &book, pos);
     assert!(!container_at(&world, pos).unwrap().is_lit());
 
     // С углём плавка идёт до 200-го тика.
-    put(&mut world, pos, BLAST_FUEL[1], ItemStack { kind: ItemKind::Coal, count: 1 });
+    put(&mut world, pos, BLAST_FUEL[1], ItemStack { kind: ItemKind::Coal, tag: None, count: 1 });
     wake_station(&mut world, &mut sched, 0, &book, pos);
     assert!(container_at(&world, pos).unwrap().is_lit());
     run_stations(&mut world, &mut sched, &book, containers::BLAST_COOK_TICKS);
     assert_eq!(
         container_at(&world, pos).unwrap().get(containers::BLAST_OUTPUT),
-        Some(ItemStack { kind: ItemKind::IngotCopper, count: 1 })
+        Some(ItemStack { kind: ItemKind::IngotCopper, tag: None, count: 1 })
     );
 }
 
@@ -177,6 +177,7 @@ fn campfire_requires_fire_control_knowledge() {
         container_at(&world, pos).unwrap().get(CAMPFIRE_INPUT),
         Some(ItemStack {
             kind: ItemKind::MeatHerbivoreRaw,
+            tag: None,
             count: 1
         })
     );
@@ -207,7 +208,7 @@ fn station_move_item_between_container_and_player() {
     let (mut world, book) = furnace_world(BuildingKind::Furnace);
     let pos = TilePos { x: 10, y: 10 };
     let cooked = ItemKind::MeatHerbivoreCooked;
-    put(&mut world, pos, FURNACE_OUTPUT, ItemStack { kind: cooked, count: 2 });
+    put(&mut world, pos, FURNACE_OUTPUT, ItemStack { kind: cooked, tag: None, count: 2 });
 
     let human = spawn_human_nearby(&mut world);
     let mut sched = crate::simulation::Scheduler::default();
@@ -265,12 +266,12 @@ fn station_move_swaps_occupied_slots() {
         &mut world,
         pos,
         0,
-        ItemStack { kind: ItemKind::Rock, count: 3 },
+        ItemStack { kind: ItemKind::Rock, tag: None, count: 3 },
     );
 
     let human = spawn_human_nearby(&mut world);
     mind_mut(&mut world, human).inventory.items[0] =
-        Some(ItemStack { kind: ItemKind::Apple, count: 5 });
+        Some(ItemStack { kind: ItemKind::Apple, tag: None, count: 5 });
 
     let mut sched = crate::simulation::Scheduler::default();
     let mut queue = crate::simulation::CommandQueue::default();
@@ -286,11 +287,11 @@ fn station_move_swaps_occupied_slots() {
     // Обмен состоялся в обе стороны.
     assert_eq!(
         container_at(&world, pos).unwrap().get(0),
-        Some(ItemStack { kind: ItemKind::Apple, count: 5 })
+        Some(ItemStack { kind: ItemKind::Apple, tag: None, count: 5 })
     );
     assert_eq!(
         mind_mut(&mut world, human).inventory.items[0],
-        Some(ItemStack { kind: ItemKind::Rock, count: 3 })
+        Some(ItemStack { kind: ItemKind::Rock, tag: None, count: 3 })
     );
 }
 
@@ -300,8 +301,8 @@ fn station_move_swaps_occupied_slots() {
 fn container_move_item_without_actor() {
     let (mut world, book) = furnace_world(BuildingKind::Barrel);
     let pos = TilePos { x: 10, y: 10 };
-    put(&mut world, pos, 0, ItemStack { kind: ItemKind::Rock, count: 3 });
-    put(&mut world, pos, 1, ItemStack { kind: ItemKind::Apple, count: 2 });
+    put(&mut world, pos, 0, ItemStack { kind: ItemKind::Rock, tag: None, count: 3 });
+    put(&mut world, pos, 1, ItemStack { kind: ItemKind::Apple, tag: None, count: 2 });
 
     let mut sched = crate::simulation::Scheduler::default();
     let mut queue = crate::simulation::CommandQueue::default();
@@ -313,7 +314,7 @@ fn container_move_item_without_actor() {
     assert_eq!(container_at(&world, pos).unwrap().get(0), None);
     assert_eq!(
         container_at(&world, pos).unwrap().get(2),
-        Some(ItemStack { kind: ItemKind::Rock, count: 3 })
+        Some(ItemStack { kind: ItemKind::Rock, tag: None, count: 3 })
     );
 
     // Обмен двух занятых слотов.
@@ -321,20 +322,20 @@ fn container_move_item_without_actor() {
     queue.apply_all(&mut world, None, &mut dirty, &mut sched, 0, &book);
     assert_eq!(
         container_at(&world, pos).unwrap().get(1),
-        Some(ItemStack { kind: ItemKind::Rock, count: 3 })
+        Some(ItemStack { kind: ItemKind::Rock, tag: None, count: 3 })
     );
     assert_eq!(
         container_at(&world, pos).unwrap().get(2),
-        Some(ItemStack { kind: ItemKind::Apple, count: 2 })
+        Some(ItemStack { kind: ItemKind::Apple, tag: None, count: 2 })
     );
 
     // Долив того же вида: 3 + 2 = 5 в целевом, источник пуст.
-    put(&mut world, pos, 3, ItemStack { kind: ItemKind::Rock, count: 2 });
+    put(&mut world, pos, 3, ItemStack { kind: ItemKind::Rock, tag: None, count: 2 });
     queue.push(Command::ContainerMoveItem { pos, from: 3, to: 1 });
     queue.apply_all(&mut world, None, &mut dirty, &mut sched, 0, &book);
     assert_eq!(
         container_at(&world, pos).unwrap().get(1),
-        Some(ItemStack { kind: ItemKind::Rock, count: 5 })
+        Some(ItemStack { kind: ItemKind::Rock, tag: None, count: 5 })
     );
     assert_eq!(container_at(&world, pos).unwrap().get(3), None);
 }
@@ -349,7 +350,7 @@ fn container_move_rejects_output_and_drops_to_ground() {
         &mut world,
         pos,
         FURNACE_INPUT,
-        ItemStack { kind: ItemKind::Potato, count: 2 },
+        ItemStack { kind: ItemKind::Potato, tag: None, count: 2 },
     );
 
     let mut sched = crate::simulation::Scheduler::default();
@@ -365,7 +366,7 @@ fn container_move_rejects_output_and_drops_to_ground() {
     queue.apply_all(&mut world, None, &mut dirty, &mut sched, 0, &book);
     assert_eq!(
         container_at(&world, pos).unwrap().get(FURNACE_INPUT),
-        Some(ItemStack { kind: ItemKind::Potato, count: 2 })
+        Some(ItemStack { kind: ItemKind::Potato, tag: None, count: 2 })
     );
     assert_eq!(container_at(&world, pos).unwrap().get(FURNACE_OUTPUT), None);
 

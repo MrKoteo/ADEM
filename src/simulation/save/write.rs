@@ -96,8 +96,7 @@ pub fn save_game(
         write_u64(&mut w, entity.id);
         write_f32(&mut w, entity.pos.x);
         write_f32(&mut w, entity.pos.y);
-        w.push(entity.stack.kind as u8);
-        write_u32(&mut w, entity.stack.count);
+        write_stack_fields(&mut w, entity.stack);
         write_u64(&mut w, entity.spawn_tick);
         write_u64(&mut w, entity.pickup_after_tick);
     }
@@ -176,8 +175,7 @@ fn write_sparse_items(w: &mut Vec<u8>, map: &SparseLayer<ItemStack>) {
     for idx in indices {
         let stack = map.get(&idx).expect("индекс взят из этого же слоя");
         w.push(idx);
-        w.push(stack.kind as u8);
-        write_u32(w, stack.count);
+        write_stack_fields(w, *stack);
     }
 }
 /// Пишет существ мира: следующий id, количество и записи в порядке создания.
@@ -294,18 +292,30 @@ fn write_mind(w: &mut Vec<u8>, mind: Option<&HumanMind>) {
         None => w.push(0),
     }
 }
-/// Пишет массив слотов: на каждый — тег пустоты или стек (вид + количество).
+/// Пишет массив слотов: на каждый — тег пустоты или стек (вид + тег + количество).
 fn write_slots(w: &mut Vec<u8>, slots: &[Option<ItemStack>]) {
     for slot in slots {
         match slot {
             None => w.push(0),
             Some(stack) => {
                 w.push(1);
-                w.push(stack.kind as u8);
-                write_u32(w, stack.count);
+                write_stack_fields(w, *stack);
             }
         }
     }
+}
+/// Пишет поля стека: байт вида (бит `0x80` — есть тег), при теге байт
+/// дискриминанта культуры, затем `count u32`. Пустой тег не пишется.
+fn write_stack_fields(w: &mut Vec<u8>, stack: ItemStack) {
+    debug_assert!(!stack.has_tag() || stack.tag.is_some_and(|tag| !tag.is_empty()));
+    match stack.tag.and_then(|tag| tag.crop) {
+        Some(crop) => {
+            w.push(stack.kind as u8 | 0x80);
+            w.push(crop as u8);
+        }
+        None => w.push(stack.kind as u8),
+    }
+    write_u32(w, stack.count);
 }
 /// Пишет разреженный слой культур (по возрастанию индексов).
 fn write_sparse_crops(w: &mut Vec<u8>, map: &SparseLayer<crate::simulation::crops::Crop>) {
@@ -362,8 +372,7 @@ fn write_sparse_containers(
                 None => w.push(0),
                 Some(stack) => {
                     w.push(1);
-                    w.push(stack.kind as u8);
-                    write_u32(w, stack.count);
+                    write_stack_fields(w, *stack);
                 }
             }
         }

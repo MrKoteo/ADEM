@@ -16,7 +16,9 @@ use crate::app::state::{GameMode, GameState, MenuKind};
 use crate::simulation::armor::protection_of;
 use crate::simulation::containers;
 use crate::simulation::crops::CropKind;
-use crate::simulation::items::{HAND_ATTACK, ItemClass, ItemKind, SlotRef, ITEM_KIND_COUNT};
+use crate::simulation::items::{
+    HAND_ATTACK, ItemClass, ItemKind, ItemStack, SlotRef, ITEM_KIND_COUNT,
+};
 use crate::simulation::knowledge::{KnowledgeCatalog, KnowledgeSet};
 use crate::simulation::time::TICKS_PER_SEC;
 use crate::ui::UiFont;
@@ -140,12 +142,6 @@ impl ItemTooltipStats {
                     color: style::STAT_ATTACK_SPEED,
                 });
             }
-            if CropKind::from_seed_item(kind).is_some() {
-                lines.push(StatLine {
-                    text: "Можно посадить".to_owned(),
-                    color: style::PLANTABLE,
-                });
-            }
             items.push(ItemStats { lines });
         }
         Self { items }
@@ -213,8 +209,8 @@ fn load_item_names(mut commands: Commands) {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TooltipTarget {
     Text(&'static str),
-    Item(ItemKind),
-    LockedItem(ItemKind, KnowledgeSet),
+    Item(ItemStack),
+    LockedItem(ItemStack, KnowledgeSet),
 }
 
 /// Маркер узла тултипа и его текущее содержимое: пересборка дочерних
@@ -365,13 +361,22 @@ fn spawn_tooltip_content(
     catalog: Option<&KnowledgeCatalog>,
     font: &UiFont,
 ) {
-    let (title, lines, locked) = match target {
-        TooltipTarget::Text(text) => (text, &[][..], None),
-        TooltipTarget::Item(kind) => (names.name(kind), stats.lines(kind), None),
-        TooltipTarget::LockedItem(kind, missing) => {
-            (names.name(kind), stats.lines(kind), Some(missing))
+    let (title, lines, stack, locked) = match target {
+        TooltipTarget::Text(text) => (text, &[][..], None, None),
+        TooltipTarget::Item(stack) => (names.name(stack.kind), stats.lines(stack.kind), Some(stack), None),
+        TooltipTarget::LockedItem(stack, missing) => {
+            (names.name(stack.kind), stats.lines(stack.kind), Some(stack), Some(missing))
         }
     };
+    let plantable = stack.and_then(|stack| {
+        CropKind::from_seed_item(stack.kind, stack.tag).map(|crop| {
+            if stack.kind == ItemKind::Seeds {
+                crop.name().to_owned()
+            } else {
+                "Можно посадить".to_owned()
+            }
+        })
+    });
     tip.spawn((
         Text::new(title),
         TextFont {
@@ -381,7 +386,7 @@ fn spawn_tooltip_content(
         },
         TextColor(style::TEXT),
     ));
-    if !lines.is_empty() {
+    if !lines.is_empty() || plantable.is_some() {
         spawn_tooltip_separator(tip);
         for line in lines {
             tip.spawn((
@@ -392,6 +397,17 @@ fn spawn_tooltip_content(
                     ..default()
                 },
                 TextColor(line.color),
+            ));
+        }
+        if let Some(text) = plantable {
+            tip.spawn((
+                Text::new(text),
+                TextFont {
+                    font: font.0.clone().into(),
+                    font_size: 13.0.into(),
+                    ..default()
+                },
+                TextColor(style::PLANTABLE),
             ));
         }
     }
@@ -519,7 +535,7 @@ fn hovered_tooltip(
             .and_then(|e| e.mind.as_ref())
             .and_then(|m| m.inventory.get(slot_ref))
         {
-            return Some(TooltipTarget::Item(stack.kind));
+            return Some(TooltipTarget::Item(stack));
         }
         return None;
     }
@@ -529,7 +545,7 @@ fn hovered_tooltip(
         let (tile, _) = creative_tiles
             .iter()
             .find(|(_, hovered)| hovered.get())?;
-        return Some(TooltipTarget::Item(tile.kind));
+        return Some(TooltipTarget::Item(tile.stack));
     }
     if state.active_menu.is_some() {
         return None;
@@ -546,7 +562,7 @@ fn hovered_tooltip(
     {
         let stack = containers::container_at(world, pos).and_then(|c| c.get(slot.index));
         return Some(match stack {
-            Some(stack) => TooltipTarget::Item(stack.kind),
+            Some(stack) => TooltipTarget::Item(stack),
             None => TooltipTarget::Text(containers::slot_hint(kind, slot.index)?),
         });
     }
@@ -565,7 +581,7 @@ fn hovered_tooltip(
                 .and_then(|world| containers::container_at(world, station.pos?))
                 .and_then(|container| container.get(slot.index));
             return Some(match stack {
-                Some(stack) => TooltipTarget::Item(stack.kind),
+                Some(stack) => TooltipTarget::Item(stack),
                 None => TooltipTarget::Text(containers::slot_hint(kind, slot.index)?),
             });
         }
@@ -574,7 +590,7 @@ fn hovered_tooltip(
             .find(|(_, _, hovered)| hovered.get())
             && let Some(stack) = mind.and_then(|m| m.inventory.items.get(index.0).copied().flatten())
         {
-            return Some(TooltipTarget::Item(stack.kind));
+            return Some(TooltipTarget::Item(stack));
         }
         return None;
     }
@@ -590,10 +606,10 @@ fn hovered_tooltip(
         if let Some(world) = state.world.as_ref() {
             let missing = recipe.missing_knowledge(&p.knowledge, &world.knowledge);
             if !missing.is_empty() {
-                return Some(TooltipTarget::LockedItem(recipe.result.kind, missing));
+                return Some(TooltipTarget::LockedItem(recipe.result, missing));
             }
         }
-        return Some(TooltipTarget::Item(recipe.result.kind));
+        return Some(TooltipTarget::Item(recipe.result));
     }
 
     // Клетки крафта (окно инвентаря открыто, иначе клеток не существует).
@@ -603,7 +619,7 @@ fn hovered_tooltip(
             .find(|(_, hovered)| hovered.get())
             .and_then(|(slot, _)| craft.slots.get(slot.index).copied().flatten())
     {
-        return Some(TooltipTarget::Item(stack.kind));
+        return Some(TooltipTarget::Item(stack));
     }
 
     // Слоты инвентаря и хотбара (оба носят InvSlot). Слоты окна живут,
@@ -621,7 +637,7 @@ fn hovered_tooltip(
             area: slot.area,
             index: slot.index,
         })?;
-        return Some(TooltipTarget::Item(stack.kind));
+        return Some(TooltipTarget::Item(stack));
     }
     None
 }

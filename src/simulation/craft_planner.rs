@@ -43,8 +43,8 @@ pub(crate) fn plan_craft(
     if depth > MAX_CRAFT_DEPTH || !recipe.knowledge_satisfied(known, catalog) {
         return false;
     }
-    for &(kind, count) in recipe.cost() {
-        let mut have = inventory.count_of(kind);
+    for &(kind, tag, count) in recipe.cost() {
+        let mut have = inventory.count_of_tagged(kind, tag);
         while have < count {
             let Some(sub) = find_manual_recipe(book, catalog, known, kind) else {
                 return false;
@@ -52,7 +52,7 @@ pub(crate) fn plan_craft(
             if !plan_craft(book, catalog, known, inventory, sub, depth + 1) {
                 return false;
             }
-            let now = inventory.count_of(kind);
+            let now = inventory.count_of_tagged(kind, tag);
             if now <= have {
                 return false;
             }
@@ -75,8 +75,8 @@ pub(crate) fn missing_material(
     if depth > MAX_CRAFT_DEPTH {
         return None;
     }
-    for &(kind, count) in recipe.cost() {
-        if inventory.count_of(kind) >= count {
+    for &(kind, tag, count) in recipe.cost() {
+        if inventory.count_of_tagged(kind, tag) >= count {
             continue;
         }
         if let Some(sub) = find_manual_recipe(book, catalog, known, kind)

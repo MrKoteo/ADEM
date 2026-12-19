@@ -759,7 +759,7 @@ impl World {
             if let Some(old) = old_kind {
                 let count = inventory.count_of(old);
                 if count > 0 && inventory.take_items(old, count) {
-                    discarded = Some(ItemStack { kind: old, count });
+                    discarded = Some(ItemStack::new(old, count));
                 }
             }
             if let Some(m) = self.entities.get_mut(id).and_then(|e| e.mind.as_mut()) {
@@ -1036,15 +1036,15 @@ impl World {
                 let left = store_stack(container, stack);
                 if left > 0 {
                     leftover.push(ItemStack {
-                        kind: stack.kind,
                         count: left,
+                        ..stack
                     });
                 }
             }
         }
         if !leftover.is_empty() && let Some(m) = self.entities.get_mut(id).and_then(|e| e.mind.as_mut()) {
             for stack in leftover {
-                let _ = m.inventory.add(stack.kind, stack.count);
+                let _ = m.inventory.add_stack(stack);
             }
         }
         self.set_goal(id, None);
@@ -1135,11 +1135,11 @@ impl World {
         if let Some(m) = self.entities.get_mut(id).and_then(|e| e.mind.as_mut()) {
             for stack in taken {
                 gave_raw |= is_raw_meat(stack.kind);
-                let left = m.inventory.add(stack.kind, stack.count);
+                let left = m.inventory.add_stack(stack);
                 if left > 0 {
                     overflow.push(ItemStack {
-                        kind: stack.kind,
                         count: left,
+                        ..stack
                     });
                 }
             }
@@ -1184,12 +1184,12 @@ impl World {
             .entities
             .get(id)
             .and_then(|e| e.mind.as_ref())
-            .and_then(|m| m.cooking.map(|(kind, count)| (kind, count, m.cook_finish_tick)));
-        if let Some((kind, count, finish)) = cooking {
+            .and_then(|m| m.cooking.map(|stack| (stack, m.cook_finish_tick)));
+        if let Some((stack, finish)) = cooking {
             if tick >= finish  &&  let Some(m) = self.entities.get_mut(id).and_then(|e| e.mind.as_mut()) {
                 m.cooking = None;
                 m.cook_finish_tick = 0;
-                let _ = m.inventory.add(kind, count);
+                let _ = m.inventory.add_stack(stack);
             }
             return;
         }
@@ -1203,7 +1203,7 @@ impl World {
             self.set_goal(id, None);
             return;
         };
-        let Some(recipe) = self.craft_book.cooking_recipe(CrafterKind::Campfire, raw) else {
+        let Some(recipe) = self.craft_book.cooking_recipe(CrafterKind::Campfire, raw, None) else {
             self.set_goal(id, None);
             return;
         };
@@ -1218,7 +1218,7 @@ impl World {
                 .entities
                 .get(id)
                 .and_then(|e| e.mind.as_ref())
-                .is_some_and(|m| m.inventory.can_fit(result.kind, result.count))
+                .is_some_and(|m| m.inventory.can_fit_stack(result))
         {
             self.set_goal(id, None);
             return;
@@ -1231,7 +1231,7 @@ impl World {
                 if !m.inventory.take_items(raw, 1) {
                     return false;
                 }
-                m.cooking = Some((result.kind, result.count));
+                m.cooking = Some(result);
                 m.cook_finish_tick = tick + containers::CAMPFIRE_COOK_TICKS;
                 true
             });
@@ -2028,7 +2028,7 @@ fn store_stack(container: &mut Container, stack: ItemStack) -> u32 {
         let Some(existing) = container.get(slot) else {
             continue;
         };
-        if existing.kind != stack.kind || existing.count >= cap {
+        if existing.kind != stack.kind || existing.tag != stack.tag || existing.count >= cap {
             continue;
         }
         let moved = (cap - existing.count).min(left);
@@ -2036,8 +2036,8 @@ fn store_stack(container: &mut Container, stack: ItemStack) -> u32 {
             container.replace(
                 slot,
                 ItemStack {
-                    kind: existing.kind,
                     count: existing.count + moved,
+                    ..existing
                 },
             );
             left -= moved;
@@ -2054,8 +2054,8 @@ fn store_stack(container: &mut Container, stack: ItemStack) -> u32 {
         container.put(
             slot,
             ItemStack {
-                kind: stack.kind,
                 count: moved,
+                ..stack
             },
         );
         left -= moved;
@@ -2124,7 +2124,7 @@ fn select_seed_in_world(world: &mut World, id: u64) -> bool {
         return false;
     };
     let Some(slot) = m.inventory.items.iter().position(|stack| {
-        stack.is_some_and(|stack| CropKind::from_seed_item(stack.kind).is_some())
+        stack.is_some_and(|stack| CropKind::from_seed_item(stack.kind, stack.tag).is_some())
     }) else {
         return false;
     };

@@ -18,6 +18,7 @@ use bevy::ui_widgets::{Activate, Button, TextInput};
 
 use crate::app::settings::{ControlAction, Settings};
 use crate::app::state::{GameState, MenuKind};
+use crate::simulation::crops::CropKind;
 use crate::simulation::items::{ItemKind, ItemStack, MISC_SLOTS};
 use crate::ui::UiFont;
 use crate::ui::cursor_over_node;
@@ -73,10 +74,10 @@ const TILE_GAP: f32 = 6.0;
 /// Плиток в ряду (как основных слотов инвентаря).
 const TILES_PER_ROW: usize = 8;
 
-/// Маркер плитки предмета: клик выдаёт полный стак этого вида.
+/// Маркер плитки предмета: клик выдаёт полный стак этого стека (с тегом).
 #[derive(Component)]
 pub(crate) struct CreativeTile {
-    pub(crate) kind: ItemKind,
+    pub(crate) stack: ItemStack,
 }
 
 /// Маркер прокручиваемого контейнера плиток.
@@ -273,6 +274,25 @@ fn scroll_creative_grid(
     position.0.y = (position.0.y - delta * SCROLL_STEP_PX).clamp(0.0, max);
 }
 
+/// Полные стеки для творческого меню: все виды предметов; универсальные
+/// семена представлены по плитке на каждую сажаемую ими культуру.
+fn creative_stacks() -> Vec<ItemStack> {
+    let mut stacks = Vec::with_capacity(ItemKind::ALL.len() + 1);
+    for kind in ItemKind::ALL {
+        if kind == ItemKind::Seeds {
+            for crop in CropKind::ALL {
+                let (seed_kind, tag) = crop.seed_item();
+                if seed_kind == ItemKind::Seeds {
+                    stacks.push(ItemStack::tagged(seed_kind, tag, seed_kind.max_stack()));
+                }
+            }
+        } else {
+            stacks.push(ItemStack::new(kind, kind.max_stack()));
+        }
+    }
+    stacks
+}
+
 /// Собирает ряды плиток по фильтру (подстрока названия, без учёта
 /// регистра). Пустой фильтр — все предметы.
 fn spawn_filtered_rows(
@@ -284,9 +304,9 @@ fn spawn_filtered_rows(
 ) {
     let filter = filter.to_lowercase();
     // Названия в нижнем регистре кэшированы в `ItemNames`.
-    let items: Vec<ItemKind> = ItemKind::ALL
+    let items: Vec<ItemStack> = creative_stacks()
         .into_iter()
-        .filter(|kind| filter.is_empty() || names.lower_name(*kind).contains(&filter))
+        .filter(|stack| filter.is_empty() || names.lower_name(stack.kind).contains(&filter))
         .collect();
     for row_start in (0..items.len()).step_by(TILES_PER_ROW) {
         rows.spawn(Node {
@@ -295,8 +315,8 @@ fn spawn_filtered_rows(
             ..default()
         })
         .with_children(|row| {
-            for &kind in &items[row_start..(row_start + TILES_PER_ROW).min(items.len())] {
-                spawn_tile(row, kind, font, icons);
+            for &stack in &items[row_start..(row_start + TILES_PER_ROW).min(items.len())] {
+                spawn_tile(row, stack, font, icons);
             }
         });
     }
@@ -370,19 +390,17 @@ fn creative_digit_pickup(
     else {
         return;
     };
-    p.inventory.items[digit] = Some(ItemStack {
-        kind: tile.kind,
-        count: tile.kind.max_stack(),
-    });
+    p.inventory.items[digit] = Some(tile.stack);
 }
 
 /// Плитка предмета: как слот инвентаря, счётчик — размер максимального стака.
 fn spawn_tile(
     row: &mut ChildSpawnerCommands,
-    kind: ItemKind,
+    stack: ItemStack,
     font: &UiFont,
     icons: &UiIcons,
 ) {
+    let kind = stack.kind;
     row.spawn((
         Button,
         Node {
@@ -396,7 +414,7 @@ fn spawn_tile(
         BackgroundColor(style::SURFACE),
         BorderColor::all(style::BORDER),
         Hovered::default(),
-        CreativeTile { kind },
+        CreativeTile { stack },
     ))
     .with_children(|tile| {
         tile.spawn((
@@ -448,5 +466,5 @@ fn on_tile_activated(
     let Some(p) = state.controlled_mind_mut() else {
         return;
     };
-    p.inventory.add(tile.kind, tile.kind.max_stack());
+    p.inventory.add_stack(tile.stack);
 }

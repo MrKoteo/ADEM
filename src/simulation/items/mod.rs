@@ -10,6 +10,8 @@ pub use catalog::{
     HAND_ATTACK, ITEM_KIND_COUNT, ItemKind, ToolClass,
 };
 
+use crate::simulation::crops::CropKind;
+
 
 /// Класс предмета — правило размещения по слотам.
 #[allow(dead_code)] // Clothes и Bauble появятся вместе с первыми предметами этих классов
@@ -110,11 +112,50 @@ pub struct SlotRef {
     pub index: usize,
 }
 
-/// Стек предметов одного вида в слоте.
+/// Дополнительные данные стека предмета. Тег есть только у стека с
+/// непустыми данными: отсутствие тега — `None`, лишние данные не пишутся.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ItemTag {
+    /// Культура, которая будет посажена универсальными семенами.
+    pub crop: Option<CropKind>,
+}
+
+impl ItemTag {
+    /// Тег универсальных семян для указанной культуры.
+    pub const fn for_crop(crop: CropKind) -> Self {
+        Self { crop: Some(crop) }
+    }
+
+    /// Нет ли в теге полезных данных (такой тег не хранится).
+    pub const fn is_empty(self) -> bool {
+        self.crop.is_none()
+    }
+}
+
+/// Стек предметов одного вида с необязательным тегом в слоте.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ItemStack {
     pub kind: ItemKind,
+    pub tag: Option<ItemTag>,
     pub count: u32,
+}
+
+impl ItemStack {
+    /// Стек без тега.
+    pub const fn new(kind: ItemKind, count: u32) -> Self {
+        Self { kind, tag: None, count }
+    }
+
+    /// Стек с тегом; пустой тег нормализуется в отсутствие тега.
+    pub fn tagged(kind: ItemKind, tag: Option<ItemTag>, count: u32) -> Self {
+        let tag = tag.filter(|tag| !tag.is_empty());
+        Self { kind, tag, count }
+    }
+
+    /// Есть ли у стека непустой тег.
+    pub const fn has_tag(&self) -> bool {
+        self.tag.is_some()
+    }
 }
 
 /// Инвентарь: секции слотов (misc, броня, одежда, косметика).
@@ -151,21 +192,31 @@ impl Default for Inventory {
 }
 
 impl Inventory {
-    /// Добавляет предметы в секцию misc: доливает в существующий стек
-    /// того же вида или занимает пустые слоты. Предел стака — по виду
+    /// Добавляет предметы без тега в секцию misc: доливает в существующий
+    /// стек того же вида или занимает пустые слоты. Предел стака — по виду
     /// (`ItemKind::max_stack`): инструменты и оружие расходуют по слоту
     /// на единицу, расходники доливаются до 64. Возвращает, сколько
     /// единиц не поместилось.
     pub fn add(&mut self, kind: ItemKind, count: u32) -> u32 {
+        self.add_tagged(kind, None, count)
+    }
+
+    /// Добавляет стек с тегом; доливает только в стеки с тем же видом и
+    /// тегом. Возвращает остаток, не поместившийся в `items`.
+    pub fn add_stack(&mut self, stack: ItemStack) -> u32 {
+        self.add_tagged(stack.kind, stack.tag, stack.count)
+    }
+
+    fn add_tagged(&mut self, kind: ItemKind, tag: Option<ItemTag>, count: u32) -> u32 {
         let cap = kind.max_stack();
         let mut left = count;
 
-        // Сначала доливаем частично заполненные стеки того же вида.
+        // Сначала доливаем частично заполненные стеки того же вида и тега.
         for slot in self.items.iter_mut().flatten() {
             if left == 0 {
                 break;
             }
-            if slot.kind == kind && slot.count < cap {
+            if slot.kind == kind && slot.tag == tag && slot.count < cap {
                 let take = (cap - slot.count).min(left);
                 slot.count += take;
                 left -= take;
@@ -179,7 +230,7 @@ impl Inventory {
             }
             if slot.is_none() {
                 let take = cap.min(left);
-                *slot = Some(ItemStack { kind, count: take });
+                *slot = Some(ItemStack { kind, tag, count: take });
                 left -= take;
             }
         }
@@ -187,16 +238,28 @@ impl Inventory {
         left
     }
 
-    /// Поместятся ли `count` единиц предмета вида `kind` в секцию misc
-    /// целиком (предел стака — по виду). Используется перед действиями,
-    /// которые тратят ресурс мира: добыча «в никуда» не должна
+    /// Поместятся ли `count` единиц предмета вида `kind` без тега в
+    /// секцию misc целиком (предел стака — по виду). Используется перед
+    /// действиями, которые тратят ресурс мира: добыча «в никуда» не должна
     /// уничтожать объект.
     pub fn can_fit(&self, kind: ItemKind, count: u32) -> bool {
+        self.can_fit_tagged(kind, None, count)
+    }
+
+    /// Поместятся ли `count` единиц вида `kind` с тегом `tag` в `items`
+    /// целиком (с учётом предела стака).
+    pub fn can_fit_stack(&self, stack: ItemStack) -> bool {
+        self.can_fit_tagged(stack.kind, stack.tag, stack.count)
+    }
+
+    fn can_fit_tagged(&self, kind: ItemKind, tag: Option<ItemTag>, count: u32) -> bool {
         let cap = kind.max_stack();
         let mut space = 0_u32;
         for slot in &self.items {
             match slot {
-                Some(stack) if stack.kind == kind => space += cap - stack.count,
+                Some(stack) if stack.kind == kind && stack.tag == tag => {
+                    space += cap - stack.count
+                }
                 None => space += cap,
                 Some(_) => {}
             }
@@ -204,13 +267,20 @@ impl Inventory {
         space >= count
     }
 
-    /// Сколько единиц предмета вида `kind` лежит в инвентаре (все секции,
-    /// хотя на первом срезе добыча кладёт предмет только в `items`).
+    /// Сколько единиц предмета вида `kind` без тега лежит в инвентаре
+    /// (все секции, хотя на первом срезе добыча кладёт предмет только в
+    /// `items`).
     pub fn count_of(&self, kind: ItemKind) -> u32 {
+        self.count_of_tagged(kind, None)
+    }
+
+    /// Сколько единиц вида `kind` с точно совпадающим тегом лежит в
+    /// инвентаре (все секции).
+    pub fn count_of_tagged(&self, kind: ItemKind, tag: Option<ItemTag>) -> u32 {
         let mut total = 0_u32;
         for area in SlotArea::ALL {
             for slot in self.area(area).iter().flatten() {
-                if slot.kind == kind {
+                if slot.kind == kind && slot.tag == tag {
                     total += slot.count;
                 }
             }
@@ -218,14 +288,19 @@ impl Inventory {
         total
     }
 
-    /// Списывает `count` единиц предмета `kind` из секции misc (по стекам,
-    /// начиная с первого слота). `false` — предметов не хватает, тогда
-    /// ничего не списано. Нужно строительству: плата берётся со всех
-    /// стеков инвентаря, а не только с выбранного слота.
+    /// Списывает `count` единиц предмета `kind` без тега из секции misc
+    /// (по стекам, начиная с первого слота). `false` — предметов не
+    /// хватает, тогда ничего не списано.
     pub fn take_items(&mut self, kind: ItemKind, count: u32) -> bool {
+        self.take_tagged(kind, None, count)
+    }
+
+    /// Списывает `count` единиц вида `kind` с точно совпадающим тегом из
+    /// `items`. `false` — не хватает, тогда ничего не списано.
+    pub fn take_tagged(&mut self, kind: ItemKind, tag: Option<ItemTag>, count: u32) -> bool {
         let mut available = 0_u32;
         for slot in self.items.iter().flatten() {
-            if slot.kind == kind {
+            if slot.kind == kind && slot.tag == tag {
                 available += slot.count;
             }
         }
@@ -238,7 +313,7 @@ impl Inventory {
                 break;
             }
             let Some(stack) = slot else { continue };
-            if stack.kind != kind {
+            if stack.kind != kind || stack.tag != tag {
                 continue;
             }
             let take = stack.count.min(left);
@@ -261,7 +336,7 @@ impl Inventory {
                 .items
                 .iter()
                 .flatten()
-                .filter(|stack| stack.kind == kind)
+                .filter(|stack| stack.kind == kind && stack.tag.is_none())
                 .map(|stack| stack.count)
                 .sum();
             if available < count {
@@ -270,7 +345,7 @@ impl Inventory {
         }
         for &(kind, count) in cost {
             let taken = self.take_items(kind, count);
-            debug_assert!(taken, "наличие проверено до списания");            
+            debug_assert!(taken, "наличие проверено до списания");
         }
         true
     }
@@ -370,15 +445,15 @@ impl Inventory {
                 self.put(to, source);
                 true
             }
-            Some(t) if t.kind == source.kind => {
+            Some(t) if t.kind == source.kind && t.tag == source.tag => {
                 // Доливаем целевой стек до предела вида, остаток остаётся
                 // в исходном слоте.
                 let cap = t.kind.max_stack();
                 let free = cap.saturating_sub(t.count).min(source.count);
                 if free > 0 {
-                    self.put(to, ItemStack { kind: t.kind, count: t.count + free });
+                    self.put(to, ItemStack { count: t.count + free, ..t });
                     if source.count > free {
-                        self.put(from, ItemStack { kind: t.kind, count: source.count - free });
+                        self.put(from, ItemStack { count: source.count - free, ..source });
                     }
                     true
                 } else {

@@ -532,11 +532,11 @@ pub(crate) fn drop_entity_loot(world: &mut World, entity_id: u64, tick: u64) {
             // Мясо хищника: 2–3 куска, плюс кость с шансом 30%.
             let meat = if roll < 0.5 { 2 } else { 3 };
             items.drop_stack(
-                seed, pos, ItemStack { kind: ItemKind::MeatPredatorRaw, count: meat }, tick,
+                seed, pos, ItemStack::new(ItemKind::MeatPredatorRaw, meat), tick,
             );
             let bone_roll = (h >> 16) as f32 / (1u32 << 24) as f32;
             if bone_roll < 0.3 {
-                items.drop_stack(seed, pos, ItemStack { kind: ItemKind::Bone, count: 1 }, tick);
+                items.drop_stack(seed, pos, ItemStack::new(ItemKind::Bone, 1), tick);
             }
         }
         EntityKind::Human => {
@@ -549,7 +549,7 @@ pub(crate) fn drop_entity_loot(world: &mut World, entity_id: u64, tick: u64) {
             items.drop_stack(
                 seed,
                 pos,
-                ItemStack { kind: ItemKind::MeatHerbivoreRaw, count: 1 },
+                ItemStack::new(ItemKind::MeatHerbivoreRaw, 1),
                 tick,
             );
         }

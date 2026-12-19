@@ -211,10 +211,7 @@ fn catch_fish(world: &mut World, actor: u64, tick: u64) -> bool {
         world.item_entities.drop_stack(
             world.seed,
             pos,
-            ItemStack {
-                kind: ItemKind::FishRaw,
-                count: leftover,
-            },
+            ItemStack::new(ItemKind::FishRaw, leftover),
             tick,
         );
     }
