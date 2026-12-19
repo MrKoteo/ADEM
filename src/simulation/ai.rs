@@ -1753,6 +1753,24 @@ impl World {
                 m.known_hut = None;
             }
         }
+        // Своя заявка важнее ближайшего свободного шалаша: дом остаётся
+        // своим после выхода и загрузки (память `known_hut` transient).
+        let owned = self
+            .hut_claims
+            .iter()
+            .find(|&(pos, claim)| {
+                claim.is_resident(id)
+                    && self
+                        .object_at(*pos)
+                        .is_some_and(|o| o.kind == ObjectKind::Building(BuildingKind::Hut))
+            })
+            .map(|(&pos, _)| pos);
+        if let Some(hut) = owned {
+            if let Some(m) = self.entities.get_mut(id).and_then(|e| e.mind.as_mut()) {
+                m.known_hut = Some(hut);
+            }
+            return Some(hut);
+        }
         let origin = self.entities.get(id)?.pos;
         let center = super::world::TilePos {
             x: origin.x.floor() as i32,
@@ -1762,7 +1780,7 @@ impl World {
             center,
             HUT_SEARCH_TILES as i32,
             ObjectKind::Building(BuildingKind::Hut),
-            |pos| self.hut_has_space(pos) || self.hut_is_resident(pos, id),
+            |pos| self.hut_has_space(pos),
         );
         let hut = found?;
         if !self.claim_hut(hut, id) {
