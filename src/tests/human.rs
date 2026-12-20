@@ -1134,10 +1134,10 @@ fn rabbit_player_grazes_grass_with_cooldown() {
     assert!(!actions::graze(&mut world, human, pos, 200));
 }
 
-/// Мотыга в руке пашет траву в пашню; с редким шансом из земли выпадает
-/// странный клубень (шанс детерминирован seed'ом мира и тайлом).
+/// Мотыга в руке ЛКМ превращает траву в землю, а землю в пашню; ПКМ по
+/// пустой пашне возвращает землю.
 #[test]
-fn hoe_plows_grass_into_farmland() {
+fn hoe_plows_grass_to_dirt_then_farmland_and_back() {
     use crate::simulation::items::ItemKind;
 
     let mut world = World::new(WorldSize::new(256), 42);
@@ -1151,10 +1151,15 @@ fn hoe_plows_grass_into_farmland() {
     });
 
     assert!(actions::interact(&mut world, actor, pos, 0));
-    assert_eq!(world.terrain_kind(pos), TileType::Farmland, "мотыга пашет траву");
-    // Пашня повторно не пашется (не трава) — но и не ломается.
+    assert_eq!(world.terrain_kind(pos), TileType::Dirt, "трава → земля");
+    assert!(actions::interact(&mut world, actor, pos, 0));
+    assert_eq!(world.terrain_kind(pos), TileType::Farmland, "земля → пашня");
+    // Пашня повторно не пашется (не земля) — но и не ломается.
     assert!(!actions::interact(&mut world, actor, pos, 0));
     assert_eq!(world.terrain_kind(pos), TileType::Farmland);
+
+    assert!(actions::unplow(&mut world, actor, pos));
+    assert_eq!(world.terrain_kind(pos), TileType::Dirt, "пашня → земля");
 }
 
 /// Реестр предметов: дискриминанты совпадают с порядком `ALL`, строковые id

@@ -519,7 +519,7 @@ impl World {
         match goal {
             HumanGoal::Hut(hut) => self.tick_hut_goal(id, hut, tick),
             HumanGoal::Campfire(fire) => self.tick_campfire_goal(id, fire, tick),
-            HumanGoal::Food(tile) => self.tick_food_goal(id, tile),
+            HumanGoal::Food(tile) => self.tick_food_goal(id, tile, tick),
             HumanGoal::Hunt(victim) => self.tick_hunt_goal(id, victim, tick),
             HumanGoal::Gather(tile) => self.tick_gather_goal(id, tile, tick),
             HumanGoal::Deposit(tile) => self.tick_deposit_goal(id, tile, tick),
@@ -1325,19 +1325,25 @@ impl World {
 
         // Спелый урожай собираем.
         if self.crop_at(tile).is_some_and(|crop| crop.is_mature()) {
-            let _ = super::actions::harvest_crop(self, id, tile);
+            let _ = super::actions::harvest_crop_at(self, id, tile, tick);
             self.set_goal(id, None);
             return;
         }
 
-        // Грядку засеваем, траву сначала вспахиваем мотыгой.
+        // Грядку засеваем: траву мотыгой сначала в землю, затем землю в пашню.
         let terrain = self.terrain_kind(tile);
-        if terrain == TileType::Grass {
+        if matches!(
+            terrain,
+            TileType::Grass | TileType::ForestGrass | TileType::Moss | TileType::Dirt
+        ) {
             if !select_item_with_class_in_world(self, id, ToolClass::Hoe) {
                 self.set_goal(id, None);
                 return;
             }
             let _ = super::actions::interact(self, id, tile, tick);
+            if self.terrain_kind(tile) == TileType::Dirt {
+                let _ = super::actions::interact(self, id, tile, tick);
+            }
         }
         if self.terrain_kind(tile) == TileType::Farmland
             && self.crop_at(tile).is_none()
@@ -1564,7 +1570,7 @@ impl World {
     }
 
     /// Цель «еда»: дойти до тайла и собрать (яблоня или зрелая культура).
-    fn tick_food_goal(&mut self, id: u64, tile: super::world::TilePos) {
+    fn tick_food_goal(&mut self, id: u64, tile: super::world::TilePos, tick: u64) {
         let center = WorldPos::of_tile_center(tile);
         let Some(entity) = self.entities.get(id) else {
             return;
@@ -1574,7 +1580,7 @@ impl World {
             // на тайле есть что-то одно). Успех или пусто — цель исполнена,
             // голод сам решит, нужна ли следующая.
             let _ = super::actions::harvest_fruit(self, id, tile);
-            let _ = super::actions::harvest_crop(self, id, tile);
+            let _ = super::actions::harvest_crop_at(self, id, tile, tick);
             // Собранная/исчезнувшая еда из памяти тоже уходит.
             if let Some(m) = self.entities.get_mut(id).and_then(|e| e.mind.as_mut())
                 && m.known_food == Some(tile)

@@ -131,20 +131,33 @@ fn harvest_mature_crop_gives_yield_and_frees_tile() {
 
     // Место под весь урожай есть — уборка проходит.
     assert!(actions::interact(&mut world, actor, pos, 0));
-    let yield_wheat = CropKind::Wheat.harvest_yield();
-    for stack in yield_wheat {
-        if stack.count > 0 {
-            assert_eq!(
-                mind_mut(&mut world, actor)
-                    .inventory
-                    .count_of_tagged(stack.kind, stack.tag),
-                stack.count
-            );
-        }
-    }
+    let wheat = mind_mut(&mut world, actor)
+        .inventory
+        .count_of(ItemKind::Wheat);
+    let seeds = mind_mut(&mut world, actor)
+        .inventory
+        .count_of_tagged(ItemKind::Seeds, Some(ItemTag::for_crop(CropKind::Wheat)));
+    assert!((12..=24).contains(&wheat), "пшеница: {wheat}");
+    assert!((4..=8).contains(&seeds), "семена пшеницы: {seeds}");
     // Культура снята, пашня осталась.
     assert!(world.crop_at(pos).is_none());
     assert_eq!(world.terrain_kind(pos), TileType::Farmland);
+}
+
+#[test]
+fn immature_crop_yields_nothing() {
+    let (mut world, actor) = farm_world();
+    let pos = TilePos { x: 10, y: 10 };
+    world.set_crop(pos, Some(Crop::planted(CropKind::Wheat)));
+    assert!(!actions::interact(&mut world, actor, pos, 0));
+    assert_eq!(mind_mut(&mut world, actor).inventory.count_of(ItemKind::Wheat), 0);
+    assert_eq!(
+        mind_mut(&mut world, actor)
+            .inventory
+            .count_of_tagged(ItemKind::Seeds, Some(ItemTag::for_crop(CropKind::Wheat))),
+        0
+    );
+    assert_eq!(world.crop_at(pos).map(|crop| crop.kind), Some(CropKind::Wheat));
 }
 
 #[test]

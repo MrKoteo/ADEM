@@ -91,6 +91,8 @@ pub enum Command {
     /// слота (семена, корнеплоды, вишня). Не сажаемый предмет в руке или
     /// непашня — команда игнорируется.
     PlayerSow { pos: TilePos },
+    /// Действие игрока: обратить пустую пашню в землю мотыгой (ПКМ).
+    PlayerUnplow { pos: TilePos },
     /// Действие игрока: удар по постройке при зажатой ЛКМ. Команда уходит
     /// каждый кадр зажатия; тики непрерывности и разрушение считает
     /// `actions::break_building` (постройка рушится на 80-м тике зажатия).
@@ -386,6 +388,13 @@ impl CommandQueue {
                             tick + crop_kind.stage_interval_ticks(),
                             TaskKind::CropGrowth { chunk, local_index },
                         );
+                    }
+                }
+                Command::PlayerUnplow { pos } => {
+                    let Some(actor) = actor else { continue };
+                    if actions::unplow(world, actor, pos) {
+                        dirty.terrain(pos);
+                        vegetation::after_tile_changed(world, sched, tick, pos);
                     }
                 }
                 Command::PlayerBreakBuilding { pos } => {

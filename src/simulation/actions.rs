@@ -15,6 +15,7 @@ use super::hunger::Activity;
 use super::items::{ItemKind, ItemStack, MISC_SLOTS, ToolClass};
 use super::movement;
 use super::objects::{BuildingKind, ObjectKind, WorldObject};
+use super::rng::{SplitMix64, mix_seed};
 use super::tile::TileType;
 use super::world::{TilePos, World, WorldPos};
 
@@ -59,6 +60,9 @@ const GRASS_GATHER_ROLL_SALT: u64 = 0x51ED_270B_9E37_79B9;
 
 /// Шанс найти странный клубень при вскапывании тайла мотыгой.
 const STRANGE_TUBER_CHANCE: f32 = 0.04;
+
+/// Соль потока RNG урожая: отделяет броски количеств от других событий.
+const HARVEST_ROLL_SALT: u64 = 0xC2B2_AE3D_27D4_EB4F;
 
 /// Ум существа по id (мутабельно). `None` — существа нет или оно
 /// неразумное (волк): действия с инвентарём ему недоступны.
@@ -303,7 +307,8 @@ pub fn eat_selected(world: &mut World, actor: u64) -> bool {
 /// в инвентаре нет места.
 ///
 /// Порядок: дерево валится топором за несколько ударов; куст и валун
-/// добываются сразу; зрелая культура на пашне убирается; мотыга в руке
+/// добываются сразу; культура на пашне убирается (мотыгой или лопатой —
+/// удаляется вместе с посевом, иначе собирается урожай); мотыга в руке
 /// пашет траву/землю в пашню; пустой травяной тайл даёт пучок травы
 /// пустой рукой или ножом.
 /// `tick` нужен повторяемым правилам: сбор травы лишь с вероятностью
@@ -321,7 +326,14 @@ pub fn interact(world: &mut World, actor: u64, pos: TilePos, tick: u64) -> bool 
         return harvest_object(world, actor, pos, obj);
     }
     if world.crop_at(pos).is_some() {
-        return harvest_crop(world, actor, pos);
+        if selected_item(world, actor)
+            .and_then(ItemKind::tool_class)
+            .is_some_and(|class| matches!(class, ToolClass::Hoe | ToolClass::Shovel))
+        {
+            world.set_crop(pos, None);
+            return true;
+        }
+        return harvest_crop_at(world, actor, pos, tick);
     }
     if selected_item(world, actor).is_some_and(|kind| kind.tool_class() == Some(ToolClass::Hoe)) {
         return plow(world, actor, pos);
@@ -329,18 +341,22 @@ pub fn interact(world: &mut World, actor: u64, pos: TilePos, tick: u64) -> bool 
     gather_grass(world, actor, pos, tick)
 }
 
-/// Уборка зрелой культуры: урожай в инвентарь, пашня остаётся.
-/// Незрелая культура не убирается. `false` — культуры нет, она ещё
-/// растёт или в инвентаре нет места (тогда культура не теряется).
-/// Публично: ИИ человека добывает еду с грядок тем же действием.
-pub fn harvest_crop(world: &mut World, actor: u64, pos: TilePos) -> bool {
+/// Уборка зрелой культуры с учётом тика: случайное кол-во семян и плодов в инвентарь,
+/// пашня остаётся. `false` — культуры нет, она ещё растёт или в инвентаре нет места.
+pub(crate) fn harvest_crop_at(
+    world: &mut World,
+    actor: u64,
+    pos: TilePos,
+    tick: u64,
+) -> bool {
     let Some(crop) = world.crop_at(pos).copied() else {
         return false;
     };
     if !crop.is_mature() {
         return false;
     }
-    let yields = crop.kind.harvest_yield();
+    let mut rng = harvest_rng(world.seed, actor, pos, tick);
+    let yields = crop.kind.harvest_yield(&mut rng);
     // Место проверяется до уборки: урожай не исчезает «в никуда».
     // Проба на копии инвентаря учитывает и общий остаток слотов.
     let fits = mind(world, actor).is_some_and(|m| {
@@ -402,23 +418,47 @@ pub fn sow(world: &mut World, actor: u64, pos: TilePos) -> bool {
     true
 }
 
-/// Пахота мотыгой: трава, лесная трава, земля или мох становятся пашней.
-/// Тайл с объектом сюда не попадает (перехвачен `interact`). Копание
-/// с редким шансом выкапывает странный клубень. `false` — тайл не пахотный.
+/// Пахота мотыгой (ЛКМ): трава, лесная трава и мох сначала превращаются в
+/// землю, а земля — в пашню. Тайл с объектом или культурой сюда не попадает
+/// (перехвачен `interact`). Вскапывание земли в пашню с редким шансом
+/// выкапывает странный клубень. `false` — тайл не пахотный.
 fn plow(world: &mut World, actor: u64, pos: TilePos) -> bool {
-    if !matches!(
-        world.terrain_kind(pos),
-        TileType::Grass | TileType::ForestGrass | TileType::Dirt | TileType::Moss
-    ) {
+    match world.terrain_kind(pos) {
+        TileType::Grass | TileType::ForestGrass | TileType::Moss => {
+            world.set_terrain(pos, TileType::Dirt);
+            true
+        }
+        TileType::Dirt => {
+            world.set_terrain(pos, TileType::Farmland);
+            if dig_roll(world.seed, pos) < STRANGE_TUBER_CHANCE
+                && let Some(m) = mind_mut(world, actor)
+                && m.inventory.can_fit(ItemKind::StrangeTuber, 1)
+            {
+                m.inventory.add(ItemKind::StrangeTuber, 1);
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Обратная пахота мотыгой (ПКМ): пустая пашня превращается обратно в землю.
+/// Посев, объект или лежащий предмет не трогаются. `false` — не мотыга,
+/// далеко, не пашня или тайл занят.
+pub fn unplow(world: &mut World, actor: u64, pos: TilePos) -> bool {
+    if !reachable(world, actor, pos) {
         return false;
     }
-    world.set_terrain(pos, TileType::Farmland);
-    if dig_roll(world.seed, pos) < STRANGE_TUBER_CHANCE
-        && let Some(m) = mind_mut(world, actor)
-        && m.inventory.can_fit(ItemKind::StrangeTuber, 1)
-    {
-        m.inventory.add(ItemKind::StrangeTuber, 1);
+    if !matches!(selected_item(world, actor).and_then(ItemKind::tool_class), Some(ToolClass::Hoe | ToolClass::Shovel)) {
+        return false;
     }
+    if world.terrain_kind(pos) != TileType::Farmland
+        || world.crop_at(pos).is_some()
+        || world.object_at(pos).is_some()
+    {
+        return false;
+    }
+    world.set_terrain(pos, TileType::Dirt);
     true
 }
 
@@ -970,6 +1010,17 @@ pub fn throw_items(world: &mut World, from: WorldPos, stack: ItemStack, target: 
 fn in_bounds(world: &World, pos: TilePos) -> bool {
     let size = world.size.tiles() as i32;
     pos.x >= 0 && pos.y >= 0 && pos.x < size && pos.y < size
+}
+
+/// RNG уборки урожая: зависит от seed мира, существа, тайла и тика, поэтому
+/// детерминирован после загрузки сохранения и различается между попытками.
+fn harvest_rng(seed: u64, actor: u64, pos: TilePos, tick: u64) -> SplitMix64 {
+    let h = seed
+        ^ (pos.x as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ (pos.y as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9)
+        ^ actor.wrapping_mul(0xD6E8_FEB8_6659_7B93)
+        ^ tick.wrapping_mul(0x94D0_49BB_1331_11EB);
+    SplitMix64::new(mix_seed(h, HARVEST_ROLL_SALT))
 }
 
 /// Детерминированный бросок [0, 1) от (seed, координаты тайла). Пахота

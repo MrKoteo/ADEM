@@ -662,5 +662,12 @@ fn rmb_action(
     } else if world.object_at(tile).is_some_and(|obj| obj.fruit_yield().is_some()) {
         // ПКМ по яблоне или вишнёвому кусту — собрать плоды.
         queue.0.push(Command::PlayerHarvestFruit { pos: tile });
+    } else if held_stack.is_some_and(|stack| stack.kind.tool_class() == Some(ToolClass::Hoe))
+        && world.terrain_kind(tile) == TileType::Farmland
+        && world.crop_at(tile).is_none()
+        && world.object_at(tile).is_none()
+    {
+        // ПКМ мотыгой по пустой пашне — вернуть землю.
+        queue.0.push(Command::PlayerUnplow { pos: tile });
     }
 }

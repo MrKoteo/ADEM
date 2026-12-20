@@ -9,6 +9,7 @@
 
 use super::items::{ItemKind, ItemStack, ItemTag};
 use super::dirty::DirtyTiles;
+use super::rng::SplitMix64;
 use super::scheduler::{Scheduler, TaskKind};
 use super::vegetation;
 use super::tile::TileType;
@@ -134,45 +135,54 @@ impl CropKind {
         }
     }
     /// Урожай зрелой культуры: два стека (нулевой count — пустая позиция).
-    /// Детерминированный: зерно/свёкла возвращают семена на повторный
-    /// посев, корнеплоды и вишня — сам плод.
-    pub fn harvest_yield(self) -> [ItemStack; 2] {
+    /// Количество каждого стака выбирается случайно из диапазона вида через
+    /// переданный RNG. Пшеница, морковь и свёкла возвращают семена и плоды,
+    /// картофель — только клубни (они же семена), вишня — только плоды.
+    pub fn harvest_yield(self, rng: &mut SplitMix64) -> [ItemStack; 2] {
+        let roll = |rng: &mut SplitMix64, min: u64, max: u64| {
+            rng.next_range_inclusive(min, max) as u32
+        };
         match self {
             CropKind::Wheat => [
-                ItemStack::new(ItemKind::Wheat, 1),
+                ItemStack::new(
+                    ItemKind::Wheat,
+                    roll(rng, 12, 24),
+                ),
                 ItemStack::tagged(
                     ItemKind::Seeds,
                     Some(ItemTag::for_crop(CropKind::Wheat)),
-                    2,
+                    roll(rng, 4, 8),
                 ),
             ],
             CropKind::Beetroot => [
-                ItemStack::new(ItemKind::Beetroot, 1),
+                ItemStack::new(
+                    ItemKind::Beetroot,
+                    roll(rng, 10, 20),
+                ),
                 ItemStack::tagged(
                     ItemKind::Seeds,
                     Some(ItemTag::for_crop(CropKind::Beetroot)),
-                    2,
+                    roll(rng, 3, 6),
                 ),
             ],
             CropKind::Carrot => [
-                ItemStack::new(ItemKind::Carrot, 2),
+                ItemStack::new(
+                    ItemKind::Carrot,
+                    roll(rng, 16, 32),
+                ),
                 ItemStack::tagged(
                     ItemKind::Seeds,
                     Some(ItemTag::for_crop(CropKind::Carrot)),
-                    2,
+                    roll(rng, 4, 8),
                 ),
             ],
             CropKind::Potato => [
-                ItemStack::new(ItemKind::Potato, 2),
+                ItemStack::new(ItemKind::Potato, roll(rng, 24, 48)),
                 ItemStack::new(ItemKind::Potato, 0),
             ],
             CropKind::Cherry => [
-                ItemStack::new(ItemKind::Cherry, 2),
-                ItemStack::tagged(
-                    ItemKind::Seeds,
-                    Some(ItemTag::for_crop(CropKind::Cherry)),
-                    2,
-                ),
+                ItemStack::new(ItemKind::Cherry, roll(rng, 32, 64)),
+                ItemStack::new(ItemKind::Cherry, 0),
             ],
         }
     }
