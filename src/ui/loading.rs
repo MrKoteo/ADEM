@@ -53,6 +53,7 @@ fn spawn_loading_overlay(mut commands: Commands, font: Res<UiFont>) {
                 ..default()
             },
             Visibility::Hidden,
+            GlobalZIndex(crate::ui::window::MODAL_Z),
             LoadingOverlay,
         ))
         .with_children(|root| {

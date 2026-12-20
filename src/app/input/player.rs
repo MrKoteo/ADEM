@@ -19,6 +19,7 @@ use crate::simulation::items::ItemKind;
 use crate::simulation::objects::{BuildingKind, ObjectKind};
 use crate::simulation::{EntityKind, TILE_SIZE, TilePos, TileType, ToolClass};
 use crate::ui::UiFont;
+use crate::ui::inspector::InspectorUi;
 use crate::ui::pause_menu::BindingCapture;
 use crate::ui::{BlocksWorldInput, cursor_over_ui, text_input_focused};
 
@@ -154,6 +155,7 @@ pub(crate) fn world_click_input(
     mut fx: MessageWriter<WeaponFx>,
     cameras: Query<(&Camera, &Transform), With<Camera2d>>,
     blockers: Query<(&ComputedNode, &UiGlobalTransform, &Visibility), With<BlocksWorldInput>>,
+    inspector: Res<InspectorUi>,
     mut drag: Local<Option<TilePos>>,
     mut hold: Local<HarvestHold>,
     mut spear_hold: Local<Option<f32>>,
@@ -161,6 +163,13 @@ pub(crate) fn world_click_input(
     // тиках: на паузе лимитер замирает вместе с миром).
     mut thrust_fx_ready_tick: Local<u64>,
 ) {
+    // Перетаскивание в окне инспектора не должно ставить тайлы и бить мир.
+    if inspector.is_dragging() {
+        *hold = HarvestHold::default();
+        *drag = None;
+        *spear_hold = None;
+        return;
+    }
     // Наблюдатель: инструменты «бога».
     if state.mode == GameMode::Observer {
         *hold = HarvestHold::default();

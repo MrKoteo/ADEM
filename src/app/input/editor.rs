@@ -13,7 +13,8 @@ use crate::simulation::objects::{ObjectKind, WorldObject};
 use crate::simulation::world::WorldPos;
 use crate::simulation::TILE_SIZE;
 use crate::ui::bottom_panel::{PanelMenu, PanelMenuState};
-use crate::ui::building_inspector::{BuildingInspectorUi, inspectable};
+use crate::ui::inspector::{BuildingInspectorUi, InspectorUi, inspectable};
+use crate::ui::window::ui_cursor;
 use crate::ui::{BlocksWorldInput, cursor_over_ui};
 
 use super::helpers::{cursor_world_pos, cursor_world_tile, entity_at};
@@ -55,9 +56,18 @@ pub(crate) fn editor_delete_input(
     blockers: Query<(&ComputedNode, &UiGlobalTransform, &Visibility), With<BlocksWorldInput>>,
     atlases: Option<Res<TextureAtlases>>,
     visuals: Res<EntitySpriteVisuals>,
+    inspector: Res<InspectorUi>,
+    building: Res<BuildingInspectorUi>,
     mut drag_distance: Local<Option<f32>>,
 ) {
+    // Читаем движение всегда, до ранних выходов, иначе сообщения копятся.
+    let motion_delta: f32 = motion.read().map(|event| event.delta.length()).sum();
     if state.mode != GameMode::Observer {
+        *drag_distance = None;
+        return;
+    }
+    // Пока идёт перетаскивание в окне, ПКМ отменяет его, а не удаляет объект.
+    if inspector.is_dragging() || building.is_dragging() {
         *drag_distance = None;
         return;
     }
@@ -75,7 +85,6 @@ pub(crate) fn editor_delete_input(
     // Дрожание руки при клике не должно отменять удаление: порог в
     // несколько пикселей отделяет клик от осознанного панорамирования.
     const CLICK_DRAG_THRESHOLD: f32 = 4.0;
-    let motion_delta: f32 = motion.read().map(|event| event.delta.length()).sum();
     if mouse.just_pressed(MouseButton::Right) {
         *drag_distance = Some(motion_delta);
     } else if let Some(distance) = drag_distance.as_mut() {
@@ -136,6 +145,8 @@ pub(crate) fn editor_entity_drag(
     state: Res<GameState>,
     mut selection: ResMut<EditorSelection>,
     mut building: ResMut<BuildingInspectorUi>,
+    mut inspector: ResMut<InspectorUi>,
+    ui_scale: Res<UiScale>,
     mut queue: ResMut<CommandQueueRes>,
     cameras: Query<(&Camera, &Transform), With<Camera2d>>,
     blockers: Query<(&ComputedNode, &UiGlobalTransform, &Visibility), With<BlocksWorldInput>>,
@@ -147,6 +158,7 @@ pub(crate) fn editor_entity_drag(
     mut drag_distance: Local<f32>,
 ) {
     const CLICK_DRAG_THRESHOLD: f32 = 4.0;
+    let motion_delta: f32 = motion.read().map(|event| event.delta.length()).sum();
 
     // Потеря фокуса окна: отпускание кнопки могло не дойти до игры
     // (например, кнопку отпустили в другом окне), поэтому перетаскивание
@@ -192,32 +204,28 @@ pub(crate) fn editor_entity_drag(
             return;
         };
         let Some(tile) = cursor_world_tile(window, &cameras, Some(world)) else {
-            building.open = None;
+            selection.selected = None;
             return;
         };
         if let Some(id) = entity_at(world, window, &cameras, atlases, &visuals) {
-            // Существо: инспектор существа; окно постройки закрываем.
-            building.open = None;
+            // Существо: клик/СМК-перетаскивание; окно инспектора открывается
+            // на отпускании без движения, инспектор постройки не закрываем.
             *dragged = Some(id);
         } else if world
             .object_at(tile)
             .map(|object| object.kind)
             .is_some_and(inspectable)
         {
-            // Инспектируемая постройка: повторный клик закрывает окно.
-            building.open = if building.open == Some(tile) {
-                None
-            } else {
-                Some(tile)
-            };
+            // Инспектируемая постройка: открывает своё окно или поднимает
+            // уже открытое; можно держать несколько окон одновременно.
+            building.open(tile, ui_cursor(window, &ui_scale));
             selection.selected = None;
         } else {
-            building.open = None;
+            selection.selected = None;
         }
     }
     // Дрожание руки при клике не должно открывать инспектор вместо
     // перетаскивания: порог тот же, что у удаления ПКМ.
-    let motion_delta: f32 = motion.read().map(|event| event.delta.length()).sum();
     if mouse.pressed(MouseButton::Middle) {
         *drag_distance += motion_delta;
     }
@@ -231,14 +239,11 @@ pub(crate) fn editor_entity_drag(
         return;
     }
 
-    // Отпускание без движения — это клик по существу: открыть/закрыть
-    // окно-инспектор вместо переноса.
+    // Отпускание без движения — это клик по существу: открыть/поднять
+    // окно-инспектор вместо переноса (не закрывая окно постройки).
     if releasing && *drag_distance <= CLICK_DRAG_THRESHOLD {
-        selection.selected = if selection.selected == Some(id) {
-            None
-        } else {
-            Some(id)
-        };
+        inspector.open(id, ui_cursor(window, &ui_scale));
+        selection.selected = Some(id);
         *dragged = None;
         return;
     }

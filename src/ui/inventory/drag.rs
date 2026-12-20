@@ -8,7 +8,7 @@ use bevy::input::mouse::MouseButton;
 use bevy::prelude::*;
 
 use crate::app::input::cursor_world_tile;
-use crate::app::state::{CommandQueueRes, GameMode, GameState, MenuKind, WindowFocusState};
+use crate::app::state::{CommandQueueRes, GameMode, GameState, WindowFocusState};
 use crate::simulation::commands::Command;
 use crate::simulation::items::{Inventory, ItemKind, SlotArea, SlotRef};
 use crate::simulation::{ItemStack, TilePos};
@@ -46,7 +46,7 @@ pub(crate) fn inventory_drag(
     craft_slots: Query<(&CraftSlot, &ComputedNode, &UiGlobalTransform)>,
     panels: Query<(&ComputedNode, &UiGlobalTransform), With<InventoryPanel>>,
     creative_panels: Query<(&ComputedNode, &UiGlobalTransform), With<crate::ui::creative::CreativePanel>>,
-    mut ghosts: Query<(Entity, &mut Node), With<DragGhost>>,
+    mut ghosts: Query<&mut Node, With<DragGhost>>,
 ) {
     let Ok(window) = windows.single() else {
         return;
@@ -61,11 +61,9 @@ pub(crate) fn inventory_drag(
         return;
     }
     // Окно инвентаря открыто — его слоты и хотбар; иначе перетаскивание
-    // доступно по видимому хотбару, в том числе при открытом творческом
-    // меню (бросок стека на плитки удаляет его, как в Minecraft).
-    let creative_open = state.active_menu == Some(MenuKind::Creative);
-    let hotbar_only =
-        !inv.open && state.mode == GameMode::Player && (state.active_menu.is_none() || creative_open);
+    // доступно по видимому хотбару (в том числе при открытом творческом
+    // виджете: бросок стека на его панель удаляет предмет, как в Minecraft).
+    let hotbar_only = !inv.open && state.mode == GameMode::Player && state.active_menu.is_none();
     if !inv.open && !hotbar_only {
         // Режим сменился/открылось меню посреди перетаскивания — стек
         // возвращается в исходный слот, а не остаётся «в руке» навсегда.
@@ -143,8 +141,10 @@ pub(crate) fn inventory_drag(
         cancel_drag(&mut commands, &mut inv, &mut craft, &mut state);
         return;
     }
-    // Призрак следует за курсором.
-    for (_, mut node) in &mut ghosts {
+    // Призрак следует за курсором (только собственный, не чужой drag).
+    if let Some(drag) = inv.drag.as_ref()
+        && let Ok(mut node) = ghosts.get_mut(drag.ghost)
+    {
         node.left = Val::Px(cursor.x - GHOST_HALF);
         node.top = Val::Px(cursor.y - GHOST_HALF);
     }
@@ -166,7 +166,7 @@ pub(crate) fn inventory_drag(
             drop_drag_into_craft(&mut commands, &mut inv, &mut craft, &mut state, index);
         } else if let Some(t) = target {
             finish_drag(&mut commands, &mut inv, &mut craft, &mut state, Some(t));
-        } else if creative_open && over_creative {
+        } else if over_creative {
             delete_drag(&mut commands, &mut inv);
         } else if inv.open
             && !over_panel
@@ -255,7 +255,7 @@ fn hovered_craft_cell(
 /// самостоятельный UI-узел поверх всего: окно инвентаря может закрыться
 /// прямо во время перетаскивания, а хотбар вообще живёт без него.
 /// `GlobalZIndex` держит иконку над панелями.
-fn spawn_drag_ghost(
+pub(crate) fn spawn_drag_ghost(
     commands: &mut Commands,
     icons: &UiIcons,
     cursor: Vec2,

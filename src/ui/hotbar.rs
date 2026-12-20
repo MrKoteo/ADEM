@@ -157,6 +157,7 @@ fn handle_hotbar_selection(
     mut state: ResMut<GameState>,
     inv: Res<InventoryUi>,
     station: Res<crate::ui::stations::StationUi>,
+    creative: Res<crate::ui::creative::CreativeUi>,
     focus: Res<InputFocus>,
     text_inputs: Query<(), With<TextInput>>,
     capture: Res<crate::ui::pause_menu::BindingCapture>,
@@ -170,9 +171,7 @@ fn handle_hotbar_selection(
     // Пока открыто окно инвентаря или станции, цифры 1–8 принадлежат GUI
     // (перекладывание предметов по номеру слота), а не выбору слота
     // хотбара — иначе выбор прыгал бы под руками. Q/E работают всегда.
-    let gui_open = inv.open
-        || station.open
-        || state.active_menu == Some(crate::app::state::MenuKind::Creative);
+    let gui_open = inv.open || station.open || creative.is_open();
     let inventory_key = settings.controls.key(ControlAction::Inventory);
     // Хотбар есть только у разумного существа (с «умом»); волк не выбирает
     // слоты — инвентаря у него нет.
@@ -226,6 +225,7 @@ fn handle_hotbar_wheel(
     mut state: ResMut<GameState>,
     inv: Res<InventoryUi>,
     station: Res<crate::ui::stations::StationUi>,
+    creative: Res<crate::ui::creative::CreativeUi>,
     focus: Res<InputFocus>,
     text_inputs: Query<(), With<TextInput>>,
     capture: Res<crate::ui::pause_menu::BindingCapture>,
@@ -252,7 +252,7 @@ fn handle_hotbar_wheel(
         *pending_lines = 0.0;
         return;
     }
-    if inv.open || station.open || state.active_menu.is_some() {
+    if inv.open || station.open || state.active_menu.is_some() || creative.is_open() {
         *pending_lines = 0.0;
         return;
     }

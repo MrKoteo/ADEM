@@ -36,7 +36,8 @@ mod drag;
 mod layout;
 
 use craft_grid::{CraftHoldFill, on_craft_slot_activated, on_result_activated, on_slot_activated, reset_crafting_on_close, craft_grid_hold_fill};
-use drag::inventory_drag;
+pub(crate) use drag::inventory_drag;
+pub(crate) use drag::spawn_drag_ghost;
 use layout::{refresh_crafting, refresh_slots, spawn_inventory};
 
 pub struct InventoryPlugin;

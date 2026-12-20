@@ -492,6 +492,7 @@ pub(crate) fn spawn_tree(
             // Глухой тёмный фон: полноэкранное меню полностью закрывает
             // собой мир и остальные элементы UI.
             BackgroundColor(Color::srgb(0.09, 0.10, 0.12)),
+            GlobalZIndex(crate::ui::window::MODAL_Z),
             MenuRoot,
             BlocksWorldInput,
         ))

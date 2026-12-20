@@ -24,9 +24,11 @@ use crate::app::state::{GameState, MenuKind};
 use crate::simulation::save::SaveHeader;
 use crate::simulation::GameClock;
 use crate::ui::UiFont;
-use crate::ui::building_inspector::BuildingInspectorUi;
 use crate::ui::construction::{ConstructionRoot, ConstructionUi};
+use crate::ui::creative::CreativeUi;
+use crate::ui::inspector::{BuildingInspectorUi, InspectorUi};
 use crate::ui::inventory::{InventoryRoot, InventoryUi};
+use crate::ui::window::PAUSE_MENU_Z;
 use crate::ui::settings_window::{
     BindButton, SettingsCategory, SliderBar, apply_settings_action, build_category, build_settings_root,
     capture_keybind, update_sliders,
@@ -169,8 +171,9 @@ fn handle_escape(
     mut view: ResMut<PauseMenuView>,
     mut inventory: ResMut<InventoryUi>,
     mut station: ResMut<crate::ui::stations::StationUi>,
-    mut selection: ResMut<crate::app::state::EditorSelection>,
+    mut inspector: ResMut<InspectorUi>,
     mut building: ResMut<BuildingInspectorUi>,
+    mut creative: ResMut<CreativeUi>,
     mut construction: ResMut<ConstructionUi>,
     capture: Res<BindingCapture>,
     focus: Res<InputFocus>,
@@ -194,10 +197,9 @@ fn handle_escape(
         return;
     }
 
-    // Технологическое/социальное/творческое меню: закрываются первым слоем.
+    // Технологическое/социальное меню: закрываются первым слоем.
     if state.active_menu == Some(MenuKind::Tech)
         || state.active_menu == Some(MenuKind::Social)
-        || state.active_menu == Some(MenuKind::Creative)
     {
         for e in &modal_roots {
             commands.entity(e).despawn();
@@ -206,14 +208,18 @@ fn handle_escape(
         return;
     }
 
-    // Окно инспектора — тот же второй слой: ESC закрывает его.
-    if selection.selected.is_some() {
-        selection.selected = None;
+    // Окна инспектора существ — следующий слой: ESC сначала отменяет
+    // drag, затем закрывает верхнее окно.
+    if inspector.handle_escape() {
         return;
     }
-    // Окно инспектора постройки — тот же второй слой.
-    if building.open.is_some() {
-        building.open = None;
+    // Окна инспектора построек — тот же слой.
+    if building.handle_escape() {
+        return;
+    }
+    // Творческий виджет — немодальное окно; ESC сначала отменяет drag,
+    // затем закрывает его.
+    if creative.handle_escape() {
         return;
     }
 
@@ -560,6 +566,7 @@ fn spawn_pause_menu(
                 ..default()
             },
             BackgroundColor(style::OVERLAY),
+            GlobalZIndex(PAUSE_MENU_Z),
             PauseMenuRoot,
             // Оверлей на весь экран: карта позади меню не реагирует на клики.
             BlocksWorldInput,

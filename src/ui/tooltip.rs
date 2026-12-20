@@ -12,7 +12,7 @@ use bevy::picking::hover::Hovered;
 use bevy::picking::Pickable;
 use bevy::prelude::*;
 
-use crate::app::state::{GameMode, GameState, MenuKind};
+use crate::app::state::{GameMode, GameState};
 use crate::simulation::armor::protection_of;
 use crate::simulation::containers;
 use crate::simulation::crops::CropKind;
@@ -23,8 +23,11 @@ use crate::simulation::knowledge::{KnowledgeCatalog, KnowledgeSet};
 use crate::simulation::time::TICKS_PER_SEC;
 use crate::ui::UiFont;
 use crate::ui::bottom_panel::{self, PanelAction};
-use crate::ui::building_inspector::BuildingInspectorUi;
-use crate::ui::creative::CreativeTile;
+use crate::ui::creative::{CreativeTile, CreativeUi};
+use crate::ui::inspector::{
+    BuildingInspectorSlot, BuildingInspectorUi, InspectorRoot, InspectorSlot, InspectorUi,
+    top_window_at,
+};
 use crate::ui::inventory::{
     CraftBookRes, CraftResultSlot, CraftSlot, CraftingUi, InvSlot, InventoryUi, InventoryWindowSlot,
 };
@@ -231,11 +234,13 @@ fn update_tooltip(
     inv: Res<InventoryUi>,
     craft: Res<CraftingUi>,
     book: Res<CraftBookRes>,
-    (station, inspector, building): (
+    (station, inspector, building, creative): (
         Res<StationUi>,
-        Res<crate::ui::inspector::InspectorUi>,
+        Res<InspectorUi>,
         Res<BuildingInspectorUi>,
+        Res<CreativeUi>,
     ),
+    inspector_roots: Query<(&InspectorRoot, &ComputedNode, &UiGlobalTransform)>,
     names: Res<ItemNames>,
     stats: Res<ItemTooltipStats>,
     font: Res<UiFont>,
@@ -244,20 +249,20 @@ fn update_tooltip(
     result_slots: Query<&Hovered, With<CraftResultSlot>>,
     // Слоты всех окон и кнопки панели редактора одним параметром-кортежем:
     // у систем Bevy предел в 16 параметров.
-    (creative_tiles, station_slots, station_player_slots, inspector_slots, panel_buttons): (
+    (creative_tiles, station_slots, station_player_slots, inspector_slots, building_slots, panel_buttons): (
         Query<(&CreativeTile, &Hovered)>,
         Query<(&StationSlot, &Hovered)>,
         Query<(&StationPlayerSlot, &SlotIndex, &Hovered)>,
-        Query<(&crate::ui::inspector::InspectorSlot, &Hovered)>,
+        Query<(&InspectorSlot, &Hovered)>,
+        Query<(&BuildingInspectorSlot, &Hovered)>,
         Query<(&PanelAction, &Hovered)>,
     ),
     mut tooltips: Query<(Entity, &mut Node, &TooltipNode, Option<&Children>)>,
 ) {
     // Модальные меню поверх всего (деревья, пауза): тултип слота под ними
     // вылезал бы поверх полноэкранного фона — спрайтов под курсором там
-    // нет и показывать нечего. Творческое меню — исключение: у его плиток
-    // есть тултипы.
-    if state.active_menu.is_some() && state.active_menu != Some(MenuKind::Creative) {
+    // нет и показывать нечего.
+    if state.active_menu.is_some() {
         for (entity, _, _, _) in &mut tooltips {
             commands.entity(entity).despawn();
         }
@@ -272,6 +277,8 @@ fn update_tooltip(
         }
         return;
     };
+    let top_inspector_id =
+        top_window_at(&inspector, cursor, window, &inspector_roots).map(|(id, _)| id);
     let target = hovered_tooltip(
         &state,
         &inv,
@@ -279,13 +286,16 @@ fn update_tooltip(
         &book,
         state.controlled_mind(),
         &station,
-        inspector.open,
+        &inspector,
+        top_inspector_id,
         &building,
+        &creative,
         &inv_slots,
         &craft_slots,
         &result_slots,
         &creative_tiles,
         &station_slots,
+        &building_slots,
         &inspector_slots,
         &station_player_slots,
         &panel_buttons,
@@ -489,18 +499,26 @@ fn hovered_tooltip(
     book: &CraftBookRes,
     mind: Option<&crate::simulation::entities::HumanMind>,
     station: &StationUi,
-    inspector_open: Option<u64>,
+    inspector: &InspectorUi,
+    top_inspector_id: Option<u64>,
     building: &BuildingInspectorUi,
+    creative: &CreativeUi,
     inv_slots: &Query<(&InvSlot, Has<InventoryWindowSlot>, &Hovered)>,
     craft_slots: &Query<(&CraftSlot, &Hovered)>,
     result_slots: &Query<&Hovered, With<CraftResultSlot>>,
     creative_tiles: &Query<(&CreativeTile, &Hovered)>,
     station_slots: &Query<(&StationSlot, &Hovered)>,
-    inspector_slots: &Query<(&crate::ui::inspector::InspectorSlot, &Hovered)>,
+    building_slots: &Query<(&BuildingInspectorSlot, &Hovered)>,
+    inspector_slots: &Query<(&InspectorSlot, &Hovered)>,
     station_player_slots: &Query<(&StationPlayerSlot, &SlotIndex, &Hovered)>,
     panel_buttons: &Query<(&PanelAction, &Hovered)>,
 ) -> Option<TooltipTarget> {
-    if inv.drag.is_some() || station.drag.is_some() || building.is_dragging() {
+    if inv.drag.is_some()
+        || station.drag.is_some()
+        || building.is_dragging()
+        || inspector.is_dragging()
+        || creative.is_dragging()
+    {
         return None;
     }
     // Ховер берётся из Bevy picking (`Hovered`): слоты и кнопки уже носят
@@ -518,16 +536,14 @@ fn hovered_tooltip(
         return bottom_panel::panel_action_tooltip(action).map(TooltipTarget::Text);
     }
 
-    // Окно инспектора: слот показывает название предмета из инвентаря выбранного существа.
-    if let Some(id) = inspector_open
-        && let Some((slot, _)) = inspector_slots
+    // Окно инспектора (верхнее под курсором): слот показывает название
+    // предмета из инвентаря своего существа. Слоты перекрытого нижнего
+    // окна игнорируются.
+    if let Some(id) = top_inspector_id {
+        let (slot, _) = inspector_slots
             .iter()
-            .find(|(_, hovered)| hovered.get())
-    {
-        let slot_ref = crate::simulation::items::SlotRef {
-            area: slot.area,
-            index: slot.index,
-        };
+            .find(|(slot, hovered)| slot.owner == id && hovered.get())?;
+        let slot_ref = slot.slot_ref();
         if let Some(stack) = state
             .world
             .as_ref()
@@ -540,31 +556,29 @@ fn hovered_tooltip(
         return None;
     }
 
-    // Творческое меню: плитка показывает название своего предмета.
-    if state.active_menu == Some(MenuKind::Creative) {
-        let (tile, _) = creative_tiles
-            .iter()
-            .find(|(_, hovered)| hovered.get())?;
-        return Some(TooltipTarget::Item(tile.stack));
-    }
-    if state.active_menu.is_some() {
-        return None;
-    }
-
-    // Окно инспектора постройки: слот показывает предмет из контейнера,
+    // Окна инспектора построек: слот показывает предмет из контейнера,
     // пустой слот печи/костра — подсказку роли.
-    if let Some(pos) = building.open
+    if let Some((slot, _)) = building_slots
+        .iter()
+        .find(|(_, hovered)| hovered.get())
         && let Some(world) = state.world.as_ref()
-        && let Some(kind) = world.object_at(pos).map(|object| object.kind)
-        && let Some((slot, _)) = station_slots
-            .iter()
-            .find(|(_, hovered)| hovered.get())
+        && let Some(kind) = world.object_at(slot.pos).map(|object| object.kind)
     {
-        let stack = containers::container_at(world, pos).and_then(|c| c.get(slot.index));
+        let stack = containers::container_at(world, slot.pos).and_then(|c| c.get(slot.index));
         return Some(match stack {
             Some(stack) => TooltipTarget::Item(stack),
             None => TooltipTarget::Text(containers::slot_hint(kind, slot.index)?),
         });
+    }
+
+    // Творческое меню: плитка показывает название своего предмета.
+    if creative.is_open()
+        && let Some((tile, _)) = creative_tiles.iter().find(|(_, hovered)| hovered.get())
+    {
+        return Some(TooltipTarget::Item(tile.stack));
+    }
+    if state.active_menu.is_some() {
+        return None;
     }
 
     // Окно станции: пустой слот показывает роль («Топливо», «Только уголь»),

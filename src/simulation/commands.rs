@@ -12,12 +12,20 @@ use super::crops::CropKind;
 use super::dirty::DirtyTiles;
 use super::entities::{EntityKind, HumanMind, SocialRole};
 use super::heightmap::{HEIGHT_MAX, SEA_LEVEL};
-use super::items::{ItemKind, SlotRef, ItemStack, MAX_STACK, MISC_SLOTS};
+use super::items::{Inventory, ItemKind, SlotArea, SlotRef, ItemStack, MAX_STACK, MISC_SLOTS};
 use super::objects::{BuildingKind, WorldObject};
 use super::scheduler::{Scheduler, TaskKind};
 use super::tile::TileType;
 use super::vegetation;
 use super::world::{TilePos, World, WorldPos, split_tile};
+
+/// Адрес слота для операций между окнами инспектора и творческим меню:
+/// инвентарь существа или контейнер постройки.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SlotAddress {
+    Entity { id: u64, slot: SlotRef },
+    Container { pos: TilePos, slot: usize },
+}
 
 /// Команда контроллера. Значения — данные, детерминированные; для
 /// повторяемости порядок применения = порядок постановки в очередь.
@@ -122,6 +130,16 @@ pub enum Command {
     /// Инструмент «бога» (окно инспектора): выбросить стек из слота
     /// существа на землю под ним (дроп-сущностью с разбросом).
     EntityDropItem { id: u64, from: SlotRef },
+    /// Перенос стека между слотами разных владельцев (существо ↔ существо,
+    /// контейнер ↔ контейнер, существо ↔ контейнер). Правила слотов и
+    /// контейнеров проверяются симуляцией.
+    TransferItem { from: SlotAddress, to: SlotAddress },
+    /// Творческое меню: положить стек из бесконечного источника в слот
+    /// инспектора (инвентарь существа или контейнер постройки).
+    CreativePlaceItem { target: SlotAddress, stack: ItemStack },
+    /// Творческое меню: вернуть стек из слота инспектора обратно в меню
+    /// (предмет удаляется из мира).
+    CreativeDiscardItem { from: SlotAddress },
     /// Назначить социальную роль человеку (инспектор/сценарий).
     SetRole { id: u64, role: SocialRole },
     /// Начать/сменить изучаемое знание человеку (интерактивное дерево).
@@ -545,6 +563,35 @@ impl CommandQueue {
                     };
                     world.item_entities.drop_stack(world.seed, pos, stack, tick);
                 }
+                Command::TransferItem { from, to } => {
+                    if transfer_item(world, from, to) {
+                        let touched = [container_pos(from), container_pos(to)];
+                        for (i, pos) in touched.into_iter().enumerate() {
+                            let Some(pos) = pos else { continue };
+                            if touched[..i].contains(&Some(pos)) {
+                                continue;
+                            }
+                            dirty.decor(pos);
+                            containers::wake_station(world, sched, tick, book, pos);
+                        }
+                    }
+                }
+                Command::CreativePlaceItem { target, stack } => {
+                    if place_creative_item(world, target, stack)
+                        && let Some(pos) = container_pos(target)
+                    {
+                        dirty.decor(pos);
+                        containers::wake_station(world, sched, tick, book, pos);
+                    }
+                }
+                Command::CreativeDiscardItem { from } => {
+                    if discard_item(world, from)
+                        && let Some(pos) = container_pos(from)
+                    {
+                        dirty.decor(pos);
+                        containers::wake_station(world, sched, tick, book, pos);
+                    }
+                }
                 Command::SetRole { id, role } => {
                     if let Some(m) = world.entities.get_mut(id).and_then(|e| e.mind.as_mut()) {
                         m.social_role = role;
@@ -905,6 +952,484 @@ fn container_move_item(world: &mut World, pos: TilePos, from: usize, to: usize) 
     // Вход изменился — прогресс жарки сбрасывается; поджиг сделает `wake_station` вызывающей стороны.
     containers::reset_cooking_if_inputs_changed(kind, container, &inputs_before);
     true
+}
+
+/// Тайл контейнера для адреса слота (если слот — контейнерный).
+fn container_pos(address: SlotAddress) -> Option<TilePos> {
+    match address {
+        SlotAddress::Container { pos, .. } => Some(pos),
+        SlotAddress::Entity { .. } => None,
+    }
+}
+
+/// Записывает стек в слот инвентаря (или очищает его). Границы проверены
+/// вызывающей стороной.
+fn set_inventory_slot(inventory: &mut Inventory, slot: SlotRef, stack: Option<ItemStack>) {
+    if let Some(cell) = inventory.area_mut(slot.area).get_mut(slot.index) {
+        *cell = stack;
+    }
+}
+
+/// Перенос между слотами разных владельцев. Возвращает `true`, если
+/// содержимое изменилось. Снимки входов контейнеров сбрасывают готовку,
+/// как и остальные операции с контейнерами.
+fn transfer_item(world: &mut World, from: SlotAddress, to: SlotAddress) -> bool {
+    if from == to {
+        return false;
+    }
+    match (from, to) {
+        (
+            SlotAddress::Entity { id: from_id, slot: from_slot },
+            SlotAddress::Entity { id: to_id, slot: to_slot },
+        ) => {
+            if from_id == to_id {
+                return world
+                    .entities
+                    .get_mut(from_id)
+                    .and_then(|entity| entity.mind.as_mut())
+                    .is_some_and(|mind| mind.inventory.transfer(from_slot, to_slot));
+            }
+            transfer_entity_to_entity(world, from_id, from_slot, to_id, to_slot)
+        }
+        (
+            SlotAddress::Container { pos: from_pos, slot: from_slot },
+            SlotAddress::Container { pos: to_pos, slot: to_slot },
+        ) => {
+            if from_pos == to_pos {
+                container_move_item(world, from_pos, from_slot, to_slot)
+            } else {
+                transfer_container_to_container(
+                    world, from_pos, from_slot, to_pos, to_slot,
+                )
+            }
+        }
+        (
+            SlotAddress::Entity { id, slot },
+            SlotAddress::Container { pos, slot: to_slot },
+        ) => transfer_entity_to_container(world, id, slot, pos, to_slot),
+        (
+            SlotAddress::Container { pos, slot },
+            SlotAddress::Entity { id, slot: to_slot },
+        ) => transfer_container_to_entity(world, pos, slot, id, to_slot),
+    }
+}
+
+/// Существо → существо (разные id). Те же правила, что у `Inventory::transfer`:
+/// долив одинакового стека, обмен при совместимости слотов, мусорка съедает
+/// старое содержимое.
+fn transfer_entity_to_entity(
+    world: &mut World,
+    from_id: u64,
+    from_slot: SlotRef,
+    to_id: u64,
+    to_slot: SlotRef,
+) -> bool {
+    let (source, target) = {
+        let Some(mind) = world.entities.get(from_id).and_then(|e| e.mind.as_ref()) else {
+            return false;
+        };
+        let Some(source) = mind.inventory.get(from_slot) else {
+            return false;
+        };
+        let Some(to_mind) = world.entities.get(to_id).and_then(|e| e.mind.as_ref()) else {
+            return false;
+        };
+        (source, to_mind.inventory.get(to_slot))
+    };
+    if to_slot.index >= to_slot.area.slots_count()
+        || !Inventory::accepts(source.kind, to_slot.area, to_slot.index)
+    {
+        return false;
+    }
+    if to_slot.area == SlotArea::Trash {
+        let Some(mind) = world.entities.get_mut(from_id).and_then(|e| e.mind.as_mut()) else {
+            return false;
+        };
+        set_inventory_slot(&mut mind.inventory, from_slot, None);
+        let Some(mind) = world.entities.get_mut(to_id).and_then(|e| e.mind.as_mut()) else {
+            return false;
+        };
+        set_inventory_slot(&mut mind.inventory, to_slot, Some(source));
+        return true;
+    }
+    let (new_from, new_to) = match target {
+        None => (None, Some(source)),
+        Some(existing) if existing.kind == source.kind && existing.tag == source.tag => {
+            let free = existing.kind.max_stack().saturating_sub(existing.count);
+            let moved = free.min(source.count);
+            if moved == 0 {
+                return false;
+            }
+            let left = source.count - moved;
+            let from = (left > 0).then_some(ItemStack { count: left, ..source });
+            (
+                from,
+                Some(ItemStack {
+                    count: existing.count + moved,
+                    ..existing
+                }),
+            )
+        }
+        Some(existing) => {
+            if !Inventory::accepts(existing.kind, from_slot.area, from_slot.index) {
+                return false;
+            }
+            (Some(existing), Some(source))
+        }
+    };
+    let Some(mind) = world.entities.get_mut(from_id).and_then(|e| e.mind.as_mut()) else {
+        return false;
+    };
+    set_inventory_slot(&mut mind.inventory, from_slot, new_from);
+    let Some(mind) = world.entities.get_mut(to_id).and_then(|e| e.mind.as_mut()) else {
+        return false;
+    };
+    set_inventory_slot(&mut mind.inventory, to_slot, new_to);
+    true
+}
+
+/// Контейнер → контейнер (разные тайлы). Правила слотов проверяются
+/// `containers::can_put_into` в обе стороны при обмене.
+fn transfer_container_to_container(
+    world: &mut World,
+    from_pos: TilePos,
+    from_slot: usize,
+    to_pos: TilePos,
+    to_slot: usize,
+) -> bool {
+    let (from_kind, to_kind) = {
+        let Some(from_kind) = world.object_at(from_pos).map(|object| object.kind) else {
+            return false;
+        };
+        let Some(to_kind) = world.object_at(to_pos).map(|object| object.kind) else {
+            return false;
+        };
+        (from_kind, to_kind)
+    };
+    let (source, target, from_before, to_before) = {
+        let (Some(from_container), Some(to_container)) = (
+            containers::container_at(world, from_pos),
+            containers::container_at(world, to_pos),
+        ) else {
+            return false;
+        };
+        let Some(source) = from_container.get(from_slot) else {
+            return false;
+        };
+        (
+            source,
+            to_container.get(to_slot),
+            containers::input_snapshot(from_kind, from_container),
+            containers::input_snapshot(to_kind, to_container),
+        )
+    };
+    if !containers::can_put_into(to_kind, to_slot, source.kind) {
+        return false;
+    }
+    let target_occupied = target.is_some();
+    let (from_new, to_new) = match target {
+        None => (None, Some(source)),
+        Some(existing) if existing.kind == source.kind && existing.tag == source.tag => {
+            let free = existing.kind.max_stack().saturating_sub(existing.count);
+            let moved = free.min(source.count);
+            if moved == 0 {
+                return false;
+            }
+            let left = source.count - moved;
+            let from = (left > 0).then_some(ItemStack { count: left, ..source });
+            (
+                from,
+                Some(ItemStack {
+                    count: existing.count + moved,
+                    ..existing
+                }),
+            )
+        }
+        Some(existing) => {
+            if !containers::can_put_into(from_kind, from_slot, existing.kind) {
+                return false;
+            }
+            (Some(existing), Some(source))
+        }
+    };
+    if let Some(container) = containers::container_at_mut(world, from_pos) {
+        match from_new {
+            Some(stack) => container.replace(from_slot, stack),
+            None => container.take(from_slot).is_some(),
+        };
+        containers::reset_cooking_if_inputs_changed(from_kind, container, &from_before);
+    }
+    if let Some(container) = containers::container_at_mut(world, to_pos) {
+        match to_new {
+            Some(stack) if target_occupied => container.replace(to_slot, stack),
+            Some(stack) => container.put(to_slot, stack),
+            None => false,
+        };
+        containers::reset_cooking_if_inputs_changed(to_kind, container, &to_before);
+    }
+    true
+}
+
+/// Существо → контейнер.
+fn transfer_entity_to_container(
+    world: &mut World,
+    id: u64,
+    from_slot: SlotRef,
+    pos: TilePos,
+    to_slot: usize,
+) -> bool {
+    let Some(kind) = world.object_at(pos).map(|object| object.kind) else {
+        return false;
+    };
+    let (source, target, before) = {
+        let Some(mind) = world.entities.get(id).and_then(|e| e.mind.as_ref()) else {
+            return false;
+        };
+        let Some(source) = mind.inventory.get(from_slot) else {
+            return false;
+        };
+        let Some(container) = containers::container_at(world, pos) else {
+            return false;
+        };
+        (
+            source,
+            container.get(to_slot),
+            containers::input_snapshot(kind, container),
+        )
+    };
+    if !containers::can_put_into(kind, to_slot, source.kind) {
+        return false;
+    }
+    let target_occupied = target.is_some();
+    let (from_new, to_new) = match target {
+        None => (None, Some(source)),
+        Some(existing) if existing.kind == source.kind && existing.tag == source.tag => {
+            let free = existing.kind.max_stack().saturating_sub(existing.count);
+            let moved = free.min(source.count);
+            if moved == 0 {
+                return false;
+            }
+            let left = source.count - moved;
+            let from = (left > 0).then_some(ItemStack { count: left, ..source });
+            (
+                from,
+                Some(ItemStack {
+                    count: existing.count + moved,
+                    ..existing
+                }),
+            )
+        }
+        Some(existing) => {
+            if !Inventory::accepts(existing.kind, from_slot.area, from_slot.index) {
+                return false;
+            }
+            (Some(existing), Some(source))
+        }
+    };
+    if let Some(mind) = world.entities.get_mut(id).and_then(|e| e.mind.as_mut()) {
+        set_inventory_slot(&mut mind.inventory, from_slot, from_new);
+    }
+    if let Some(container) = containers::container_at_mut(world, pos) {
+        match to_new {
+            Some(stack) if target_occupied => container.replace(to_slot, stack),
+            Some(stack) => container.put(to_slot, stack),
+            None => false,
+        };
+        containers::reset_cooking_if_inputs_changed(kind, container, &before);
+    }
+    true
+}
+
+/// Контейнер → существо.
+fn transfer_container_to_entity(
+    world: &mut World,
+    pos: TilePos,
+    from_slot: usize,
+    id: u64,
+    to_slot: SlotRef,
+) -> bool {
+    let Some(kind) = world.object_at(pos).map(|object| object.kind) else {
+        return false;
+    };
+    let (source, target, before) = {
+        let Some(container) = containers::container_at(world, pos) else {
+            return false;
+        };
+        let Some(source) = container.get(from_slot) else {
+            return false;
+        };
+        let Some(mind) = world.entities.get(id).and_then(|e| e.mind.as_ref()) else {
+            return false;
+        };
+        (
+            source,
+            mind.inventory.get(to_slot),
+            containers::input_snapshot(kind, container),
+        )
+    };
+    if to_slot.index >= to_slot.area.slots_count()
+        || !Inventory::accepts(source.kind, to_slot.area, to_slot.index)
+    {
+        return false;
+    }
+    if to_slot.area == SlotArea::Trash {
+        let Some(container) = containers::container_at_mut(world, pos) else {
+            return false;
+        };
+        container.take(from_slot);
+        containers::reset_cooking_if_inputs_changed(kind, container, &before);
+        let Some(mind) = world.entities.get_mut(id).and_then(|e| e.mind.as_mut()) else {
+            return false;
+        };
+        set_inventory_slot(&mut mind.inventory, to_slot, Some(source));
+        return true;
+    }
+    let (from_new, to_new) = match target {
+        None => (None, Some(source)),
+        Some(existing) if existing.kind == source.kind && existing.tag == source.tag => {
+            let free = existing.kind.max_stack().saturating_sub(existing.count);
+            let moved = free.min(source.count);
+            if moved == 0 {
+                return false;
+            }
+            let left = source.count - moved;
+            let from = (left > 0).then_some(ItemStack { count: left, ..source });
+            (
+                from,
+                Some(ItemStack {
+                    count: existing.count + moved,
+                    ..existing
+                }),
+            )
+        }
+        Some(existing) => {
+            if !containers::can_put_into(kind, from_slot, existing.kind) {
+                return false;
+            }
+            (Some(existing), Some(source))
+        }
+    };
+    if let Some(container) = containers::container_at_mut(world, pos) {
+        match from_new {
+            Some(stack) => container.replace(from_slot, stack),
+            None => container.take(from_slot).is_some(),
+        };
+        containers::reset_cooking_if_inputs_changed(kind, container, &before);
+    }
+    if let Some(mind) = world.entities.get_mut(id).and_then(|e| e.mind.as_mut()) {
+        set_inventory_slot(&mut mind.inventory, to_slot, to_new);
+    }
+    true
+}
+
+/// Творческое меню: положить стек из бесконечного источника в слот.
+/// Пустой слот занимается стеком, одинаковый доливается, другой заменяется
+/// (старое содержимое уходит в «источник» творческого меню).
+fn place_creative_item(world: &mut World, target: SlotAddress, stack: ItemStack) -> bool {
+    if stack.count == 0 {
+        return false;
+    }
+    match target {
+        SlotAddress::Entity { id, slot } => {
+            if slot.index >= slot.area.slots_count()
+                || !Inventory::accepts(stack.kind, slot.area, slot.index)
+            {
+                return false;
+            }
+            let Some(mind) = world.entities.get_mut(id).and_then(|e| e.mind.as_mut()) else {
+                return false;
+            };
+            let existing = mind.inventory.get(slot);
+            let want = match existing {
+                Some(existing) if existing.kind == stack.kind && existing.tag == stack.tag => {
+                    let free = stack.kind.max_stack().saturating_sub(existing.count);
+                    let add = free.min(stack.count);
+                    if add == 0 {
+                        return false;
+                    }
+                    ItemStack {
+                        count: existing.count + add,
+                        ..existing
+                    }
+                }
+                _ => stack,
+            };
+            set_inventory_slot(&mut mind.inventory, slot, Some(want));
+            true
+        }
+        SlotAddress::Container { pos, slot } => {
+            let Some(kind) = world.object_at(pos).map(|object| object.kind) else {
+                return false;
+            };
+            if !containers::can_put_into(kind, slot, stack.kind) {
+                return false;
+            }
+            let Some(container) = containers::container_at(world, pos) else {
+                return false;
+            };
+            let existing = container.get(slot);
+            let before = containers::input_snapshot(kind, container);
+            let want = match existing {
+                Some(existing) if existing.kind == stack.kind && existing.tag == stack.tag => {
+                    let free = stack.kind.max_stack().saturating_sub(existing.count);
+                    let add = free.min(stack.count);
+                    if add == 0 {
+                        return false;
+                    }
+                    ItemStack {
+                        count: existing.count + add,
+                        ..existing
+                    }
+                }
+                _ => stack,
+            };
+            let Some(container) = containers::container_at_mut(world, pos) else {
+                return false;
+            };
+            let placed = match existing {
+                Some(_) => container.replace(slot, want),
+                None => container.put(slot, want),
+            };
+            if !placed {
+                return false;
+            }
+            containers::reset_cooking_if_inputs_changed(kind, container, &before);
+            true
+        }
+    }
+}
+
+/// Удаляет стек из слота инспектора (возврат в творческое меню).
+/// Возвращает `true`, если слот был непустым.
+fn discard_item(world: &mut World, from: SlotAddress) -> bool {
+    match from {
+        SlotAddress::Entity { id, slot } => {
+            let Some(mind) = world.entities.get_mut(id).and_then(|e| e.mind.as_mut()) else {
+                return false;
+            };
+            mind.inventory
+                .area_mut(slot.area)
+                .get_mut(slot.index)
+                .is_some_and(|cell| cell.take().is_some())
+        }
+        SlotAddress::Container { pos, slot } => {
+            let Some(kind) = world.object_at(pos).map(|object| object.kind) else {
+                return false;
+            };
+            let Some(container) = containers::container_at(world, pos) else {
+                return false;
+            };
+            let before = containers::input_snapshot(kind, container);
+            let Some(container) = containers::container_at_mut(world, pos) else {
+                return false;
+            };
+            if container.take(slot).is_none() {
+                return false;
+            }
+            containers::reset_cooking_if_inputs_changed(kind, container, &before);
+            true
+        }
+    }
 }
 
 /// Кладёт стек предметов на тайл: в пустой — целиком, в стек того же вида —

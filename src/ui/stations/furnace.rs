@@ -348,46 +348,17 @@ pub(crate) fn refresh_furnace_indicators(
     refresh_indicators(kind, pos, &state, &clock, &mut flames, &mut arrow_fills);
 }
 
-/// Общая перерисовка индикаторов печи по контейнеру на тайле: окно станции
-/// игрока и инспектор постройки в наблюдателе используют одни компоненты.
-pub(crate) fn refresh_indicators(
+/// Цвет пламени и доля прогресса готовки контейнера на тайле. Общая
+/// формула для окна станции и окон инспектора постройки.
+pub(crate) fn indicator_state(
     kind: ObjectKind,
     pos: crate::simulation::TilePos,
     state: &GameState,
     clock: &ClockRes,
-    flames: &mut Query<(&mut BackgroundColor, &FurnaceFlame)>,
-    arrow_fills: &mut Query<(&mut Node, &FurnaceArrowFill)>,
-) {
-    let Some(world) = state.world.as_ref() else {
-        return;
-    };
+) -> Option<(Color, f32)> {
+    let world = state.world.as_ref()?;
     let now = clock.0.tick;
-    let flame_color = |lit: bool, fraction: f32| {
-        if lit {
-            // От насыщенного оранжевого к тусклому по мере прогорания.
-            Color::srgb(1.0, 0.35 + 0.35 * fraction, 0.1)
-        } else {
-            Color::NONE
-        }
-    };
-    let arrow_fraction = |container: &containers::Container| -> f32 {
-        match container.cook_finish_tick {
-            Some(finish) if finish > now => {
-                let total = cook_time_ticks(kind) as f32;
-                if total > 0.0 {
-                    (1.0 - (finish - now) as f32 / total).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                }
-            }
-            // Готовка завершится этим тиком или уже позади — полная.
-            Some(_) => 1.0,
-            None => 0.0,
-        }
-    };
-    let Some(container) = container_at(world, pos) else {
-        return;
-    };
+    let container = container_at(world, pos)?;
     let lit = container.is_lit();
     let fuel_fraction = match (container.burn_out_tick, container.burning_fuel) {
         (Some(burn_out), Some(fuel)) => {
@@ -400,15 +371,47 @@ pub(crate) fn refresh_indicators(
         }
         _ => 0.0,
     };
-    let want_flame = flame_color(lit, fuel_fraction.clamp(0.0, 1.0));
+    let flame = if lit {
+        // От насыщенного оранжевого к тусклому по мере прогорания.
+        Color::srgb(1.0, 0.35 + 0.35 * fuel_fraction.clamp(0.0, 1.0), 0.1)
+    } else {
+        Color::NONE
+    };
+    let progress = match container.cook_finish_tick {
+        Some(finish) if finish > now => {
+            let total = cook_time_ticks(kind) as f32;
+            if total > 0.0 {
+                (1.0 - (finish - now) as f32 / total).clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        }
+        // Готовка завершится этим тиком или уже позади — полная.
+        Some(_) => 1.0,
+        None => 0.0,
+    };
+    Some((flame, progress))
+}
+
+/// Общая перерисовка индикаторов печи по контейнеру на тайле.
+pub(crate) fn refresh_indicators(
+    kind: ObjectKind,
+    pos: crate::simulation::TilePos,
+    state: &GameState,
+    clock: &ClockRes,
+    flames: &mut Query<(&mut BackgroundColor, &FurnaceFlame)>,
+    arrow_fills: &mut Query<(&mut Node, &FurnaceArrowFill)>,
+) {
+    let Some((want_flame, want_fill)) = indicator_state(kind, pos, state, clock) else {
+        return;
+    };
     for (mut bg, _) in flames.iter_mut() {
         if **bg != want_flame {
             **bg = want_flame;
         }
     }
-    let want_fill = arrow_fraction(container);
+    let want = Val::Percent(want_fill * 100.0);
     for (mut node, _) in arrow_fills.iter_mut() {
-        let want = Val::Percent(want_fill * 100.0);
         if node.width != want {
             node.width = want;
         }

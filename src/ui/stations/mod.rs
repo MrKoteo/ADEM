@@ -34,8 +34,8 @@ use crate::simulation::TilePos;
 
 pub(crate) use crafting::{on_station_craft_slot_activated, on_station_result_activated};
 pub(crate) use drag::on_station_slot_activated;
-pub(crate) use furnace::{FurnaceArrowFill, FurnaceFlame, refresh_indicators, spawn_container_slots};
-pub(crate) use shared::{SlotIndex, StationPlayerSlot, StationRoot, StationSlot, StationSlotCount};
+pub(crate) use furnace::indicator_state;
+pub(crate) use shared::{SlotIndex, StationPlayerSlot, StationRoot, StationSlot};
 pub(crate) use window::station_title;
 pub use window::toggle_station;
 

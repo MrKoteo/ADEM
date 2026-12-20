@@ -241,7 +241,7 @@ pub(crate) fn station_drag(
     )>,
     player_slots: Query<(&StationPlayerSlot, &crate::ui::stations::shared::SlotIndex, &ComputedNode, &UiGlobalTransform)>,
     panels: Query<(&ComputedNode, &UiGlobalTransform), With<StationPanel>>,
-    mut ghosts: Query<(Entity, &mut Node), With<DragGhost>>,
+    mut ghosts: Query<&mut Node, With<DragGhost>>,
 ) {
     if !station.open || !focus.focused {
         // Окно закрылось (или потеряло фокус) посреди перетаскивания:
@@ -281,14 +281,13 @@ pub(crate) fn station_drag(
         }
         return;
     }
-    // Призрак следует за курсором.
-    if station.drag.is_some()
+    // Призрак следует за курсором (только собственный, не чужой drag).
+    if let Some(drag) = station.drag.as_ref()
         && let Some(cursor) = cursor
+        && let Ok(mut node) = ghosts.get_mut(drag.ghost)
     {
-        for (_, mut node) in &mut ghosts {
-            node.left = Val::Px(cursor.x - GHOST_HALF);
-            node.top = Val::Px(cursor.y - GHOST_HALF);
-        }
+        node.left = Val::Px(cursor.x - GHOST_HALF);
+        node.top = Val::Px(cursor.y - GHOST_HALF);
     }
     // Старт: ЛКМ над непустым слотом, не являющимся выходом.
     if station.drag.is_none()
