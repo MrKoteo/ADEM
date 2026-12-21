@@ -26,7 +26,7 @@ use super::rng::{SplitMix64, mix_seed};
 use super::settlement::SETTLEMENT_RADIUS_TILES;
 use super::tile::TileType;
 use super::time::{self, GAME_SECS_PER_TICK, SECS_PER_HOUR, TICKS_PER_SEC};
-use super::world::{World, WorldPos};
+use super::world::{PackedTilePos, World, WorldPos};
 
 /// Час начала ночи: люди возвращаются к костру.
 const NIGHT_START_HOUR: u32 = 21;
@@ -238,7 +238,8 @@ impl World {
             .entities
             .get(id)
             .and_then(|e| e.mind.as_ref())
-            .and_then(|m| m.known_campfire)?;
+            .and_then(|m| m.known_campfire)
+            .map(PackedTilePos::unpack)?;
         if !self
             .object_at(fire)
             .is_some_and(|o| o.kind == ObjectKind::Building(BuildingKind::Campfire))
@@ -272,7 +273,12 @@ impl World {
         let Some(entity) = self.entities.get(id) else {
             return false;
         };
-        let Some(fire) = entity.mind.as_ref().and_then(|m| m.known_campfire) else {
+        let Some(fire) = entity
+            .mind
+            .as_ref()
+            .and_then(|m| m.known_campfire)
+            .map(PackedTilePos::unpack)
+        else {
             return false;
         };
         let pos = entity.pos;
@@ -280,7 +286,7 @@ impl World {
             .at_center(fire)
             .is_some_and(|s| s.contains(pos))
             || (self.ensure_settlement(id).is_some()
-                && pos.dist(WorldPos::of_tile_center(fire)) <= SHARE_SETTLEMENT_RADIUS)
+            && pos.dist_squared(WorldPos::of_tile_center(fire)) <= SHARE_SETTLEMENT_RADIUS * SHARE_SETTLEMENT_RADIUS)
     }
 
     /// Передать одно известное знание ближайшему жителю того же поселения.
@@ -301,7 +307,7 @@ impl World {
                 entity
                     .mind
                     .as_ref()
-                    .is_some_and(|m| m.known_campfire == Some(fire))
+                    .is_some_and(|m| m.known_campfire.is_some_and(|p| p.unpack() == fire))
             })
             .map(|entity| entity.id)
             .collect();
@@ -323,7 +329,7 @@ impl World {
             return;
         };
         let origin = source.pos;
-        if origin.dist(fire_pos) > SHARE_SETTLEMENT_RADIUS {
+        if origin.dist_squared(fire_pos) > SHARE_SETTLEMENT_RADIUS * SHARE_SETTLEMENT_RADIUS {
             return;
         }
 
@@ -335,10 +341,10 @@ impl World {
             let Some(entity) = self.entities.get(member) else {
                 continue;
             };
-            if entity.mind.is_none() || entity.pos.dist(fire_pos) > SHARE_SETTLEMENT_RADIUS {
+            if entity.mind.is_none() || entity.pos.dist_squared(fire_pos) > SHARE_SETTLEMENT_RADIUS * SHARE_SETTLEMENT_RADIUS {
                 continue;
             }
-            let dist = origin.dist(entity.pos);
+            let dist = origin.dist_squared(entity.pos);
             if best.is_none_or(|(d, _)| dist < d) {
                 best = Some((dist, member));
             }
@@ -548,7 +554,7 @@ impl World {
                         .iter()
                         .flatten()
                         .any(|stack| is_cooked_meat(stack.kind)),
-                    m.known_campfire,
+                    m.known_campfire.map(PackedTilePos::unpack),
                 )
             })
         }) else {
@@ -635,7 +641,7 @@ impl World {
                     };
                     if let Some(existing) = self.nearest_building(tile, BuildingKind::Campfire, SETTLEMENT_SEARCH_TILES) {
                         if let Some(m) = self.entities.get_mut(id).and_then(|e| e.mind.as_mut()) {
-                            m.known_campfire = Some(existing);
+                            m.known_campfire = Some(PackedTilePos::from_tile(existing));
                         }
                         fire = Some(existing);
                     }
@@ -863,7 +869,7 @@ impl World {
                 if path_water_crossings(self, origin, WorldPos::of_tile_center(pos)) > MAX_WATER_CROSSINGS {
                     continue;
                 }
-                let dist = origin.dist(WorldPos::of_tile_center(pos));
+                let dist = origin.dist_squared(WorldPos::of_tile_center(pos));
                 if best.is_none_or(|(d, _)| dist < d) {
                     best = Some((dist, pos));
                 }
@@ -893,7 +899,8 @@ impl World {
             .entities
             .get(id)
             .and_then(|e| e.mind.as_ref())
-            .and_then(|m| m.known_storage);
+            .and_then(|m| m.known_storage)
+            .map(PackedTilePos::unpack);
         if let Some(storage) = remembered
             && self
                 .object_at(storage)
@@ -908,6 +915,7 @@ impl World {
             .get(id)
             .and_then(|e| e.mind.as_ref())
             .and_then(|m| m.known_campfire)
+            .map(PackedTilePos::unpack)
             .or_else(|| self.entities.get(id).map(|e| {
                 super::world::TilePos {
                     x: e.pos.x.floor() as i32,
@@ -923,7 +931,7 @@ impl World {
 
     fn remember_storage(&mut self, id: u64, settlement: Option<u64>, storage: super::world::TilePos) {
         if let Some(m) = self.entities.get_mut(id).and_then(|e| e.mind.as_mut()) {
-            m.known_storage = Some(storage);
+            m.known_storage = Some(PackedTilePos::from_tile(storage));
         }
         if let Some(settlement) = settlement
             && let Some(settlement) = self.settlements.get_mut(settlement)
@@ -1005,13 +1013,12 @@ impl World {
         let Some(entity) = self.entities.get(id) else {
             return;
         };
-        if entity.pos.dist(center) > super::actions::INTERACT_REACH {
+        if entity.pos.dist_squared(center) > super::actions::INTERACT_REACH * super::actions::INTERACT_REACH {
             if entity.state != EntityState::Walking {
                 self.walk_to(id, center, 20 * TICKS_PER_SEC as u64);
             }
             return;
         }
-
         let valid = self
             .object_at(tile)
             .is_some_and(|o| o.kind == ObjectKind::Building(BuildingKind::Storage));
@@ -1055,13 +1062,12 @@ impl World {
         let Some(entity) = self.entities.get(id) else {
             return;
         };
-        if entity.pos.dist(center) > super::actions::INTERACT_REACH {
+        if entity.pos.dist_squared(center) > super::actions::INTERACT_REACH * super::actions::INTERACT_REACH {
             if entity.state != EntityState::Walking {
                 self.walk_to(id, center, 20 * TICKS_PER_SEC as u64);
             }
             return;
         }
-
         let valid = self
             .object_at(tile)
             .is_some_and(|o| o.kind == ObjectKind::Building(BuildingKind::Storage));
@@ -1079,7 +1085,8 @@ impl World {
             .entities
             .get(id)
             .and_then(|e| e.mind.as_ref())
-            .and_then(|m| m.known_campfire);
+            .and_then(|m| m.known_campfire)
+            .map(PackedTilePos::unpack);
 
         // Повар берёт сырое мясо, остальные — готовую еду. Если нужного
         // нет, берём то, что есть.
@@ -1165,7 +1172,7 @@ impl World {
         let Some(entity) = self.entities.get(id) else {
             return;
         };
-        if entity.pos.dist(center) > super::actions::INTERACT_REACH {
+        if entity.pos.dist_squared(center) > super::actions::INTERACT_REACH * super::actions::INTERACT_REACH {
             if entity.state != EntityState::Walking {
                 self.walk_to(id, center, 20 * TICKS_PER_SEC as u64);
             }
@@ -1251,7 +1258,7 @@ impl World {
         let Some(entity) = self.entities.get(id) else {
             return;
         };
-        if entity.pos.dist(center) > super::actions::INTERACT_REACH {
+        if entity.pos.dist_squared(center) > super::actions::INTERACT_REACH * super::actions::INTERACT_REACH {
             if entity.state != EntityState::Walking {
                 self.walk_to(id, center, 20 * TICKS_PER_SEC as u64);
             }
@@ -1267,19 +1274,18 @@ impl World {
             // Пока строитель шёл, кто-то уже поставил костёр. Второй
             // костёр в том же поселении не нужен.
             if let Some(m) = self.entities.get_mut(id).and_then(|e| e.mind.as_mut()) {
-                m.known_campfire = Some(existing);
+                m.known_campfire = Some(PackedTilePos::from_tile(existing));
             }
             self.set_goal(id, None);
             return;
         }
         if kind == BuildingKind::Storage
-            && let Some(existing) =
-                self.nearest_building(tile, BuildingKind::Storage, SETTLEMENT_SEARCH_TILES)
+            && let Some(existing) = self.nearest_building(tile, BuildingKind::Storage, SETTLEMENT_SEARCH_TILES)
         {
             // Аналогично складу: одного на поселение достаточно, иначе
             // добыча расползётся по нескольким контейнерам.
             if let Some(m) = self.entities.get_mut(id).and_then(|e| e.mind.as_mut()) {
-                m.known_storage = Some(existing);
+                m.known_storage = Some(PackedTilePos::from_tile(existing));
             }
             if let Some(settlement) = self.ensure_settlement(id)
                 && let Some(settlement) = self.settlements.get_mut(settlement)
@@ -1292,8 +1298,12 @@ impl World {
         if super::actions::build(self, id, tile, kind) {
             if let Some(m) = self.entities.get_mut(id).and_then(|e| e.mind.as_mut()) {
                 match kind {
-                    BuildingKind::Campfire => m.known_campfire = Some(tile),
-                    BuildingKind::Storage => m.known_storage = Some(tile),
+                    BuildingKind::Campfire => {
+                        m.known_campfire = Some(PackedTilePos::from_tile(tile))
+                    }
+                    BuildingKind::Storage => {
+                        m.known_storage = Some(PackedTilePos::from_tile(tile))
+                    }
                     _ => {}
                 }
             }
@@ -1316,7 +1326,7 @@ impl World {
         let Some(entity) = self.entities.get(id) else {
             return;
         };
-        if entity.pos.dist(center) > super::actions::INTERACT_REACH {
+        if entity.pos.dist_squared(center) > super::actions::INTERACT_REACH * super::actions::INTERACT_REACH {
             if entity.state != EntityState::Walking {
                 self.walk_to(id, center, 20 * TICKS_PER_SEC as u64);
             }
@@ -1489,7 +1499,7 @@ impl World {
         if !fire_exists {
             self.set_goal(id, None);
             if let Some(m) = self.entities.get_mut(id).and_then(|e| e.mind.as_mut())
-                && m.known_campfire == Some(fire)
+                && m.known_campfire.is_some_and(|p| p.unpack() == fire)
             {
                 m.known_campfire = None;
             }
@@ -1499,7 +1509,7 @@ impl World {
         let Some(entity) = self.entities.get(id) else {
             return;
         };
-        let near = entity.pos.dist(center) <= CAMPFIRE_ARRIVE_TILES;
+        let near = entity.pos.dist_squared(center) <= CAMPFIRE_ARRIVE_TILES * CAMPFIRE_ARRIVE_TILES;
         if near {
             let (pos, standing) = (entity.pos, entity.state == EntityState::Standing);
             // Стоит у огня до утра: длинное стояние (ИИ обновит утром).
@@ -1536,7 +1546,7 @@ impl World {
         if !hut_exists {
             self.set_goal(id, None);
             if let Some(m) = self.entities.get_mut(id).and_then(|e| e.mind.as_mut())
-                && m.known_hut == Some(hut)
+                && m.known_hut.is_some_and(|p| p.unpack() == hut)
             {
                 m.known_hut = None;
             }
@@ -1545,7 +1555,7 @@ impl World {
         if !self.hut_is_resident(hut, id) && !self.claim_hut(hut, id) {
             self.set_goal(id, None);
             if let Some(m) = self.entities.get_mut(id).and_then(|e| e.mind.as_mut())
-                && m.known_hut == Some(hut)
+                && m.known_hut.is_some_and(|p| p.unpack() == hut)
             {
                 m.known_hut = None;
             }
@@ -1555,7 +1565,7 @@ impl World {
         let Some(entity) = self.entities.get(id) else {
             return;
         };
-        if entity.pos.dist(center) <= HUT_ARRIVE_TILES {
+        if entity.pos.dist_squared(center) <= HUT_ARRIVE_TILES * HUT_ARRIVE_TILES {
             if entity.state != EntityState::Lying {
                 // Общая с контроллером операция входа: прижимает к центру
                 // тайла и скрывает спрайт; спит до утра.
@@ -1575,7 +1585,7 @@ impl World {
         let Some(entity) = self.entities.get(id) else {
             return;
         };
-        if entity.pos.dist(center) <= super::actions::INTERACT_REACH {
+        if entity.pos.dist_squared(center) <= super::actions::INTERACT_REACH * super::actions::INTERACT_REACH {
             // На месте: сначала плоды, затем культура (порядок не важен —
             // на тайле есть что-то одно). Успех или пусто — цель исполнена,
             // голод сам решит, нужна ли следующая.
@@ -1583,7 +1593,7 @@ impl World {
             let _ = super::actions::harvest_crop_at(self, id, tile, tick);
             // Собранная/исчезнувшая еда из памяти тоже уходит.
             if let Some(m) = self.entities.get_mut(id).and_then(|e| e.mind.as_mut())
-                && m.known_food == Some(tile)
+                && m.known_food.is_some_and(|p| p.unpack() == tile)
             {
                 m.known_food = None;
             }
@@ -1603,7 +1613,7 @@ impl World {
         let Some(entity) = self.entities.get(id) else {
             return;
         };
-        if entity.pos.dist(center) <= super::actions::INTERACT_REACH {
+        if entity.pos.dist_squared(center) <= super::actions::INTERACT_REACH * super::actions::INTERACT_REACH {
             let object = self.object_at(tile).map(|o| o.kind);
             match object {
                 Some(kind) if kind.is_bush() => {
@@ -1646,7 +1656,7 @@ impl World {
         let Some(entity) = self.entities.get(id) else {
             return;
         };
-        if entity.pos.dist(victim_pos) <= HUNT_ATTACK_TILES {
+        if entity.pos.dist_squared(victim_pos) <= HUNT_ATTACK_TILES * HUNT_ATTACK_TILES {
             combat::attack_entity(self, id, victim, tick);
             return;
         }
@@ -1719,7 +1729,8 @@ impl World {
             .entities
             .get(id)
             .and_then(|e| e.mind.as_ref())
-            .and_then(|m| m.known_campfire);
+            .and_then(|m| m.known_campfire)
+            .map(PackedTilePos::unpack);
         if let Some(fire) = remembered {
             let valid = self.object_at(fire)
                 .is_some_and(|o| o.kind == ObjectKind::Building(super::objects::BuildingKind::Campfire));
@@ -1735,7 +1746,7 @@ impl World {
         if let Some(fire) = found
             && let Some(m) = self.entities.get_mut(id).and_then(|e| e.mind.as_mut())
         {
-            m.known_campfire = Some(fire);
+            m.known_campfire = Some(PackedTilePos::from_tile(fire));
         }
         found
     }
@@ -1745,7 +1756,8 @@ impl World {
             .entities
             .get(id)
             .and_then(|e| e.mind.as_ref())
-            .and_then(|m| m.known_hut);
+            .and_then(|m| m.known_hut)
+            .map(PackedTilePos::unpack);
         if let Some(hut) = remembered {
             let valid = self
                 .object_at(hut)
@@ -1773,7 +1785,7 @@ impl World {
             .map(|(&pos, _)| pos);
         if let Some(hut) = owned {
             if let Some(m) = self.entities.get_mut(id).and_then(|e| e.mind.as_mut()) {
-                m.known_hut = Some(hut);
+                m.known_hut = Some(PackedTilePos::from_tile(hut));
             }
             return Some(hut);
         }
@@ -1793,7 +1805,7 @@ impl World {
             return None;
         }
         if let Some(m) = self.entities.get_mut(id).and_then(|e| e.mind.as_mut()) {
-            m.known_hut = Some(hut);
+            m.known_hut = Some(PackedTilePos::from_tile(hut));
         }
         Some(hut)
     }
@@ -1806,7 +1818,8 @@ impl World {
             .entities
             .get(id)
             .and_then(|e| e.mind.as_ref())
-            .and_then(|m| m.known_food);
+            .and_then(|m| m.known_food)
+            .map(PackedTilePos::unpack);
         if let Some(tile) = remembered {
             if self.food_still_there(tile) {
                 return Some(HumanGoal::Food(tile));
@@ -1818,7 +1831,7 @@ impl World {
         }
         if let Some(tile) = self.nearest_food_tile(id) {
             if let Some(m) = self.entities.get_mut(id).and_then(|e| e.mind.as_mut()) {
-                m.known_food = Some(tile);
+                m.known_food = Some(PackedTilePos::from_tile(tile));
             }
             return Some(HumanGoal::Food(tile));
         }
@@ -1841,8 +1854,10 @@ impl World {
             if entity.kind != EntityKind::Wolf {
                 continue;
             }
-            let dist = origin.dist(entity.pos);
-            if dist <= FOOD_SEARCH_TILES && best.is_none_or(|(d, _)| dist < d) {
+            let dist = origin.dist_squared(entity.pos);
+            if dist <= FOOD_SEARCH_TILES * FOOD_SEARCH_TILES
+                && best.is_none_or(|(d, _)| dist < d)
+            {
                 best = Some((dist, entity.id));
             }
         }
@@ -1896,7 +1911,7 @@ impl World {
                 if path_water_crossings(self, origin, WorldPos::of_tile_center(pos)) > MAX_WATER_CROSSINGS {
                     continue;
                 }
-                let dist = origin.dist(WorldPos::of_tile_center(pos));
+                let dist = origin.dist_squared(WorldPos::of_tile_center(pos));
                 if best.is_none_or(|(d, _)| dist < d) {
                     best = Some((dist, pos));
                 }
@@ -1920,7 +1935,7 @@ impl World {
                 path_water_crossings(self, origin, WorldPos::of_tile_center(pos)) <= MAX_WATER_CROSSINGS
             });
             if let Some(pos) = found {
-                let dist = origin.dist(WorldPos::of_tile_center(pos));
+                let dist = origin.dist_squared(WorldPos::of_tile_center(pos));
                 if best.is_none_or(|(d, _)| dist < d) {
                     best = Some((dist, pos));
                 }

@@ -4,6 +4,8 @@
 
 use std::collections::HashMap;
 
+use thin_vec::ThinVec;
+
 use super::containers::Container;
 use super::crops::Crop;
 use super::heightmap::Heightmap;
@@ -28,6 +30,17 @@ impl TerrainTiles {
     pub fn uniform(kind: TileType) -> Self {
         Self::Uniform(kind)
     }
+    /// Собирает слой из полного массива за один проход: однородный чанк
+    /// сразу становится `Uniform`, без отдельной аллокации и последующего
+    /// сжатия.
+    pub fn from_tiles(tiles: &[TileType; CHUNK_TILES]) -> Self {
+        let first = tiles[0];
+        if tiles.iter().all(|&kind| kind == first) {
+            return Self::Uniform(first);
+        }
+        Self::Full(Box::new(*tiles))
+    }
+
     /// Вид тайла по линейному индексу (0..256).
     pub fn get(&self, idx: usize) -> TileType {
         match self {
@@ -37,15 +50,39 @@ impl TerrainTiles {
     }
 
     /// Записывает вид тайла; первый отличающийся тайл разворачивает Uniform в Full.
-    pub fn set(&mut self, idx: usize, kind: TileType) {
+    /// Возвращает `true`, если значение изменилось.
+    pub fn set(&mut self, idx: usize, kind: TileType) -> bool {
         match self {
-            Self::Uniform(current) if *current == kind => {}
+            Self::Uniform(current) if *current == kind => false,
             Self::Uniform(current) => {
                 let mut arr = Box::new([*current; CHUNK_TILES]);
                 arr[idx] = kind;
                 *self = Self::Full(arr);
+                true
             }
-            Self::Full(arr) => arr[idx] = kind,
+            Self::Full(arr) => {
+                if arr[idx] == kind {
+                    return false;
+                }
+                arr[idx] = kind;
+                true
+            }
+        }
+    }
+
+    /// Дешёвая попытка схлопнуть слой сразу после правки тайла `idx`.
+    /// Соседний элемент (`idx ^ 1`) — быстрая проверка необходимости полного
+    /// прохода по 256 тайлам.
+    pub fn try_compress_after_set(&mut self, idx: usize) {
+        let Self::Full(arr) = self else {
+            return;
+        };
+        let kind = arr[idx];
+        if arr[idx ^ 1] != kind {
+            return;
+        }
+        if arr.iter().all(|&tile| tile == kind) {
+            *self = Self::Uniform(kind);
         }
     }
 
@@ -68,82 +105,181 @@ pub struct ResourceDeposit {
     pub amount: u16,
 }
 
+/// Итератор по парам `(&key, &value)` разреженного слоя.
+pub struct SparseLayerIter<'a, T> {
+    inner: std::slice::Iter<'a, (u8, T)>,
+}
+
+impl<'a, T> Iterator for SparseLayerIter<'a, T> {
+    type Item = (&'a u8, &'a T);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.inner.next().map(|(key, value)| (key, value))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.inner.size_hint()
+    }
+}
+
+impl<T> ExactSizeIterator for SparseLayerIter<'_, T> {}
+
 /// Разреженный слой чанка: «линейный индекс тайла → значение».
 ///
-/// Пять `HashMap` в каждом чанке занимают ~240 байт **даже пустыми**
-/// (структура hashbrown). На 16384² это миллион чанков и сотни мегабайт
-/// впустую, хотя объекты/предметы/культуры есть на доле процента тайлов.
-/// Слой выделяет таблицу при первой записи и не занимает ничего, пока пуст.
-/// API повторяет нужную часть `HashMap`, чтобы код-потребитель не менялся.
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
-// Box здесь намеренный: цель — убрать 48-байтный заголовок таблицы из
-// каждого чанка, пока слой пуст (см. комментарий выше).
-#[allow(clippy::box_collection)]
+/// Хранит записи отсортированными по индексу в `ThinVec`: пустой слой
+/// занимает 8 байт и не выделяет память; непустой — одну компактную
+/// аллокацию, без хеширования и с последовательным обходом. Ключ — `u8`,
+/// поэтому поиск/вставка — бинарный поиск по маленькому массиву.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SparseLayer<T> {
-    map: Option<Box<HashMap<u8, T>>>,
+    entries: ThinVec<(u8, T)>,
+}
+
+impl<T> Default for SparseLayer<T> {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl<T> SparseLayer<T> {
-    /// Пустой слой (без таблицы).
+    /// Пустой слой (без аллокации).
     pub fn new() -> Self {
-        Self { map: None }
-    }
-    /// Слой из уже собранной таблицы (загрузка сейва); пустая — без таблицы.
-    pub fn from_map(map: HashMap<u8, T>) -> Self {
         Self {
-            map: (!map.is_empty()).then(|| Box::new(map)),
+            entries: ThinVec::new(),
         }
+    }
+    /// Слой из уже собранной таблицы; записи один раз сортируются по ключу.
+    pub fn from_map(map: HashMap<u8, T>) -> Self {
+        let mut entries: ThinVec<(u8, T)> = map.into_iter().collect();
+        entries.sort_unstable_by_key(|(key, _)| *key);
+        Self { entries }
+    }
+    /// Слой из записей в произвольном порядке (загрузка сейва): сортирует по
+    /// ключу. Дубликаты должны быть отсеяны вызывающим.
+    pub(crate) fn from_entries(mut entries: Vec<(u8, T)>) -> Self {
+        entries.sort_unstable_by_key(|(key, _)| *key);
+        Self {
+            entries: entries.into_iter().collect(),
+        }
+    }
+    /// Слой из записей, уже идущих строго по возрастанию индекса.
+    pub(crate) fn from_sorted(entries: ThinVec<(u8, T)>) -> Self {
+        debug_assert!(
+            entries.windows(2).all(|pair| pair[0].0 < pair[1].0),
+            "записи слоя должны идти по возрастанию индекса без дублей"
+        );
+        Self { entries }
+    }
+    /// Все записи в порядке возрастания индекса (для сохранения).
+    pub fn entries(&self) -> &[(u8, T)] {
+        &self.entries
+    }
+    #[inline]
+    fn find(&self, key: u8) -> Result<usize, usize> {
+        self.entries.binary_search_by_key(&key, |(k, _)| *k)
     }
     pub fn get(&self, key: &u8) -> Option<&T> {
-        self.map.as_ref().and_then(|map| map.get(key))
+        let index = self.find(*key).ok()?;
+        Some(&self.entries[index].1)
     }
     pub fn get_mut(&mut self, key: &u8) -> Option<&mut T> {
-        self.map.as_mut().and_then(|map| map.get_mut(key))
+        let index = self.find(*key).ok()?;
+        Some(&mut self.entries[index].1)
     }
     pub fn contains_key(&self, key: &u8) -> bool {
-        self.get(key).is_some()
+        self.find(*key).is_ok()
     }
-    /// Вставляет значение, выделяя таблицу при первой записи.
+    /// Вставляет значение, сохраняя порядок ключей.
     pub fn insert(&mut self, key: u8, value: T) -> Option<T> {
-        self.map
-            .get_or_insert_with(|| Box::new(HashMap::new()))
-            .insert(key, value)
-    }
-    pub fn remove(&mut self, key: &u8) -> Option<T> {
-        self.map.as_mut().and_then(|map| map.remove(key))
-    }
-    pub fn len(&self) -> usize {
-        self.map.as_ref().map_or(0, |map| map.len())
-    }
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-    pub fn iter(&self) -> impl Iterator<Item = (&u8, &T)> {
-        self.map.iter().flat_map(|map| map.iter())
-    }
-    pub fn keys(&self) -> impl Iterator<Item = &u8> {
-        self.map.iter().flat_map(|map| map.keys())
-    }
-    pub fn values(&self) -> impl Iterator<Item = &T> {
-        self.map.iter().flat_map(|map| map.values())
-    }
-    pub fn retain(&mut self, mut keep: impl FnMut(&u8, &mut T) -> bool) {
-        if let Some(map) = &mut self.map {
-            map.retain(|key, value| keep(key, value));
+        match self.find(key) {
+            Ok(index) => Some(std::mem::replace(&mut self.entries[index].1, value)),
+            Err(index) => {
+                self.entries.insert(index, (key, value));
+                None
+            }
         }
     }
-    /// Освобождает таблицу целиком (память возвращается аллокатору).
+    pub fn remove(&mut self, key: &u8) -> Option<T> {
+        let index = self.find(*key).ok()?;
+        Some(self.entries.remove(index).1)
+    }
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+    pub fn iter(&self) -> SparseLayerIter<'_, T> {
+        SparseLayerIter {
+            inner: self.entries.iter(),
+        }
+    }
+    pub fn keys(&self) -> impl Iterator<Item = &u8> {
+        self.entries.iter().map(|entry| &entry.0)
+    }
+    pub fn values(&self) -> impl Iterator<Item = &T> {
+        self.entries.iter().map(|entry| &entry.1)
+    }
+    pub fn retain(&mut self, mut keep: impl FnMut(&u8, &mut T) -> bool) {
+        let mut index = 0;
+        while index < self.entries.len() {
+            let (key, value) = &mut self.entries[index];
+            if keep(key, value) {
+                index += 1;
+            } else {
+                self.entries.remove(index);
+            }
+        }
+    }
+    /// Освобождает буфер, если слой пуст (для редко используемых слоёв).
+    pub fn release_if_empty(&mut self) {
+        if self.entries.is_empty() && self.entries.capacity() > 0 {
+            self.entries = ThinVec::new();
+        }
+    }
+    /// Освобождает буфер целиком (память возвращается аллокатору).
     pub fn clear(&mut self) {
-        self.map = None;
+        self.entries = ThinVec::new();
+    }
+    /// Байты выделенного буфера записей (включая заголовок `ThinVec`).
+    pub fn memory_bytes(&self) -> u64 {
+        let capacity = self.entries.capacity();
+        if capacity == 0 {
+            return 0;
+        }
+        // ThinVec хранит len и cap (два u32) в начале выделенного блока.
+        2 * std::mem::size_of::<u32>() as u64 + (capacity as u64) * std::mem::size_of::<(u8, T)>() as u64
     }
 }
 
 impl<'a, T> IntoIterator for &'a SparseLayer<T> {
     type Item = (&'a u8, &'a T);
-    type IntoIter = std::iter::Flatten<std::option::IntoIter<&'a HashMap<u8, T>>>;
+    type IntoIter = SparseLayerIter<'a, T>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.map.as_deref().into_iter().flatten()
+        self.iter()
+    }
+}
+
+/// Редкие слои чанка: предметы на земле, культуры и контейнеры станций.
+/// Выделяются одним блоком только при появлении хотя бы одного элемента;
+/// опустевший блок освобождается целиком.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct ChunkExtras {
+    pub items: SparseLayer<ItemStack>,
+    pub crops: SparseLayer<Crop>,
+    pub containers: SparseLayer<Container>,
+}
+
+impl ChunkExtras {
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty() && self.crops.is_empty() && self.containers.is_empty()
+    }
+    pub fn memory_bytes(&self) -> u64 {
+        std::mem::size_of::<Self>() as u64
+            + self.items.memory_bytes()
+            + self.crops.memory_bytes()
+            + self.containers.memory_bytes()
     }
 }
 
@@ -158,13 +294,8 @@ pub struct Chunk {
     pub resources: SparseLayer<ResourceDeposit>,
     /// Объекты по линейному индексу тайла 0..256. Правило: один объект на тайл.
     pub objects: SparseLayer<WorldObject>,
-    /// Предметы, лежащие на тайлах (дроп). Разреженный слой, как ресурсы.
-    pub items: SparseLayer<ItemStack>,
-    /// Культуры на пашне по линейному индексу тайла (одна культура на тайл).
-    pub crops: SparseLayer<Crop>,
-    /// Контейнеры станций и складов (печи, бочка, склад, костёр).
-    /// Существуют только у тайлов со станцией-объектом.
-    pub containers: SparseLayer<Container>,
+    /// Предметы на земле, культуры и контейнеры — только у чанков с ними.
+    pub(crate) extras: Option<Box<ChunkExtras>>,
 }
 
 impl Chunk {
@@ -175,9 +306,25 @@ impl Chunk {
             heights: Heightmap::uniform(0),
             resources: SparseLayer::new(),
             objects: SparseLayer::new(),
-            items: SparseLayer::new(),
-            crops: SparseLayer::new(),
-            containers: SparseLayer::new(),
+            extras: None,
+        }
+    }
+    /// Редкие слои чанка, если они когда-либо выделялись.
+    pub fn extras(&self) -> Option<&ChunkExtras> {
+        self.extras.as_deref()
+    }
+    /// Редкие слои для записи: выделяет блок при первой записи.
+    pub fn extras_mut(&mut self) -> &mut ChunkExtras {
+        self.extras.get_or_insert_with(Box::default).as_mut()
+    }
+    /// Редкие слои для изменения, только если блок уже существует.
+    pub fn extras_mut_if_present(&mut self) -> Option<&mut ChunkExtras> {
+        self.extras.as_deref_mut()
+    }
+    /// Освобождает блок редких слоёв, если все три слоя пусты.
+    pub fn prune_extras(&mut self) {
+        if self.extras.as_ref().is_some_and(|extras| extras.is_empty()) {
+            self.extras = None;
         }
     }
 }

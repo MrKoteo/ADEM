@@ -319,7 +319,7 @@ fn hut_removal_clears_resident_claims_and_memory() {
             .mind
             .as_mut()
             .unwrap();
-        mind.known_hut = Some(pos);
+        mind.known_hut = Some(crate::simulation::PackedTilePos::from_tile(pos));
         mind.goal = Some(HumanGoal::Hut(pos));
         mind.next_think_tick = 999;
     }

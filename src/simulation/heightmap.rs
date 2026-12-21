@@ -91,8 +91,25 @@ impl Heightmap {
         }
     }
 
+    /// Дешёвая попытка схлопнуть слой сразу после правки тайла `idx`.
+    /// Если соседний элемент (`idx ^ 1`) не равен новому значению, все тайлы
+    /// точно не одинаковы — полный проход не нужен.
+    pub fn try_compress_after_set(&mut self, idx: usize) {
+        let Self::Full(tiles) = self else {
+            return;
+        };
+        let height = tiles[idx];
+        if tiles[idx ^ 1] != height {
+            return;
+        }
+        if tiles.iter().all(|&tile| tile == height) {
+            *self = Self::Uniform(height);
+        }
+    }
+
     /// Схлопывает чанк в `Uniform`, если все тайлы сравнялись.
-    /// Вызывается редко: после генерации и правок рельефа.
+    /// Вызывается редко: после генерации и правок рельефа (в т.ч. тестами).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn try_compress(&mut self) {
         let Self::Full(tiles) = self else {
             return;

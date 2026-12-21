@@ -67,12 +67,12 @@ const HARVEST_ROLL_SALT: u64 = 0xC2B2_AE3D_27D4_EB4F;
 /// Ум существа по id (мутабельно). `None` — существа нет или оно
 /// неразумное (волк): действия с инвентарём ему недоступны.
 fn mind_mut(world: &mut World, actor: u64) -> Option<&mut HumanMind> {
-    world.entities.get_mut(actor)?.mind.as_mut()
+    world.entities.get_mut(actor)?.mind.as_deref_mut()
 }
 
 /// Ум существа по id (только чтение).
 pub fn mind(world: &World, actor: u64) -> Option<&HumanMind> {
-    world.entities.get(actor)?.mind.as_ref()
+    world.entities.get(actor)?.mind.as_deref()
 }
 
 /// Предмет в выбранном слоте хотбара существа.
@@ -515,13 +515,14 @@ fn chop_tree(world: &mut World, actor: u64, pos: TilePos, obj: WorldObject, tick
     m.attack_ready_tick = tick + TREE_CHOP_COOLDOWN_TICKS;
 
     // Счёт непрерывен, пока удары идут с паузой не больше лимита.
-    let hits = match world.tree_chops.get(&pos) {
+    let key = super::world::PackedTilePos::from_tile(pos);
+    let hits = match world.tree_chops.get(&key) {
         Some(chop) if tick - chop.last_tick <= TREE_CHOP_RESET_TICKS => chop.hits + 1,
         _ => 1,
     };
     if hits < TREE_CHOP_HITS {
         world.tree_chops.insert(
-            pos,
+            key,
             super::world::TreeChop {
                 hits,
                 last_tick: tick,
@@ -529,7 +530,7 @@ fn chop_tree(world: &mut World, actor: u64, pos: TilePos, obj: WorldObject, tick
         );
         return false;
     }
-    world.tree_chops.remove(&pos);
+    world.tree_chops.remove(&key);
 
     // Дерево падает: брёвна (и оставшиеся плоды яблони) летят на землю.
     let center = WorldPos::of_tile_center(pos);
@@ -805,7 +806,8 @@ pub fn break_building(world: &mut World, actor: u64, pos: TilePos, tick: u64) ->
     }
 
     // Непрерывность зажатия: накопленное живёт, пока удары идут подряд.
-    let progress = match world.building_breaks.get_mut(&pos) {
+    let key = super::world::PackedTilePos::from_tile(pos);
+    let progress = match world.building_breaks.get_mut(&key) {
         Some(break_state) if tick - break_state.last_tick <= BUILDING_BREAK_RESET_TICKS => {
             break_state.progress as u64 + (tick - break_state.last_tick)
         }
@@ -813,7 +815,7 @@ pub fn break_building(world: &mut World, actor: u64, pos: TilePos, tick: u64) ->
     };
     if progress < BUILDING_BREAK_TICKS {
         world.building_breaks.insert(
-            pos,
+            key,
             super::world::BuildingBreak {
                 progress: progress.min(u16::MAX as u64) as u16,
                 last_tick: tick,
@@ -821,7 +823,7 @@ pub fn break_building(world: &mut World, actor: u64, pos: TilePos, tick: u64) ->
         );
         return false;
     }
-    world.building_breaks.remove(&pos);
+    world.building_breaks.remove(&key);
 
     // Дроп: цена постройки (если задана) и содержимое контейнера.
     // Стеки снимаются до удаления объекта: контейнер исчезает вместе с ним.
@@ -902,7 +904,7 @@ pub fn enter_hut(world: &mut World, actor: u64, pos: TilePos, stay_ticks: u64) -
     entity.target = center;
     entity.stuck_ticks = 0;
     if let Some(mind) = entity.mind.as_mut() {
-        mind.known_hut = Some(pos);
+        mind.known_hut = Some(super::world::PackedTilePos::from_tile(pos));
     }
     true
 }
@@ -1008,8 +1010,7 @@ pub fn throw_items(world: &mut World, from: WorldPos, stack: ItemStack, target: 
 
 /// Лежит ли тайл внутри мира.
 fn in_bounds(world: &World, pos: TilePos) -> bool {
-    let size = world.size.tiles() as i32;
-    pos.x >= 0 && pos.y >= 0 && pos.x < size && pos.y < size
+    world.contains_tile(pos)
 }
 
 /// RNG уборки урожая: зависит от seed мира, существа, тайла и тика, поэтому

@@ -329,7 +329,7 @@ fn tick_world(
     }
     if let Some(world) = state.world.as_mut() {
         for pos in world.render_dirty.drain(..) {
-            dirty.decor(pos);
+            dirty.decor(pos.unpack());
         }
     }
     state.dirty_tiles = dirty;
@@ -384,7 +384,7 @@ pub(crate) fn apply_commands(
     }
     if let Some(world) = state.world.as_mut() {
         for pos in world.render_dirty.drain(..) {
-            dirty.decor(pos);
+            dirty.decor(pos.unpack());
         }
     }
     state.dirty_tiles = dirty;

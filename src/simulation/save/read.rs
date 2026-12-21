@@ -4,7 +4,7 @@
 //! записи проверяются здесь. Разделы формата — в doc-комментарии
 //! `save/mod.rs`.
 
-use crate::simulation::chunk::{TerrainTiles, CHUNK_TILES};
+use crate::simulation::chunk::{ChunkExtras, SparseLayer, TerrainTiles, CHUNK_TILES};
 use crate::simulation::climate::build_climate_maps;
 use crate::simulation::heightmap::Heightmap;
 use crate::simulation::entities::{EntityKind, EntityState, EntityStore, Facing, Gender, HumanMind, SimEntity};
@@ -98,14 +98,21 @@ pub fn load_game(bytes: &[u8]) -> Result<SavedGame, SaveError> {
         // Контейнер существует только у тайла станции и по размеру совпадает
         // с ёмкостью её вида; разъехавшиеся слои — повреждение.
         validate_container_layer(&objects, &containers)?;
+        let extras = if items.is_empty() && crops.is_empty() && containers.is_empty() {
+            None
+        } else {
+            Some(Box::new(ChunkExtras {
+                items,
+                crops,
+                containers,
+            }))
+        };
         chunks.push(crate::simulation::chunk::Chunk {
             terrain,
             heights,
-            resources: crate::simulation::chunk::SparseLayer::from_map(resources),
-            objects: crate::simulation::chunk::SparseLayer::from_map(objects),
-            items: crate::simulation::chunk::SparseLayer::from_map(items),
-            crops: crate::simulation::chunk::SparseLayer::from_map(crops),
-            containers: crate::simulation::chunk::SparseLayer::from_map(containers),
+            resources,
+            objects,
+            extras,
         });
     }
 
@@ -172,7 +179,7 @@ pub fn load_game(bytes: &[u8]) -> Result<SavedGame, SaveError> {
         let far_tick = r.read_u64()?;
         let id = r.read_u64()?;
         let kind = read_task_kind(&mut r, chunks_per_side)?;
-        far.push((far_tick, id, Task { id, kind }));
+        far.push((far_tick, Task { id, kind }));
     }
 
     // Лишние данные в конце файла считаются повреждением.
@@ -259,25 +266,28 @@ fn read_heightmap(r: &mut Reader<'_>) -> Result<Heightmap, SaveError> {
 fn read_sparse_u16(
     r: &mut Reader<'_>,
     kind: fn(u8) -> Option<ResourceKind>,
-) -> Result<std::collections::HashMap<u8, crate::simulation::chunk::ResourceDeposit>, SaveError> {
+) -> Result<SparseLayer<crate::simulation::chunk::ResourceDeposit>, SaveError> {
     let count = r.read_u16()? as usize;
-    let mut map = std::collections::HashMap::with_capacity(count);
+    let mut entries = Vec::with_capacity(count);
+    let mut seen = [false; 256];
     for _ in 0..count {
         let idx = r.read_u8()?;
         let kind = kind(r.read_u8()?).ok_or(SaveError::BadData("вид ресурса"))?;
         let amount = r.read_u16()?;
-        if map.insert(idx, crate::simulation::chunk::ResourceDeposit { kind, amount }).is_some() {
+        if std::mem::replace(&mut seen[idx as usize], true) {
             return Err(SaveError::BadData("дубликат индекса ресурса"));
         }
+        entries.push((idx, crate::simulation::chunk::ResourceDeposit { kind, amount }));
     }
-    Ok(map)
+    Ok(SparseLayer::from_entries(entries))
 }
 /// Читает разреженный слой объектов.
 fn read_sparse_objects(
     r: &mut Reader<'_>,
-) -> Result<std::collections::HashMap<u8, WorldObject>, SaveError> {
+) -> Result<SparseLayer<WorldObject>, SaveError> {
     let count = r.read_u16()? as usize;
-    let mut map = std::collections::HashMap::with_capacity(count);
+    let mut entries = Vec::with_capacity(count);
+    let mut seen = [false; 256];
     for _ in 0..count {
         let idx = r.read_u8()?;
         let kind = ObjectKind::from_discriminant(r.read_u8()?)
@@ -285,11 +295,12 @@ fn read_sparse_objects(
         let stage = ObjectStage::from_discriminant(r.read_u8()?)
             .ok_or(SaveError::BadData("стадия объекта"))?;
         let charge = r.read_u16()?;
-        if map.insert(idx, WorldObject { kind, stage, charge }).is_some() {
+        if std::mem::replace(&mut seen[idx as usize], true) {
             return Err(SaveError::BadData("дубликат индекса объекта"));
         }
+        entries.push((idx, WorldObject { kind, stage, charge }));
     }
-    Ok(map)
+    Ok(SparseLayer::from_entries(entries))
 }
 /// Читает стек: байт вида (бит `0x80` — есть тег), при теге байт
 /// дискриминанта культуры, затем `count u32`. Проверяет вид и предел стака.
@@ -313,17 +324,19 @@ fn read_stack(r: &mut Reader<'_>, error: &'static str) -> Result<ItemStack, Save
 /// Читает разреженный слой предметов на земле.
 fn read_sparse_items(
     r: &mut Reader<'_>,
-) -> Result<std::collections::HashMap<u8, ItemStack>, SaveError> {
+) -> Result<SparseLayer<ItemStack>, SaveError> {
     let count = r.read_u16()? as usize;
-    let mut map = std::collections::HashMap::with_capacity(count);
+    let mut entries = Vec::with_capacity(count);
+    let mut seen = [false; 256];
     for _ in 0..count {
         let idx = r.read_u8()?;
         let stack = read_stack(r, "пустой стек предметов")?;
-        if map.insert(idx, stack).is_some() {
+        if std::mem::replace(&mut seen[idx as usize], true) {
             return Err(SaveError::BadData("дубликат индекса предмета"));
         }
+        entries.push((idx, stack));
     }
-    Ok(map)
+    Ok(SparseLayer::from_entries(entries))
 }
 /// Читает существ мира. Проверяет стабильные виды, порядок id и HP:
 /// повреждённый файл не должен создать бессмертного или отрицательного волка.
@@ -476,7 +489,7 @@ fn read_entity(r: &mut Reader<'_>) -> Result<SimEntity, SaveError> {
         target: WorldPos { x: target_x, y: target_y },
         stuck_ticks,
         land_search_failed_at,
-        mind,
+        mind: mind.map(Box::new),
         // Кулдаун укуса и обида — transient: мир после загрузки жил дальше.
         next_bite_tick: 0,
         provoked_by: None,
@@ -533,7 +546,10 @@ fn read_mind(r: &mut Reader<'_>) -> Result<Option<HumanMind>, SaveError> {
     } else {
         let x = r.read_u32()? as i32;
         let y = r.read_u32()? as i32;
-        Some(crate::simulation::TilePos { x, y })
+        Some(
+            crate::simulation::PackedTilePos::new(crate::simulation::TilePos { x, y })
+                .ok_or(SaveError::BadData("склад вне диапазона координат"))?,
+        )
     };
     Ok(Some(mind))
 }
@@ -658,9 +674,10 @@ fn read_slots<const N: usize>(
 /// Читает разреженный слой культур; стадия не может превышать последнюю.
 fn read_sparse_crops(
     r: &mut Reader<'_>,
-) -> Result<std::collections::HashMap<u8, crate::simulation::crops::Crop>, SaveError> {
+) -> Result<SparseLayer<crate::simulation::crops::Crop>, SaveError> {
     let count = r.read_u16()? as usize;
-    let mut map = std::collections::HashMap::with_capacity(count);
+    let mut entries = Vec::with_capacity(count);
+    let mut seen = [false; 256];
     for _ in 0..count {
         let idx = r.read_u8()?;
         let kind = crate::simulation::crops::CropKind::from_discriminant(r.read_u8()?)
@@ -669,19 +686,21 @@ fn read_sparse_crops(
         if stage as usize >= kind.stage_count() {
             return Err(SaveError::BadData("стадия культуры"));
         }
-        if map.insert(idx, crate::simulation::crops::Crop { kind, stage }).is_some() {
+        if std::mem::replace(&mut seen[idx as usize], true) {
             return Err(SaveError::BadData("дубликат индекса культуры"));
         }
+        entries.push((idx, crate::simulation::crops::Crop { kind, stage }));
     }
-    Ok(map)
+    Ok(SparseLayer::from_entries(entries))
 }
 /// Читает разреженный слой контейнеров станций: ёмкость — по виду станции,
 /// стеки — в пределах стаков, сроки — конечные неотрицательные.
 fn read_sparse_containers(
     r: &mut Reader<'_>,
-) -> Result<std::collections::HashMap<u8, crate::simulation::containers::Container>, SaveError> {
+) -> Result<SparseLayer<crate::simulation::containers::Container>, SaveError> {
     let count = r.read_u16()? as usize;
-    let mut map = std::collections::HashMap::with_capacity(count);
+    let mut entries = Vec::with_capacity(count);
+    let mut seen = [false; 256];
     for _ in 0..count {
         let idx = r.read_u8()?;
         let _reserved = r.read_u8()?;
@@ -714,22 +733,20 @@ fn read_sparse_containers(
                 _ => return Err(SaveError::BadData("тег слота контейнера")),
             }
         }
-        if map
-            .insert(
-                idx,
-                crate::simulation::containers::Container {
-                    slots,
-                    cook_finish_tick,
-                    burn_out_tick,
-                    burning_fuel,
-                },
-            )
-            .is_some()
-        {
+        if std::mem::replace(&mut seen[idx as usize], true) {
             return Err(SaveError::BadData("дубликат индекса контейнера"));
         }
+        entries.push((
+            idx,
+            crate::simulation::containers::Container {
+                slots,
+                cook_finish_tick,
+                burn_out_tick,
+                burning_fuel,
+            },
+        ));
     }
-    Ok(map)
+    Ok(SparseLayer::from_entries(entries))
 }
 
 // ---------- Item-сущности дропа ----------

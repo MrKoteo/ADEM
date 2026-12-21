@@ -46,7 +46,7 @@ fn campfire_build_founds_settlement() {
     assert!(settlement.shared_knowledge.is_empty());
     // Постройка обязана попасть в очередь рендера: иначе ИИ-костёр не
     // появится на экране и не даст света.
-    assert!(world.render_dirty.contains(&fire));
+    assert!(world.render_dirty.contains(&crate::simulation::PackedTilePos::from_tile(fire)));
 
     // Индекс объектов видит постройку без скана чанков.
     assert_eq!(
@@ -66,7 +66,7 @@ fn object_index_tracks_changes() {
     world.set_object(pos, None);
     assert_eq!(world.nearest_object(pos, 4, ObjectKind::Bush, |_| true), None);
     assert!(
-        world.render_dirty.contains(&pos),
+        world.render_dirty.contains(&crate::simulation::PackedTilePos::from_tile(pos)),
         "удаление куста ИИ должно обновить декор"
     );
 }

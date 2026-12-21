@@ -493,13 +493,17 @@ pub fn apply_station_tick(
 /// Контейнер станции, если есть.
 pub fn container_at(world: &World, pos: TilePos) -> Option<&Container> {
     let (chunk, idx) = split_tile(pos);
-    world.chunk(chunk).containers.get(&idx)
+    world.chunk(chunk).extras()?.containers.get(&idx)
 }
 
 /// Мутабельный контейнер станции, если есть.
 pub fn container_at_mut(world: &mut World, pos: TilePos) -> Option<&mut Container> {
     let (chunk, idx) = split_tile(pos);
-    world.chunk_mut(chunk).containers.get_mut(&idx)
+    world
+        .chunk_mut(chunk)
+        .extras_mut_if_present()?
+        .containers
+        .get_mut(&idx)
 }
 
 /// Включает рабочий цикл станции: поджиг после ручного изменения слотов

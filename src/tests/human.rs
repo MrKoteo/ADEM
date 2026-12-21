@@ -650,14 +650,15 @@ fn human_chops_pine_with_axe() {
     mind_mut(&mut world, id).inventory.add(ItemKind::AxePrimal, 1);
 
     // Первый удар только начинает рубку.
+    let key = crate::simulation::PackedTilePos::from_tile(pos);
     assert!(!actions::interact(&mut world, id, pos, 0));
-    assert_eq!(world.tree_chops[&pos].hits, 1);
+    assert_eq!(world.tree_chops[&key].hits, 1);
     assert!(world.object_at(pos).is_some());
 
     // Удар раньше кулдауна отклоняется и прогресс не меняет.
     assert!(!actions::interact(&mut world, id, pos, 29));
-    assert_eq!(world.tree_chops[&pos].hits, 1);
-    assert_eq!(world.tree_chops[&pos].last_tick, 0);
+    assert_eq!(world.tree_chops[&key].hits, 1);
+    assert_eq!(world.tree_chops[&key].last_tick, 0);
 
     assert!(!actions::interact(&mut world, id, pos, 30));
     assert!(!actions::interact(&mut world, id, pos, 60));
@@ -666,7 +667,7 @@ fn human_chops_pine_with_axe() {
     // Четвёртый удар — дерево падает и отдаёт брёвна.
     assert!(actions::interact(&mut world, id, pos, 90));
     assert!(world.object_at(pos).is_none());
-    assert!(!world.tree_chops.contains_key(&pos), "прогресс рубки снят");
+    assert!(!world.tree_chops.contains_key(&key), "прогресс рубки снят");
     let logs: u32 = world
         .item_entities
         .items
@@ -733,11 +734,12 @@ fn chop_progress_resets_after_pause() {
     assert!(!actions::interact(&mut world, id, pos, 0));
     assert!(!actions::interact(&mut world, id, pos, 30));
     assert!(!actions::interact(&mut world, id, pos, 60));
-    assert_eq!(world.tree_chops[&pos].hits, 3);
+    let key = crate::simulation::PackedTilePos::from_tile(pos);
+    assert_eq!(world.tree_chops[&key].hits, 3);
 
     // 200 тиков спустя прогресс начинается заново.
     assert!(!actions::interact(&mut world, id, pos, 200));
-    assert_eq!(world.tree_chops[&pos].hits, 1);
+    assert_eq!(world.tree_chops[&key].hits, 1);
     assert!(world.object_at(pos).is_some());
 }
 

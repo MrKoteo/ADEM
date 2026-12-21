@@ -1,6 +1,7 @@
 //! Мир: размер, чанки со слоями, доступ к тайлам и объектам.
 
 use std::collections::HashMap;
+use std::num::NonZeroU32;
 
 use super::chunk::{Chunk, ResourceDeposit, TerrainTiles, CHUNK_SIZE};
 use super::climate::{build_climate_maps, ClimateMap, MoistureMap};
@@ -62,6 +63,44 @@ pub struct TilePos {
     pub y: i32,
 }
 
+/// Компактная позиция тайла для хранения в коллекциях и полях-памяти:
+/// два 16-битных беззнаковых координатных поля в `u32`. Внутреннее значение
+/// ненулевое (`raw + 1`), поэтому `Option<PackedTilePos>` тоже занимает 4 байта.
+/// Поддерживает координаты 0..=65534 по каждой оси (и 65535, если вторая
+/// координата не 65535); миры проекта укладываются в этот предел.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct PackedTilePos(NonZeroU32);
+
+impl PackedTilePos {
+    #[inline]
+    pub fn new(pos: TilePos) -> Option<Self> {
+        let x = u16::try_from(pos.x).ok()?;
+        let y = u16::try_from(pos.y).ok()?;
+        let raw = (x as u32) | ((y as u32) << 16);
+        NonZeroU32::new(raw.wrapping_add(1)).map(Self)
+    }
+
+    #[inline]
+    pub fn from_tile(pos: TilePos) -> Self {
+        Self::new(pos).expect("координата тайла вне диапазона PackedTilePos")
+    }
+
+    #[inline]
+    pub const fn unpack(self) -> TilePos {
+        let raw = self.0.get() - 1;
+        TilePos {
+            x: (raw & 0xFFFF) as i32,
+            y: (raw >> 16) as i32,
+        }
+    }
+}
+
+impl From<PackedTilePos> for TilePos {
+    fn from(pos: PackedTilePos) -> Self {
+        pos.unpack()
+    }
+}
+
 /// Позиция чанка (в чанках).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct ChunkPos {
@@ -93,11 +132,18 @@ impl WorldPos {
         }
     }
 
-    /// Расстояние до другой позиции, тайлов.
-    pub fn dist(self, other: Self) -> f32 {
+    /// Квадрат расстояния до другой позиции, тайлов². Годится для сравнения
+    /// с радиусом без `sqrt`.
+    #[inline]
+    pub fn dist_squared(self, other: Self) -> f32 {
         let dx = self.x - other.x;
         let dy = self.y - other.y;
-        (dx * dx + dy * dy).sqrt()
+        dx * dx + dy * dy
+    }
+
+    /// Расстояние до другой позиции, тайлов.
+    pub fn dist(self, other: Self) -> f32 {
+        self.dist_squared(other).sqrt()
     }
 }
 
@@ -131,13 +177,13 @@ pub struct World {
     pub item_entities: ItemEntities,
     /// Прогресс ломания построек (транзиент, в сейв не пишется): тики
     /// непрерывного зажатия ЛКМ по постройке. Ключ — тайл постройки.
-    pub building_breaks: HashMap<TilePos, BuildingBreak>,
+    pub building_breaks: HashMap<PackedTilePos, BuildingBreak>,
     /// Жители своих домов.
     pub hut_claims: HashMap<TilePos, HutClaim>,
     /// Прогресс рубки деревьев (транзиент, в сейв не пишется): число
     /// принятых ударов топором по тайлу и тик последнего удара. Ключ —
     /// тайл дерева; дерево падает с `TREE_CHOP_HITS`-го удара.
-    pub tree_chops: HashMap<TilePos, TreeChop>,
+    pub tree_chops: HashMap<PackedTilePos, TreeChop>,
     /// Переиспользуемые буферы поведения фауны (снимки, пространственные
     /// сетки): не сохраняются и не влияют на детерминизм.
     pub(crate) fauna_scratch: FaunaScratch,
@@ -162,7 +208,7 @@ pub struct World {
     pub(crate) object_index: ObjectIndex,
     /// Тайлы, где симуляция изменила объект (ИИ построил/сломал).
     /// Transient: app переносит их в `DirtyTiles::decor`.
-    pub render_dirty: Vec<TilePos>,
+    pub render_dirty: Vec<PackedTilePos>,
 }
 
 /// Накопленный прогресс ломания постройки (simulation/actions.rs).
@@ -220,17 +266,19 @@ impl World {
     }
 
     /// Оценка расхода ОЗУ миром в байтах (для F3-панели): чанки с рельефом,
-    /// высотами и разреженными слоями, существа, снаряды, планировщик. Приближение
-    /// без учёта аллокатора: ёмкости × размер записи, hashbrown с запасом
-    /// на байт управления и загрузку 7/8. Итог делить на байты/тайл —
-    /// основной показатель бюджета памяти (ARCHITECTURE 3.1).
+    /// высотами и разреженными слоями, существа, снаряды, буферы, индекс
+    /// объектов. Приближение без учёта аллокатора: ёмкости × размер записи,
+    /// hashbrown с запасом на байт управления и загрузку 7/8. Итог делить
+    /// на байты/тайл — основной показатель бюджета памяти (ARCHITECTURE 3.1).
     pub fn memory_bytes(&self) -> u64 {
         const fn size_of<T>() -> u64 {
             std::mem::size_of::<T>() as u64
         }
-        // Оценка разреженного слоя: (ключ, значение) + байт управления, ×8/7.
-        const fn map_bytes<K, V>(len: usize) -> u64 {
-            (len as u64) * (size_of::<(K, V)>() + 2) * 8 / 7
+        fn vec_bytes<T>(values: &Vec<T>) -> u64 {
+            (values.capacity() as u64) * size_of::<T>()
+        }
+        fn map_bytes<K, V>(map: &HashMap<K, V>) -> u64 {
+            (map.capacity() as u64) * (size_of::<(K, V)>() + 1) * 8 / 7
         }
 
         let mut bytes = (self.chunks.capacity() as u64) * size_of::<Chunk>();
@@ -240,22 +288,33 @@ impl World {
                 bytes += 256 * size_of::<TileType>();
             }
             bytes += chunk.heights.memory_bytes();
-            bytes += map_bytes::<u8, ResourceDeposit>(chunk.resources.len());
-            bytes += map_bytes::<u8, WorldObject>(chunk.objects.len());
-            bytes += map_bytes::<u8, ItemStack>(chunk.items.len());
-            bytes += map_bytes::<u8, Crop>(chunk.crops.len());
-            bytes += map_bytes::<u8, Container>(chunk.containers.len());
+            bytes += chunk.resources.memory_bytes();
+            bytes += chunk.objects.memory_bytes();
+            if let Some(extras) = chunk.extras() {
+                bytes += extras.memory_bytes();
+            }
         }
-        bytes += (self.entities.len() as u64) * size_of::<super::entities::SimEntity>();
-        bytes += (self.projectiles.capacity() as u64) * size_of::<Projectile>();
-        bytes += (self.stuck_spears.capacity() as u64) * size_of::<StuckSpear>();
-        bytes += (self.item_entities.len() as u64) * size_of::<ItemEntity>();
-        bytes += map_bytes::<TilePos, BuildingBreak>(self.building_breaks.len());
-        bytes += map_bytes::<TilePos, HutClaim>(self.hut_claims.len());
-        bytes += map_bytes::<TilePos, TreeChop>(self.tree_chops.len());
+        bytes += self.entities.memory_bytes();
+        bytes += vec_bytes(&self.projectiles);
+        bytes += vec_bytes(&self.stuck_spears);
+        bytes += self.item_entities.memory_bytes();
+        bytes += map_bytes(&self.building_breaks);
+        bytes += map_bytes(&self.hut_claims);
+        bytes += map_bytes(&self.tree_chops);
         bytes += self.settlements.memory_bytes();
         bytes += self.climate.memory_bytes();
         bytes += self.moisture.memory_bytes();
+        bytes += (self.render_dirty.capacity() as u64) * size_of::<PackedTilePos>();
+        bytes += self.object_index.memory_bytes();
+        bytes += self.fauna_scratch.memory_bytes();
+        bytes += (self.entity_scratch.dead.capacity() as u64) * size_of::<u64>();
+        bytes += self.land_scratch.memory_bytes();
+        bytes += self.item_scratch.memory_bytes();
+        bytes += (self.ai_scratch.human_ids.capacity() as u64) * size_of::<u64>();
+        bytes += (self.ai_scratch.positions.capacity() as u64) * size_of::<(u64, WorldPos)>();
+        bytes += (self.ai_scratch.provoked.capacity() as u64) * size_of::<u64>();
+        bytes += (self.ai_scratch.killed.capacity() as u64) * size_of::<u64>();
+        bytes += (self.ai_scratch.study_requests.capacity() as u64) * size_of::<(u64, u64, u16)>();
         bytes
     }
 
@@ -324,15 +383,26 @@ impl World {
     /// Меняет рельеф тайла.
     pub fn set_terrain(&mut self, pos: TilePos, kind: TileType) {
         let (cpos, idx) = split_tile_pos(pos);
-        self.chunk_mut(cpos).terrain.set(idx as usize, kind);
+        let terrain = &mut self.chunk_mut(cpos).terrain;
+        if terrain.set(idx as usize, kind) {
+            // Правка могла выровнять весь чанк: дешёвая проверка соседа
+            // отсекает почти все случаи до полного прохода.
+            terrain.try_compress_after_set(idx as usize);
+        }
+    }
+
+    /// Позиция внутри границ мира (координаты неотрицательны и меньше стороны).
+    #[inline]
+    pub fn contains_tile(&self, pos: TilePos) -> bool {
+        let side = self.size.tiles();
+        (pos.x as u32) < side && (pos.y as u32) < side
     }
 
     /// Точная высота тайла (0..255). `None` — позиция вне мира.
     /// Высоты хранятся слоем чанка и не зависят от вида рельефа.
     #[inline]
     pub fn height(&self, pos: TilePos) -> Option<u8> {
-        let side = self.size.tiles() as i32;
-        if pos.x < 0 || pos.y < 0 || pos.x >= side || pos.y >= side {
+        if !self.contains_tile(pos) {
             return None;
         }
         let (cpos, idx) = split_tile_pos(pos);
@@ -356,17 +426,16 @@ impl World {
     /// Записывает высоту тайла. Возвращает `true`, если значение изменилось.
     /// Смена высоты не меняет вид рельефа: это независимые слои.
     pub fn set_height(&mut self, pos: TilePos, height: u8) -> bool {
-        let side = self.size.tiles() as i32;
-        if pos.x < 0 || pos.y < 0 || pos.x >= side || pos.y >= side {
+        if !self.contains_tile(pos) {
             return false;
         }
         let (cpos, idx) = split_tile_pos(pos);
         let heights = &mut self.chunk_mut(cpos).heights;
         let changed = heights.set(idx as usize, height);
         if changed {
-            // Правка могла выровнять весь чанк: схлопываем в Uniform сразу,
-            // чтобы слой не оставался плотным после кисти высот.
-            heights.try_compress();
+            // Правка могла выровнять весь чанк: соседняя предпроверка
+            // избегает прохода по 256 тайлам почти во всех случаях.
+            heights.try_compress_after_set(idx as usize);
         }
         changed
     }
@@ -379,6 +448,7 @@ impl World {
         let chunk = self.chunk_mut(cpos);
         if kind == ResourceKind::None || amount == 0 {
             chunk.resources.remove(&idx);
+            chunk.resources.release_if_empty();
         } else {
             chunk.resources.insert(idx, ResourceDeposit { kind, amount });
         }
@@ -387,56 +457,62 @@ impl World {
     /// Ставит объект на тайл или убирает его (один объект на тайл:
     /// повторная запись перезаписывает).
     pub fn set_object(&mut self, pos: TilePos, obj: Option<WorldObject>) {
-        let old = self.object_at(pos).copied();
+        let (cpos, idx) = split_tile_pos(pos);
+        let old = self.chunk(cpos).objects.get(&idx).copied();
         if old == obj {
             return;
         }
-        if let Some(old) = old {
-            self.object_index.remove(pos, old.kind);
-            if old.kind == ObjectKind::Building(BuildingKind::Hut)
-                && let Some(claim) = self.hut_claims.remove(&pos)
-            {
-                // Шалаш снесён/разрушен: жильцы теряют дом и на ближайшем
-                // обдумывании ищут новый.
-                for id in claim.residents.into_iter().filter(|&id| id != 0) {
-                    let Some(mind) = self
-                        .entities
-                        .get_mut(id)
-                        .and_then(|entity| entity.mind.as_mut())
-                    else {
-                        continue;
-                    };
-                    if mind.known_hut == Some(pos) {
-                        mind.known_hut = None;
-                    }
-                    if mind.goal == Some(HumanGoal::Hut(pos)) {
-                        mind.goal = None;
-                    }
-                    mind.next_think_tick = 0;
+        let old_kind = old.map(|o| o.kind);
+        let new_kind = obj.map(|o| o.kind);
+        if old_kind != new_kind {
+            if let Some(kind) = old_kind {
+                self.object_index.remove(pos, kind);
+                if kind == ObjectKind::Building(BuildingKind::Hut) {
+                    self.release_hut_residents(pos);
                 }
             }
-        }
-        let (cpos, idx) = split_tile_pos(pos);
-        let mut inserted = None;
-        {
-            let chunk = self.chunk_mut(cpos);
-            match obj {
-                Some(obj) => {
-                    chunk.objects.insert(idx, obj);
-                    inserted = Some(obj.kind);
-                }
-                None => {
-                    chunk.objects.remove(&idx);
-                }
+            if let Some(kind) = new_kind {
+                self.object_index.insert(pos, kind);
             }
         }
-        if let Some(kind) = inserted {
-            self.object_index.insert(pos, kind);
+        let chunk = self.chunk_mut(cpos);
+        match obj {
+            Some(obj) => {
+                chunk.objects.insert(idx, obj);
+            }
+            None => {
+                chunk.objects.remove(&idx);
+                chunk.objects.release_if_empty();
+            }
         }
         // Любое изменение объекта (сбор куста/камня, рост, постройка,
         // снос) должно обновить декор и точечный свет. Раньше это делали
         // только команды игрока, из-за чего ИИ-сбор не обновлял картинку.
-        self.render_dirty.push(pos);
+        self.render_dirty.push(PackedTilePos::from_tile(pos));
+    }
+
+    /// Шалаш снесён/разрушен: жильцы теряют дом и на ближайшем
+    /// обдумывании ищут новый.
+    fn release_hut_residents(&mut self, pos: TilePos) {
+        let Some(claim) = self.hut_claims.remove(&pos) else {
+            return;
+        };
+        for id in claim.residents.into_iter().filter(|&id| id != 0) {
+            let Some(mind) = self
+                .entities
+                .get_mut(id)
+                .and_then(|entity| entity.mind.as_mut())
+            else {
+                continue;
+            };
+            if mind.known_hut.is_some_and(|hut| hut.unpack() == pos) {
+                mind.known_hut = None;
+            }
+            if mind.goal == Some(HumanGoal::Hut(pos)) {
+                mind.goal = None;
+            }
+            mind.next_think_tick = 0;
+        }
     }
 
     /// Перестраивает индекс объектов одним проходом по чанкам. Нужен после
@@ -480,10 +556,13 @@ impl World {
         let chunk = self.chunk_mut(cpos);
         match stack {
             Some(s) => {
-                chunk.items.insert(idx, s);
+                chunk.extras_mut().items.insert(idx, s);
             }
             None => {
-                chunk.items.remove(&idx);
+                if let Some(extras) = chunk.extras_mut_if_present() {
+                    extras.items.remove(&idx);
+                }
+                chunk.prune_extras();
             }
         }
     }
@@ -491,13 +570,13 @@ impl World {
     /// Предмет на тайле, если есть.
     pub fn item_at(&self, pos: TilePos) -> Option<&ItemStack> {
         let (cpos, idx) = split_tile_pos(pos);
-        self.chunk(cpos).items.get(&idx)
+        self.chunk(cpos).extras()?.items.get(&idx)
     }
 
     /// Культура на тайле, если есть.
     pub fn crop_at(&self, pos: TilePos) -> Option<&Crop> {
         let (cpos, idx) = split_tile_pos(pos);
-        self.chunk(cpos).crops.get(&idx)
+        self.chunk(cpos).extras()?.crops.get(&idx)
     }
 
     /// Ставит культуру на тайл или убирает её (одна культура на тайл).
@@ -506,10 +585,13 @@ impl World {
         let chunk = self.chunk_mut(cpos);
         match crop {
             Some(crop) => {
-                chunk.crops.insert(idx, crop);
+                chunk.extras_mut().crops.insert(idx, crop);
             }
             None => {
-                chunk.crops.remove(&idx);
+                if let Some(extras) = chunk.extras_mut_if_present() {
+                    extras.crops.remove(&idx);
+                }
+                chunk.prune_extras();
             }
         }
     }
@@ -518,7 +600,7 @@ impl World {
     /// читается UI станций и тестами.
     pub fn container_at(&self, pos: TilePos) -> Option<&Container> {
         let (cpos, idx) = split_tile_pos(pos);
-        self.chunk(cpos).containers.get(&idx)
+        self.chunk(cpos).extras()?.containers.get(&idx)
     }
 
     /// Ставит контейнер станции на тайл или убирает его. Создаётся/удаляется
@@ -528,10 +610,13 @@ impl World {
         let chunk = self.chunk_mut(cpos);
         match container {
             Some(container) => {
-                chunk.containers.insert(idx, container);
+                chunk.extras_mut().containers.insert(idx, container);
             }
             None => {
-                chunk.containers.remove(&idx);
+                if let Some(extras) = chunk.extras_mut_if_present() {
+                    extras.containers.remove(&idx);
+                }
+                chunk.prune_extras();
             }
         }
     }
@@ -539,11 +624,21 @@ impl World {
     /// Ставит объект и синхронно ведёт его контейнер: у станций контейнер
     /// появляется и удаляется вместе с объектом, у прочих объектов его нет.
     pub fn set_object_with_container(&mut self, pos: TilePos, obj: Option<WorldObject>) {
-        let container = obj
-            .filter(|o| super::objects::ObjectKind::is_station(o.kind))
-            .map(|o| Container::new(o.kind));
+        let old_kind = self.object_at(pos).map(|o| o.kind);
+        let new_kind = obj.map(|o| o.kind);
         self.set_object(pos, obj);
-        self.set_container(pos, container);
+        match new_kind.filter(|kind| kind.is_station()) {
+            Some(kind) => {
+                if old_kind != Some(kind) || self.container_at(pos).is_none() {
+                    self.set_container(pos, Some(Container::new(kind)));
+                }
+            }
+            None => {
+                if self.container_at(pos).is_some() {
+                    self.set_container(pos, None);
+                }
+            }
+        }
     }
 
     #[cfg(test)]
@@ -636,35 +731,32 @@ impl HutClaim {
     }
 }
 
+const _: () = assert!(CHUNK_SIZE.is_power_of_two());
+const CHUNK_SHIFT: u32 = CHUNK_SIZE.trailing_zeros();
+const CHUNK_MASK: u32 = CHUNK_SIZE as u32 - 1;
+
 /// Раскладывает мировую позицию тайла на (позиция чанка, линейный индекс в чанке).
-/// CHUNK_SIZE — степень двойки (16), поэтому для неотрицательных координат
-/// (горячий путь: рендер, ИИ, декор) хватает сдвигов и маски; `div_euclid`
-/// остаётся только для отрицательных (луч пикинга за границей мира).
+/// Координаты мира неотрицательны; CHUNK_SIZE — степень двойки (16), поэтому
+/// хватает сдвигов и маски.
+#[inline]
 fn split_tile_pos(pos: TilePos) -> (ChunkPos, u8) {
-    if pos.x >= 0 && pos.y >= 0 {
-        let x = pos.x as u32;
-        let y = pos.y as u32;
-        let mask = CHUNK_SIZE as u32 - 1;
-        let local = ((y & mask) * CHUNK_SIZE as u32 + (x & mask)) as u8;
-        let shift = CHUNK_SIZE.trailing_zeros();
-        return (
-            ChunkPos {
-                x: x >> shift,
-                y: y >> shift,
-            },
-            local,
-        );
-    }
-    let cx = pos.x.div_euclid(CHUNK_SIZE as i32) as u32;
-    let cy = pos.y.div_euclid(CHUNK_SIZE as i32) as u32;
-    let tx = pos.x.rem_euclid(CHUNK_SIZE as i32) as usize;
-    let ty = pos.y.rem_euclid(CHUNK_SIZE as i32) as usize;
-    (ChunkPos { x: cx, y: cy }, (ty * CHUNK_SIZE + tx) as u8)
+    debug_assert!(pos.x >= 0 && pos.y >= 0, "отрицательная координата тайла: {pos:?}");
+    let x = pos.x as u32;
+    let y = pos.y as u32;
+    let local = (((y & CHUNK_MASK) << CHUNK_SHIFT) | (x & CHUNK_MASK)) as u8;
+    (
+        ChunkPos {
+            x: x >> CHUNK_SHIFT,
+            y: y >> CHUNK_SHIFT,
+        },
+        local,
+    )
 }
 
 /// Раскладывает позицию тайла на (чанк, линейный индекс) — публичная
 /// обёртка над внутренним разбиением: задачи планировщика адресуются
-/// парой «чанк + индекс» (simulation/vegetation.rs).
+/// парой «чанк + индекс» (simulation/vegetation.rs). Координаты мира
+/// неотрицательны; для проверки границ есть `World::contains_tile`.
 pub fn split_tile(pos: TilePos) -> (ChunkPos, u8) {
     split_tile_pos(pos)
 }

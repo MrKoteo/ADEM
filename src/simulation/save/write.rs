@@ -53,9 +53,15 @@ pub fn save_game(
         write_heightmap(&mut w, &chunk.heights);
         write_sparse_u16(&mut w, &chunk.resources, |d| (d.kind as u8, d.amount));
         write_sparse_objects(&mut w, &chunk.objects);
-        write_sparse_items(&mut w, &chunk.items);
-        write_sparse_crops(&mut w, &chunk.crops);
-        write_sparse_containers(&mut w, &chunk.containers);
+        if let Some(extras) = chunk.extras() {
+            write_sparse_items(&mut w, &extras.items);
+            write_sparse_crops(&mut w, &extras.crops);
+            write_sparse_containers(&mut w, &extras.containers);
+        } else {
+            write_u16(&mut w, 0);
+            write_u16(&mut w, 0);
+            write_u16(&mut w, 0);
+        }
     }
 
     // Существа.
@@ -119,15 +125,15 @@ pub fn save_game(
         }
     }
     write_u64(&mut w, snap.far.len() as u64);
-    for (tick, id, task) in &snap.far {
+    for (tick, task) in &snap.far {
         write_u64(&mut w, *tick);
-        write_u64(&mut w, *id);
+        write_u64(&mut w, task.id);
         write_task_kind(&mut w, &task.kind);
     }
 
     w
 }
-/// Пишет разреженный слой по возрастанию индексов.
+/// Пишет разреженный слой по возрастанию индексов (слой уже отсортирован).
 fn write_sparse_u16<T, F: Fn(&T) -> (u8, u16)>(
     w: &mut Vec<u8>,
     map: &SparseLayer<T>,
@@ -136,12 +142,8 @@ fn write_sparse_u16<T, F: Fn(&T) -> (u8, u16)>(
     let count = map.len();
     debug_assert!(count <= u16::MAX as usize);
     write_u16(w, count as u16);
-    // Ключей ≤ 256: сортировка списка дешевле обхода всех 256 индексов.
-    let mut indices: Vec<u8> = map.keys().copied().collect();
-    indices.sort_unstable();
-    for idx in indices {
-        let value = map.get(&idx).expect("индекс взят из этого же слоя");
-        w.push(idx);
+    for (idx, value) in map.entries() {
+        w.push(*idx);
         let (kind, amount) = fields(value);
         w.push(kind);
         write_u16(w, amount);
@@ -155,11 +157,8 @@ fn write_sparse_objects(
     let count = map.len();
     debug_assert!(count <= u16::MAX as usize);
     write_u16(w, count as u16);
-    let mut indices: Vec<u8> = map.keys().copied().collect();
-    indices.sort_unstable();
-    for idx in indices {
-        let obj = map.get(&idx).expect("индекс взят из этого же слоя");
-        w.push(idx);
+    for (idx, obj) in map.entries() {
+        w.push(*idx);
         w.push(obj.kind.discriminant());
         w.push(obj.stage as u8);
         write_u16(w, obj.charge);
@@ -170,11 +169,8 @@ fn write_sparse_items(w: &mut Vec<u8>, map: &SparseLayer<ItemStack>) {
     let count = map.len();
     debug_assert!(count <= u16::MAX as usize);
     write_u16(w, count as u16);
-    let mut indices: Vec<u8> = map.keys().copied().collect();
-    indices.sort_unstable();
-    for idx in indices {
-        let stack = map.get(&idx).expect("индекс взят из этого же слоя");
-        w.push(idx);
+    for (idx, stack) in map.entries() {
+        w.push(*idx);
         write_stack_fields(w, *stack);
     }
 }
@@ -204,7 +200,7 @@ fn write_entities(w: &mut Vec<u8>, store: &EntityStore) {
         write_f32(w, entity.target.y);
         write_u16(w, entity.stuck_ticks);
         write_u64(w, entity.land_search_failed_at);
-        write_mind(w, entity.mind.as_ref());
+        write_mind(w, entity.mind.as_deref());
     }
 }
 
@@ -285,6 +281,7 @@ fn write_mind(w: &mut Vec<u8>, mind: Option<&HumanMind>) {
     }
     match m.known_storage {
         Some(tile) => {
+            let tile = tile.unpack();
             w.push(1);
             write_u32(w, tile.x as u32);
             write_u32(w, tile.y as u32);
@@ -322,11 +319,8 @@ fn write_sparse_crops(w: &mut Vec<u8>, map: &SparseLayer<crate::simulation::crop
     let count = map.len();
     debug_assert!(count <= u16::MAX as usize);
     write_u16(w, count as u16);
-    let mut indices: Vec<u8> = map.keys().copied().collect();
-    indices.sort_unstable();
-    for idx in indices {
-        let crop = map.get(&idx).expect("индекс взят из этого же слоя");
-        w.push(idx);
+    for (idx, crop) in map.entries() {
+        w.push(*idx);
         w.push(crop.kind as u8);
         w.push(crop.stage);
     }
@@ -339,11 +333,8 @@ fn write_sparse_containers(
     let count = map.len();
     debug_assert!(count <= u16::MAX as usize);
     write_u16(w, count as u16);
-    let mut indices: Vec<u8> = map.keys().copied().collect();
-    indices.sort_unstable();
-    for idx in indices {
-        let container = map.get(&idx).expect("индекс взят из этого же слоя");
-        w.push(idx);
+    for (idx, container) in map.entries() {
+        w.push(*idx);
         // Вид станции не пишем: он восстановим из слоя объектов, но для
         // независимой проверки валидности слотов пишем явно.
         w.push(0xFF); // резервный тег формата

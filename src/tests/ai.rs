@@ -49,11 +49,12 @@ fn hungry_human_seeks_and_harvests_apples() {
         world.tick_entities(tick, None);
         let entity = world.entities.get(id).unwrap();
         saw_food_goal |= matches!(
-            entity.mind.and_then(|m| m.goal),
+            entity.mind.as_ref().and_then(|m| m.goal),
             Some(HumanGoal::Food(_))
         );
         saw_apples |= entity
             .mind
+            .as_ref()
             .map(|m| m.inventory.count_of(ItemKind::Apple) > 0)
             .unwrap_or(false);
     }
@@ -123,7 +124,7 @@ fn human_studies_knowledge_in_background() {
     let tick = tick + (id % period + period - tick % period) % period;
 
     world.tick_entities(tick, None);
-    let mind = world.entities.get(id).unwrap().mind.unwrap();
+    let mind = world.entities.get(id).unwrap().mind.as_ref().unwrap();
     let studying = mind.studying.expect("человек должен начать изучение");
     assert!(mind.study_finish_tick > tick);
     assert!(!mind.knowledge.has(studying));
@@ -137,7 +138,7 @@ fn human_studies_knowledge_in_background() {
         .unwrap()
         .study_finish_tick = tick;
     world.tick_entities(tick, None);
-    let mind = world.entities.get(id).unwrap().mind.unwrap();
+    let mind = world.entities.get(id).unwrap().mind.as_ref().unwrap();
     assert!(mind.knowledge.has(studying));
     assert_ne!(mind.studying, Some(studying));
 }
@@ -165,7 +166,7 @@ fn humans_share_knowledge_at_campfire() {
     let known = world.knowledge.index_of("stone_knapping").unwrap();
     for id in [first, second] {
         let m = world.entities.get_mut(id).unwrap().mind.as_mut().unwrap();
-        m.known_campfire = Some(fire);
+        m.known_campfire = Some(crate::simulation::PackedTilePos::from_tile(fire));
         m.share_ready_tick = 0;
     }
     world
@@ -187,6 +188,7 @@ fn humans_share_knowledge_at_campfire() {
             .get(second)
             .unwrap()
             .mind
+            .as_ref()
             .unwrap()
             .knowledge
             .has(known),
@@ -214,7 +216,7 @@ fn role_command_changes_social_role() {
     let mut scheduler = crate::simulation::Scheduler::default();
     queue.apply_all(&mut world, None, &mut dirty, &mut scheduler, 0, &CraftBook::default());
     assert_eq!(
-        world.entities.get(id).unwrap().mind.unwrap().social_role,
+        world.entities.get(id).unwrap().mind.as_ref().unwrap().social_role,
         SocialRole::Cook
     );
 }
@@ -257,15 +259,21 @@ fn builder_builds_campfire_and_storage() {
         }
     }
     let fire = campfire.expect("строитель должен поставить костёр");
-    assert_eq!(world.entities.get(id).unwrap().mind.unwrap().known_campfire, Some(fire));
-    assert_eq!(world.entities.get(id).unwrap().mind.unwrap().inventory.count_of(ItemKind::Stick), 4);
+    assert_eq!(
+        world.entities.get(id).unwrap().mind.as_ref().unwrap().known_campfire,
+        Some(crate::simulation::PackedTilePos::from_tile(fire))
+    );
+    assert_eq!(
+        world.entities.get(id).unwrap().mind.as_ref().unwrap().inventory.count_of(ItemKind::Stick),
+        4
+    );
 
     // Дадим материалы на склад и запомненный костёр. Склад должен встать
     // в пределах поселения, а не где угодно.
     {
         let mind = world.entities.get_mut(id).unwrap().mind.as_mut().unwrap();
         mind.inventory.add(ItemKind::Stick, 36);
-        mind.known_campfire = Some(fire);
+        mind.known_campfire = Some(crate::simulation::PackedTilePos::from_tile(fire));
         mind.goal = None;
         mind.next_think_tick = 0;
     }
@@ -285,7 +293,10 @@ fn builder_builds_campfire_and_storage() {
         }
     }
     let storage = storage.expect("строитель должен поставить склад");
-    assert!(world.entities.get(id).unwrap().mind.unwrap().known_storage == Some(storage));
+    assert!(
+        world.entities.get(id).unwrap().mind.as_ref().unwrap().known_storage
+            == Some(crate::simulation::PackedTilePos::from_tile(storage))
+    );
     assert!(
         WorldPos::of_tile_center(storage).dist(WorldPos::of_tile_center(fire)) <= 32.0,
         "склад должен быть в радиусе поселения"
@@ -326,8 +337,8 @@ fn hunter_cook_storage_chain() {
     let fire_control = world.knowledge.index_of("fire_control").unwrap();
     for id in [hunter, cook, eater] {
         let mind = world.entities.get_mut(id).unwrap().mind.as_mut().unwrap();
-        mind.known_campfire = Some(fire);
-        mind.known_storage = Some(storage);
+        mind.known_campfire = Some(crate::simulation::PackedTilePos::from_tile(fire));
+        mind.known_storage = Some(crate::simulation::PackedTilePos::from_tile(storage));
     }
     {
         let mind = world.entities.get_mut(hunter).unwrap().mind.as_mut().unwrap();
@@ -400,7 +411,7 @@ fn human_sleeps_in_hut_at_night() {
     for tick in start..start + 300 {
         world.tick_entities(tick, None);
         saw_hut_goal |= matches!(
-            world.entities.get(id).unwrap().mind.and_then(|m| m.goal),
+            world.entities.get(id).unwrap().mind.as_ref().and_then(|m| m.goal),
             Some(HumanGoal::Hut(_))
         );
     }

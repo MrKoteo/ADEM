@@ -71,7 +71,7 @@ pub use items::{Inventory, ItemKind, ItemStack, ITEM_KIND_COUNT, MISC_SLOTS, Too
 pub use needs::{Need, NeedKind};
 pub use objects::{BuildingKind, ObjectKind, ObjectStage, WorldObject};
 pub use actions::{INTERACT_REACH};
-pub use world::WorldPos;
+pub use world::{PackedTilePos, WorldPos};
 pub use scheduler::{Scheduler, Task, TaskId, TaskKind};
 pub use settlement::{SETTLEMENT_RADIUS_TILES, Settlement, Settlements};
 pub use tile::{ResourceKind, TileType};

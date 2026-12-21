@@ -65,6 +65,10 @@ impl SpatialGrid {
 
     /// Ближайший элемент в радиусе `radius` тайлов.
     pub(crate) fn nearest(&self, pos: WorldPos, radius: f32) -> Option<(u64, WorldPos)> {
+        if radius < 0.0 {
+            return None;
+        }
+        let radius_sq = radius * radius;
         let (min_x, min_y) = self.cell_key(WorldPos {
             x: pos.x - radius,
             y: pos.y - radius,
@@ -81,18 +85,18 @@ impl SpatialGrid {
                 };
                 for &index in cell {
                     let (id, item_pos) = self.items[index as usize];
-                    let distance = item_pos.dist(pos);
-                    if distance > radius {
+                    let distance_sq = item_pos.dist_squared(pos);
+                    if distance_sq > radius_sq {
                         continue;
                     }
-                    let better = best.is_none_or(|(best_distance, best_id, _)| {
-                        distance
-                            .total_cmp(&best_distance)
+                    let better = best.is_none_or(|(best_distance_sq, best_id, _)| {
+                        distance_sq
+                            .total_cmp(&best_distance_sq)
                             .then_with(|| id.cmp(&best_id))
                             .is_lt()
                     });
                     if better {
-                        best = Some((distance, id, item_pos));
+                        best = Some((distance_sq, id, item_pos));
                     }
                 }
             }
@@ -105,5 +109,17 @@ impl SpatialGrid {
             (pos.x / self.cell_size).floor() as i32,
             (pos.y / self.cell_size).floor() as i32,
         )
+    }
+
+    /// Приближённый расход памяти сеткой (для F3-панели).
+    pub(crate) fn memory_bytes(&self) -> u64 {
+        let items = (self.items.capacity() as u64) * std::mem::size_of::<(u64, WorldPos)>() as u64;
+        let cells_map = (self.cells.capacity() as u64) * (std::mem::size_of::<(i32, i32)>() as u64 + std::mem::size_of::<Vec<u32>>() as u64 + 1) * 8 / 7;
+        let cell_items: u64 = self
+            .cells
+            .values()
+            .map(|cell| cell.capacity() as u64 * std::mem::size_of::<u32>() as u64)
+            .sum();
+        items + cells_map + cell_items
     }
 }

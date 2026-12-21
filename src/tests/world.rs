@@ -145,11 +145,16 @@ fn sparse_layer_behaves_like_map() {
     assert_eq!(layer.remove(&3), None);
     assert_eq!(layer.len(), 1);
 
-    let mut visited: Vec<(u8, u16)> = (&layer).into_iter().map(|(k, v)| (*k, *v)).collect();
-    visited.sort_unstable();
+    let visited: Vec<(u8, u16)> = (&layer).into_iter().map(|(k, v)| (*k, *v)).collect();
     assert_eq!(visited, vec![(7, 70)]);
     assert_eq!(layer.keys().copied().collect::<Vec<_>>(), vec![7]);
     assert_eq!(layer.values().copied().collect::<Vec<_>>(), vec![70]);
+
+    // Порядок обхода всегда по возрастанию индекса тайла.
+    layer.insert(2, 20);
+    layer.insert(9, 90);
+    assert_eq!(layer.keys().copied().collect::<Vec<_>>(), vec![2, 7, 9]);
+    assert_eq!(layer.entries().iter().map(|(k, _)| *k).collect::<Vec<_>>(), vec![2, 7, 9]);
 
     layer.retain(|_, value| *value > 100);
     assert!(layer.is_empty());
@@ -163,4 +168,57 @@ fn sparse_layer_behaves_like_map() {
     layer.clear();
     assert!(layer.is_empty());
     assert_eq!(layer.get(&5), None);
+}
+
+/// Редкие слои чанка выделяются одним блоком только при появлении данных
+/// и освобождаются целиком, когда все три слоя опустели.
+#[test]
+fn chunk_extras_lazy_alloc_and_prune() {
+    use crate::simulation::crops::CropKind;
+    use crate::simulation::items::ItemStack;
+    use crate::simulation::world::TilePos;
+
+    let mut world = World::new(WorldSize::new(128), 1);
+    let a = TilePos { x: 3, y: 4 };
+    let b = TilePos { x: 5, y: 6 };
+    let chunk_pos = crate::simulation::split_tile(a).0;
+    assert!(world.chunk(chunk_pos).extras().is_none());
+
+    world.set_item(a, Some(ItemStack::new(crate::simulation::items::ItemKind::Stick, 1)));
+    assert!(world.chunk(chunk_pos).extras().is_some());
+    // Пока есть другой редкий слой, блок extras не пересоздаётся.
+    world.set_crop(b, Some(crate::simulation::crops::Crop::planted(CropKind::Wheat)));
+    world.set_item(a, None);
+    assert!(world.chunk(chunk_pos).extras().is_some());
+    world.set_crop(b, None);
+    assert!(world.chunk(chunk_pos).extras().is_none());
+}
+
+/// Повторная установка той же станции не пересоздаёт контейнер и не теряет
+/// его содержимое.
+#[test]
+fn station_reinstall_preserves_container_contents() {
+    use crate::simulation::containers::Container;
+    use crate::simulation::items::{ItemKind, ItemStack};
+    use crate::simulation::objects::{BuildingKind, ObjectKind, WorldObject};
+    use crate::simulation::world::TilePos;
+
+    let mut world = World::new(WorldSize::new(128), 1);
+    let pos = TilePos { x: 10, y: 10 };
+    let barrel = Some(WorldObject::building(BuildingKind::Barrel));
+    world.set_object_with_container(pos, barrel);
+    world.container_at(pos).expect("контейнер бочки создан");
+    world.set_container(
+        pos,
+        Some({
+            let mut c = Container::new(ObjectKind::Building(BuildingKind::Barrel));
+            c.slots[0] = Some(ItemStack::new(ItemKind::Stick, 7));
+            c
+        }),
+    );
+    world.set_object_with_container(pos, barrel);
+    assert_eq!(
+        world.container_at(pos).and_then(|c| c.get(0)),
+        Some(ItemStack::new(ItemKind::Stick, 7)),
+    );
 }

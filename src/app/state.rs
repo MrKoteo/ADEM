@@ -350,12 +350,12 @@ impl GameState {
     /// Ум захваченного существа: инвентарь/голод. `None` — захвата нет или
     /// существо неразумное (волк): хотбар/инвентарь ему недоступны.
     pub fn controlled_mind(&self) -> Option<&HumanMind> {
-        self.controlled_entity()?.mind.as_ref()
+        self.controlled_entity()?.mind.as_deref()
     }
 
     /// Ум захваченного существа (мутабельно).
     pub fn controlled_mind_mut(&mut self) -> Option<&mut HumanMind> {
-        self.controlled_entity_mut()?.mind.as_mut()
+        self.controlled_entity_mut()?.mind.as_deref_mut()
     }
 }
 

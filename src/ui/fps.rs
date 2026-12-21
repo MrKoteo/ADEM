@@ -27,6 +27,9 @@ struct FpsCounter {
     frames: u32,
     timer: Timer,
     current_fps: f32,
+    /// Кэш оценки ОЗУ мира и планировщика (дорогой обход чанков — не чаще раза в секунду).
+    memory_bytes: Option<u64>,
+    memory_age: f32,
 }
 
 impl FpsCounter {
@@ -35,6 +38,8 @@ impl FpsCounter {
             frames: 0,
             timer: Timer::from_seconds(0.5, TimerMode::Repeating),
             current_fps: 0.0,
+            memory_bytes: None,
+            memory_age: 0.0,
         }
     }
 }
@@ -87,6 +92,8 @@ fn update_fps(
     // F3 переключает режим; в текстовых полях не срабатывает (как хоткеи).
     if keys.just_pressed(KeyCode::F3) && !text_input_focused(&focus, &text_inputs) {
         *extended = !*extended;
+        fps.memory_bytes = None;
+        fps.memory_age = 0.0;
     }
     // Рендер не обходит детей блоков, пока расширенная панель закрыта.
     metrics.extended = *extended;
@@ -138,9 +145,16 @@ fn update_fps(
             if timing.avg_ms > 0.0 {
                 panel.push_str(&format!("\nТик: {:.2} мс", timing.avg_ms));
             }
-            // Оценка ОЗУ (мир + планировщик) и бюджет на тайл — основной показатель больших карт.
+            // Оценка ОЗУ (мир + планировщик) и бюджет на тайл — основной показатель
+            // больших карт. Пересчёт дорогой (обход всех чанков), поэтому кэшируем
+            // и обновляем не чаще раза в секунду.
             if let Some(world) = state.world.as_ref() {
-                let bytes = (world.memory_bytes() + sched.0.memory_bytes()) as f32;
+                fps.memory_age += secs;
+                if fps.memory_bytes.is_none() || fps.memory_age >= 1.0 {
+                    fps.memory_bytes = Some(world.memory_bytes() + sched.0.memory_bytes());
+                    fps.memory_age = 0.0;
+                }
+                let bytes = fps.memory_bytes.unwrap_or(0) as f32;
                 let tiles = (world.size.tiles() as u64).max(1).pow(2) as f32;
                 panel.push_str(&format!(
                     "\nМир: {:.1} МБ (~{:.2} Б/тайл)",

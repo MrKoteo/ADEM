@@ -71,10 +71,7 @@ pub(crate) fn entity_at(
     let Ok((camera, camera_transform)) = cameras.single() else {
         return None;
     };
-    // Курсор в тайловых координатах — для ограничения радиуса выбора.
-    // `cursor_world_pos` даёт пиксели симуляции (TILE_SIZE на тайл),
-    // а `entity.pos` хранится в тайлах: без деления радиус сравнивал
-    // единицы разных масштабов и не пропускал ни одно существо.
+    // Курсор в тайловых координатах.
     let cursor_px = cursor_world_pos(window, cameras, world)?;
     let cursor_tiles = crate::simulation::world::WorldPos {
         x: cursor_px.x / TILE_SIZE,
@@ -91,7 +88,7 @@ pub(crate) fn entity_at(
             continue;
         }
         // Радиус выделения: только существа рядом с курсором.
-        if entity.pos.dist(cursor_tiles) > ENTITY_PICK_RADIUS_TILES {
+        if entity.pos.dist_squared(cursor_tiles) > ENTITY_PICK_RADIUS_TILES * ENTITY_PICK_RADIUS_TILES {
             continue;
         }
         // Границы ещё не отсканированы (текстура не догрузилась) — существо
@@ -119,13 +116,11 @@ pub(crate) fn entity_at(
         let Ok(center_screen) = camera.world_to_viewport(&camera_global, center) else {
             continue;
         };
-        let Ok(right_screen) =
-            camera.world_to_viewport(&camera_global, center + camera_right * half_width)
+        let Ok(right_screen) = camera.world_to_viewport(&camera_global, center + camera_right * half_width)
         else {
             continue;
         };
-        let Ok(up_screen) =
-            camera.world_to_viewport(&camera_global, center + camera_up * half_height)
+        let Ok(up_screen) = camera.world_to_viewport(&camera_global, center + camera_up * half_height)
         else {
             continue;
         };
@@ -140,6 +135,5 @@ pub(crate) fn entity_at(
             nearest = Some((entity.id, distance));
         }
     }
-
     nearest.map(|(id, _)| id)
 }

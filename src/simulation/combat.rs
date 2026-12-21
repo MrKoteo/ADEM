@@ -220,7 +220,7 @@ impl World {
             if projectile.height() <= 1.0 {
                 for entity in self.entities.iter() {
                     if entity.id != projectile.shooter
-                        && entity.pos.dist(pos) <= PROJECTILE_HIT_RADIUS_TILES
+                        && entity.pos.dist_squared(pos) <= PROJECTILE_HIT_RADIUS_TILES * PROJECTILE_HIT_RADIUS_TILES
                     {
                         hits.push((projectile.id, entity.id));
                         break;
@@ -322,12 +322,16 @@ pub fn try_melee_attack(world: &mut World, actor: u64, target: TilePos, tick: u6
         .entities
         .iter()
         .filter(|entity| entity.id != actor)
-        .filter(|entity| entity.pos.dist(origin) <= stats.range_tiles)
-        .filter(|entity| entity.pos.dist(point) <= MELEE_HIT_RADIUS_TILES)
+        .filter(|entity| {
+            entity.pos.dist_squared(origin) <= stats.range_tiles * stats.range_tiles
+        })
+        .filter(|entity| {
+            entity.pos.dist_squared(point) <= MELEE_HIT_RADIUS_TILES * MELEE_HIT_RADIUS_TILES
+        })
         .min_by(|a, b| {
             a.pos
-                .dist(point)
-                .total_cmp(&b.pos.dist(point))
+                .dist_squared(point)
+                .total_cmp(&b.pos.dist_squared(point))
         })
         .map(|entity| entity.id);
     let Some(victim) = victim else {
@@ -366,7 +370,7 @@ pub fn attack_entity(world: &mut World, actor: u64, victim_id: u64, tick: u64) -
     let stats = held
         .and_then(ItemKind::weapon_stats)
         .unwrap_or(items::HAND_ATTACK);
-    if origin.dist(victim) > stats.range_tiles {
+    if origin.dist_squared(victim) > stats.range_tiles * stats.range_tiles {
         return false;
     }
     if let Some(mind) = world
@@ -402,12 +406,16 @@ pub fn wolf_bite(world: &mut World, actor: u64, target: TilePos, tick: u64) -> b
         .entities
         .iter()
         .filter(|entity| entity.id != actor)
-        .filter(|entity| entity.pos.dist(origin) <= WOLF_BITE_REACH_TILES)
-        .filter(|entity| entity.pos.dist(point) <= MELEE_HIT_RADIUS_TILES)
+        .filter(|entity| {
+            entity.pos.dist_squared(origin) <= WOLF_BITE_REACH_TILES * WOLF_BITE_REACH_TILES
+        })
+        .filter(|entity| {
+            entity.pos.dist_squared(point) <= MELEE_HIT_RADIUS_TILES * MELEE_HIT_RADIUS_TILES
+        })
         .min_by(|a, b| {
             a.pos
-                .dist(point)
-                .total_cmp(&b.pos.dist(point))
+                .dist_squared(point)
+                .total_cmp(&b.pos.dist_squared(point))
         })
         .map(|entity| entity.id);
     let Some(victim) = victim else {
@@ -437,7 +445,7 @@ pub(crate) fn wolf_bite_entity(
     let Some(victim_pos) = world.entities.get(victim_id).map(|e| e.pos) else {
         return false;
     };
-    if origin.dist(victim_pos) > WOLF_BITE_REACH_TILES {
+    if origin.dist_squared(victim_pos) > WOLF_BITE_REACH_TILES * WOLF_BITE_REACH_TILES {
         return false;
     }
 
@@ -583,7 +591,7 @@ pub fn pickup_stuck_spears(world: &mut World, actor: u64) -> usize {
     let mut picked = 0;
     let mut i = 0;
     while i < world.stuck_spears.len() {
-        if world.stuck_spears[i].pos.dist(pos) <= SPEAR_PICKUP_RADIUS_TILES {
+        if world.stuck_spears[i].pos.dist_squared(pos) <= SPEAR_PICKUP_RADIUS_TILES * SPEAR_PICKUP_RADIUS_TILES {
             if let Some(m) = world
                 .entities
                 .get_mut(actor)

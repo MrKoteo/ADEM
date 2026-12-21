@@ -42,7 +42,7 @@ pub enum TileType {
 
 impl TileType {
     /// Вид тайла по стабильному значению u8 (сохранения, обмен с рендером).
-    pub fn from_discriminant(value: u8) -> Option<Self> {
+    pub const fn from_discriminant(value: u8) -> Option<Self> {
         match value {
             0 => Some(Self::Empty),
             1 => Some(Self::Water),
@@ -87,9 +87,9 @@ impl TileType {
     }
 
     /// Число непустых видов тайлов (без `Empty`). Выводится из
-    /// `from_discriminant`, поэтому новый вид не требует правки счётчика
-    /// в рендере — только своего пути в `texture_path`.
-    pub fn non_empty_count() -> usize {
+    /// `from_discriminant` на этапе компиляции, поэтому новый вид не требует
+    /// правки счётчика в рендере — только своего пути в `texture_path`.
+    pub const NON_EMPTY_COUNT: usize = {
         let mut count = 0;
         // Дискриминант непустых видов начинается с 1 и не выходит за u8.
         while count < u8::MAX as usize {
@@ -99,6 +99,10 @@ impl TileType {
             count += 1;
         }
         count
+    };
+
+    pub const fn non_empty_count() -> usize {
+        Self::NON_EMPTY_COUNT
     }
 }
 

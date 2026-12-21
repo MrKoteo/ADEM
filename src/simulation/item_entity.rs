@@ -95,6 +95,15 @@ impl ItemEntities {
     pub(crate) fn restore_next_id(&mut self, next_id: u64) {
         self.next_id = next_id;
     }
+    pub(crate) fn memory_bytes(&self) -> u64 {
+        (self.items.capacity() as u64) * std::mem::size_of::<ItemEntity>() as u64
+    }
+}
+
+impl ItemScratch {
+    pub(crate) fn memory_bytes(&self) -> u64 {
+        self.humans.memory_bytes() + self.wolves.memory_bytes()
+    }
 }
 
 /// Детерминированный бросок от (seed, тик, соль): mini splitmix-хэш,
@@ -110,12 +119,13 @@ fn unit_roll(seed: u64, tick: u64, salt: u64) -> f32 {
 
 impl ItemEntities {
     /// Число сущностей.
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.items.len()
     }
 
     /// Пусто ли хранилище item-сущностей.
-    #[allow(dead_code)] // читается тестами
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
@@ -143,7 +153,7 @@ impl ItemEntities {
         if let Some(target) = self.items.iter_mut().find(|entity| {
             entity.stack.kind == stack.kind
                 && entity.stack.tag == stack.tag
-                && entity.pos.dist(pos) <= MERGE_RADIUS
+                && entity.pos.dist_squared(pos) <= MERGE_RADIUS * MERGE_RADIUS
         }) {
             target.stack.count += stack.count;
             return 0;

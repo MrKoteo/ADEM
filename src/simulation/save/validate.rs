@@ -3,9 +3,7 @@
 //! структурам. Проверки полей (HP, стеки, дискриминанты) живут в `read.rs`
 //! рядом с чтением соответствующих байтов.
 
-use std::collections::HashMap;
-
-use crate::simulation::chunk::CHUNK_SIZE;
+use crate::simulation::chunk::{SparseLayer, CHUNK_SIZE};
 use crate::simulation::containers;
 use crate::simulation::objects::WorldObject;
 use crate::simulation::world::WorldSize;
@@ -23,10 +21,10 @@ pub(super) fn validate_world_size(side: u32) -> Result<WorldSize, SaveError> {
 /// Контейнер существует только у тайла станции и по размеру совпадает
 /// с ёмкостью её вида; разъехавшиеся слои — повреждение.
 pub(super) fn validate_container_layer(
-    objects: &HashMap<u8, WorldObject>,
-    containers_map: &HashMap<u8, containers::Container>,
+    objects: &SparseLayer<WorldObject>,
+    containers_map: &SparseLayer<containers::Container>,
 ) -> Result<(), SaveError> {
-    for (idx, container) in containers_map {
+    for (idx, container) in containers_map.iter() {
         let Some(obj) = objects.get(idx) else {
             return Err(SaveError::BadData("контейнер без станции"));
         };

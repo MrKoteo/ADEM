@@ -256,9 +256,10 @@ impl CommandQueue {
                         }
                         // Прогресс ломания привязан к постройке на тайле:
                         // новая/убранная постройка начинается с нуля.
-                        world.building_breaks.remove(&pos);
+                        let key = crate::simulation::PackedTilePos::from_tile(pos);
+                        world.building_breaks.remove(&key);
                         // То же для рубки: счёт ударов принадлежит дереву.
-                        world.tree_chops.remove(&pos);
+                        world.tree_chops.remove(&key);
                         world.set_object_with_container(pos, object);
                         dirty.decor(pos);
                         vegetation::after_tile_changed(world, sched, tick, pos);
@@ -611,13 +612,12 @@ impl CommandQueue {
 
 /// Ум актора (мутабельно); `None` — захвата нет или существо неразумное.
 fn mind_of(world: &mut World, actor: u64) -> Option<&mut HumanMind> {
-    world.entities.get_mut(actor)?.mind.as_mut()
+    world.entities.get_mut(actor)?.mind.as_deref_mut()
 }
 
 /// Лежит ли тайл внутри мира.
 fn in_bounds(world: &World, pos: TilePos) -> bool {
-    let size = world.size.tiles() as i32;
-    pos.x >= 0 && pos.y >= 0 && pos.x < size && pos.y < size
+    world.contains_tile(pos)
 }
 
 /// Прицел дальше максимальной дальности — точка падения ужимается к ней

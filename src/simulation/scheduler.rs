@@ -61,7 +61,8 @@ pub struct Scheduler {
     /// Ближнее окно: бакет `tick % NEAR_WINDOW` содержит задачи этого тика.
     near: Vec<Vec<Task>>,
     /// Дальние задачи (за пределами окна), упорядочены по (тик, id).
-    far: BinaryHeap<Reverse<(u64, TaskId, Task)>>,
+    /// `Task` уже несёт id, поэтому дублировать его в кортеже не нужно.
+    far: BinaryHeap<Reverse<(u64, Task)>>,
     /// Следующий неиспользованный id.
     next_id: TaskId,
     /// Отменённые задачи: id пропускается при исполнении и удаляется из набора.
@@ -104,10 +105,9 @@ impl Scheduler {
             .iter()
             .map(|bucket| (bucket.capacity() as u64) * std::mem::size_of::<Task>() as u64)
             .sum();
-        let far = (self.far.len() as u64) * std::mem::size_of::<(u64, TaskId, Task)>() as u64;
+        let far = (self.far.len() as u64) * std::mem::size_of::<(u64, Task)>() as u64;
         // HashSet: бакет = ключ + байт управления, загрузка ≤ 7/8.
-        let cancelled = (self.cancelled.len() as u64)
-            * (std::mem::size_of::<TaskId>() as u64 + 2) * 8 / 7;
+        let cancelled = (self.cancelled.len() as u64) * (std::mem::size_of::<TaskId>() as u64 + 2) * 8 / 7;
         near + far + cancelled
     }
 
@@ -132,15 +132,14 @@ impl Scheduler {
         for bucket in &mut self.near {
             bucket.retain(|task| !is_world_task(&task.kind));
         }
-        self.far
-            .retain(|Reverse((_, _, task))| !is_world_task(&task.kind));
+        self.far.retain(|Reverse((_, task))| !is_world_task(&task.kind));
 
         let retained_ids: HashSet<_> = self
             .near
             .iter()
             .flatten()
             .map(|task| task.id)
-            .chain(self.far.iter().map(|Reverse((_, id, _))| *id))
+            .chain(self.far.iter().map(|Reverse((_, task))| task.id))
             .collect();
         self.cancelled.retain(|id| retained_ids.contains(id));
     }
@@ -155,7 +154,7 @@ impl Scheduler {
         if tick - self.current_tick < NEAR_WINDOW {
             self.near[(tick % NEAR_WINDOW) as usize].push(task);
         } else {
-            self.far.push(Reverse((tick, id, task)));
+            self.far.push(Reverse((tick, task)));
         }
         id
     }
@@ -181,11 +180,11 @@ impl Scheduler {
             // Переносим дальние задачи, вошедшие в ближнее окно. Опоздавшие
             // (far_tick <= tick) исполняем текущим бакетом, чтобы они не
             // зависли до следующего оборота кольца.
-            while let Some(Reverse((far_tick, _, _))) = self.far.peek() {
+            while let Some(Reverse((far_tick, _))) = self.far.peek() {
                 if *far_tick >= tick + NEAR_WINDOW {
                     break;
                 }
-                let Reverse((far_tick, _, task)) = self.far.pop().unwrap();
+                let Reverse((far_tick, task)) = self.far.pop().unwrap();
                 let bucket = far_tick.min(tick) % NEAR_WINDOW;
                 self.near[bucket as usize].push(task);
             }
@@ -214,7 +213,7 @@ pub(crate) struct SchedulerSnapshot {
     /// Ближнее окно: NEAR_WINDOW бакетов по порядку индексов.
     pub near: Vec<Vec<Task>>,
     /// Дальние задачи, отсортированы по (тик, id).
-    pub far: Vec<(u64, TaskId, Task)>,
+    pub far: Vec<(u64, Task)>,
     /// Следующий неиспользованный id.
     pub next_id: TaskId,
     /// Отменённые id, отсортированы.
@@ -224,8 +223,7 @@ pub(crate) struct SchedulerSnapshot {
 impl Scheduler {
     /// Снимок состояния для записи в сохранение.
     pub(crate) fn snapshot(&self) -> SchedulerSnapshot {
-        let mut far: Vec<(u64, TaskId, Task)> =
-            self.far.iter().map(|entry| entry.0.clone()).collect();
+        let mut far: Vec<(u64, Task)> = self.far.iter().map(|entry| entry.0.clone()).collect();
         far.sort();
         let mut cancelled: Vec<TaskId> = self.cancelled.iter().copied().collect();
         cancelled.sort_unstable();

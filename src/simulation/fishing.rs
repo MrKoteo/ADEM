@@ -100,7 +100,10 @@ pub fn can_cast(world: &World, actor: u64, target: TilePos) -> bool {
     if !in_bounds(world, target) || !world.terrain_kind(target).is_water() {
         return false;
     }
-    entity.pos.dist(WorldPos::of_tile_center(target)) <= CAST_RANGE_TILES
+    entity
+        .pos
+        .dist_squared(WorldPos::of_tile_center(target))
+        <= CAST_RANGE_TILES * CAST_RANGE_TILES
 }
 
 /// Тик рыбалки: переходы `Waiting → Biting → Missed` и обрыв лески, если
@@ -125,7 +128,7 @@ pub fn tick(world: &mut World, actor: u64, tick: u64) {
         cancel(world, actor);
         return;
     }
-    if pos.dist(WorldPos::of_tile_center(fishing.bobber)) > LEASH_TILES
+    if pos.dist_squared(WorldPos::of_tile_center(fishing.bobber)) > LEASH_TILES * LEASH_TILES
         || !in_bounds(world, fishing.bobber)
         || !world.terrain_kind(fishing.bobber).is_water()
     {
@@ -233,6 +236,5 @@ fn bite_delay(seed: u64, actor: u64, bobber: TilePos, tick: u64) -> u64 {
 
 /// Тайл внутри мира.
 fn in_bounds(world: &World, pos: TilePos) -> bool {
-    let side = world.size.tiles() as i32;
-    pos.x >= 0 && pos.y >= 0 && pos.x < side && pos.y < side
+    world.contains_tile(pos)
 }

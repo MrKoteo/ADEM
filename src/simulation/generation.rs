@@ -21,7 +21,7 @@ mod hydrology;
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng}; // Bevy 0.20 / rand 0.10: RngExt вместо Rng
 
-use super::chunk::{ResourceDeposit, TerrainTiles, CHUNK_SIZE, CHUNK_TILES};
+use super::chunk::{ResourceDeposit, SparseLayer, TerrainTiles, CHUNK_SIZE, CHUNK_TILES};
 use super::climate::CLIMATE_CELL_TILES;
 use super::entities::EntityKind;
 use super::heightmap::{Heightmap, HEIGHT_MAX};
@@ -110,6 +110,7 @@ pub fn generate_world_cancellable(
     }
     progress(STAGE_ERODE);
     let mut water = build_hydrology(&mut heights, &sea_depth, n, cancelled)?;
+    drop(sea_depth);
     progress(STAGE_HYDROLOGY);
     // Единая карта берега: расстояние до воды/суши, уровень и вид ближайшей
     // воды. Используется глубиной, пляжами, влажностью и береговым пандусом.
@@ -144,10 +145,14 @@ pub fn generate_world_cancellable(
     ) {
         return None;
     }
+    // Вода и берег нужны были только классификации; высоты — ещё содержимому.
+    drop(water);
+    drop(coast);
     progress(STAGE_CLASSIFY);
     if !place_content(&mut world, &heights, seed, cancelled) {
         return None;
     }
+    drop(heights);
     progress(STAGE_CONTENT);
 
     let mut rng = StdRng::seed_from_u64(seed ^ 0x5EED_AAAA_BBBB_CCCC);
@@ -156,14 +161,13 @@ pub fn generate_world_cancellable(
     }
     progress(STAGE_WILDLIFE);
 
-    // Однородные чанки (океаны, плато) схлопываем в Uniform — экономия ОЗУ.
+    // Слои рельефа/высот уже собраны через `from_tiles` (однородные чанки
+    // сразу Uniform), а правки глины в `place_content` сжаты на месте.
     let chunks_per_side = world.chunks_per_side as usize;
-    for (index, chunk) in world.chunks.iter_mut().enumerate() {
+    for index in 0..world.chunks.len() {
         if index % chunks_per_side == 0 && cancelled() {
             return None;
         }
-        chunk.terrain.try_compress();
-        chunk.heights.try_compress();
         if index % chunks_per_side == 0 {
             progress(
                 STAGE_WILDLIFE + (1.0 - STAGE_WILDLIFE) * (index / chunks_per_side) as f32 / chunks_per_side as f32,
@@ -190,22 +194,12 @@ fn classify_and_write(
     let n = world.size.tiles() as i32;
     let width = n as usize;
     let chunks_per_side = world.chunks_per_side as usize;
-    let Some(beach) = build_beaches(heights, water, coast, n, cancelled) else {
-        return false;
-    };
-    // Прибрежная добавка влажности — по ячейкам 2×2, как и карта влажности.
-    let cell = CLIMATE_CELL_TILES as usize;
-    let side = (n as usize).div_ceil(cell);
-    let mut coastal = vec![0.0_f32; side * side];
-    for cy in 0..side {
-        for cx in 0..side {
-            let x = (cx * cell + cell / 2).min(width - 1);
-            let y = (cy * cell + cell / 2).min(width - 1);
-            let distance = coast.land_distance(y * width + x) as f32;
-            coastal[cy * side + cx] = 0.18 * (1.0 - smoothstep(distance / 12.0));
-        }
-    }
-    let moss = build_moss_map(n, seed);
+    // Прибрежная добавка влажности и мох считаются без полноразмерных
+    // временных карт: для текущего ряда чанков нужна лишь узкая полоса
+    // ячеек 2×2, а не side² буферов на весь мир.
+    const CELL: usize = CLIMATE_CELL_TILES as usize;
+    const CELLS_PER_CHUNK: usize = CHUNK_SIZE / CELL;
+    let mut moss = MossRows::new(n as usize, seed);
     let climate = &world.climate;
     let moisture_map = &world.moisture;
 
@@ -216,10 +210,24 @@ fn classify_and_write(
         if cy % 8 == 0 {
             progress(cy as f32 / chunks_per_side as f32);
         }
+        moss.prepare_row(cy, CELLS_PER_CHUNK);
         for cx in 0..chunks_per_side {
             let chunk_index = cy * chunks_per_side + cx;
             let base_x = (cx * CHUNK_SIZE) as i32;
             let base_y = (cy * CHUNK_SIZE) as i32;
+
+            // Прибрежный бонус каждой ячейки 2×2 этого чанка (8×8 ячеек).
+            let mut coastal = [[0.0_f32; CELLS_PER_CHUNK]; CELLS_PER_CHUNK];
+            for by in 0..CELLS_PER_CHUNK {
+                let cell_y = cy * CELLS_PER_CHUNK + by;
+                let sample_y = (cell_y * CELL + CELL / 2).min(n as usize - 1);
+                for bx in 0..CELLS_PER_CHUNK {
+                    let cell_x = cx * CELLS_PER_CHUNK + bx;
+                    let sample_x = (cell_x * CELL + CELL / 2).min(n as usize - 1);
+                    let distance = coast.land_distance(sample_y * width + sample_x) as f32;
+                    coastal[by][bx] = 0.18 * (1.0 - smoothstep(distance / 12.0));
+                }
+            }
 
             let mut tiles = [TileType::Empty; CHUNK_TILES];
             let mut tile_heights = [0_u8; CHUNK_TILES];
@@ -232,26 +240,26 @@ fn classify_and_write(
                     let height_sub = heights.get(x, y);
                     let height = quantize_height(height_sub);
                     let annual_temperature = climate.annual_temperature_c(x, y, height);
-                    let bonus = coastal[(y as usize / cell) * side + (x as usize / cell)];
+                    let bonus = coastal[ly / CELL][lx / CELL];
                     let moisture = (moisture_map.moisture_at(x, y) + bonus
                         - (height as f32 / HEIGHT_MAX as f32) * 0.10)
                         .clamp(0.0, 1.0);
-                    let moss = moss.at(x, y);
+                    let moss_value = moss.at(x, y);
                     tile_heights[local] = height;
-                    let beach = beach.kind(y as usize * width + x as usize);
+                    let beach = beach_kind_at(heights, water, coast, index, x, y);
                     tiles[local] = classify_tile(
                         water[index],
                         height,
                         beach,
                         annual_temperature,
                         moisture,
-                        moss,
+                        moss_value,
                     );
                 }
             }
 
             let chunk = &mut world.chunks[chunk_index];
-            chunk.terrain = TerrainTiles::Full(Box::new(tiles));
+            chunk.terrain = TerrainTiles::from_tiles(&tiles);
             chunk.heights = Heightmap::from_tiles(&tile_heights);
         }
     }
@@ -316,51 +324,84 @@ fn classify_tile(
     }
 }
 
-/// Карта мха по ячейкам 2×2: временная, нужна только классификации.
-struct MossMap {
+/// Окно строк карты мха в ячейках 2×2: нужно лишь несколько строк вокруг
+/// текущего ряда чанков, а не вся карта side². Кольцо вмещает все строки,
+/// которые могут понадобиться за один ряд чанков, плюс одну сверху/снизу.
+const MOSS_WINDOW: usize = CHUNK_SIZE / CLIMATE_CELL_TILES as usize + 2;
+
+/// Скользящий кэш строк карты мха по ячейкам 2×2. Буферы строк
+/// переиспользуются между рядами чанков (без аллокаций на каждую строку).
+struct MossRows {
     side: usize,
-    values: Vec<u8>,
+    cell: usize,
+    n: usize,
+    seed: u64,
+    stamps: [usize; MOSS_WINDOW],
+    rows: [Vec<u8>; MOSS_WINDOW],
 }
 
-impl MossMap {
-    fn at(&self, x: i32, y: i32) -> f32 {
-        sample_u8_map(&self.values, self.side, x, y) / 255.0
-    }
-}
-
-/// Строит карту мха в ячейках 2×2 (0.25 Б/тайл временно).
-fn build_moss_map(n: i32, seed: u64) -> MossMap {
-    let cell = CLIMATE_CELL_TILES as usize;
-    let side = (n as usize).div_ceil(cell);
-    let mut values = vec![0_u8; side * side];
-    for cy in 0..side {
-        for cx in 0..side {
-            let x = (cx * cell + cell / 2).min(n as usize - 1) as f32;
-            let y = (cy * cell + cell / 2).min(n as usize - 1) as f32;
-            let value = moss_at(x, y, seed);
-            values[cy * side + cx] = (value * 255.0).round().clamp(0.0, 255.0) as u8;
+impl MossRows {
+    fn new(n: usize, seed: u64) -> Self {
+        let cell = CLIMATE_CELL_TILES as usize;
+        let side = n.div_ceil(cell);
+        Self {
+            side,
+            cell,
+            n,
+            seed,
+            stamps: [usize::MAX; MOSS_WINDOW],
+            rows: std::array::from_fn(|_| vec![0_u8; side]),
         }
     }
-    MossMap { side, values }
-}
 
-/// Билинейная выборка из карты 0..255 по координате тайла.
-fn sample_u8_map(data: &[u8], side: usize, x: i32, y: i32) -> f32 {
-    let cell = CLIMATE_CELL_TILES as f32;
-    let fx = x as f32 / cell - 0.5;
-    let fy = y as f32 / cell - 0.5;
-    let x0 = fx.floor() as i32;
-    let y0 = fy.floor() as i32;
-    let tx = fx - x0 as f32;
-    let ty = fy - y0 as f32;
-    let sample = |ix: i32, iy: i32| {
-        let ix = ix.clamp(0, side as i32 - 1) as usize;
-        let iy = iy.clamp(0, side as i32 - 1) as usize;
-        data[iy * side + ix] as f32
-    };
-    let top = sample(x0, y0) + (sample(x0 + 1, y0) - sample(x0, y0)) * tx;
-    let bottom = sample(x0, y0 + 1) + (sample(x0 + 1, y0 + 1) - sample(x0, y0 + 1)) * tx;
-    top + (bottom - top) * ty
+    fn ensure_row(&mut self, cell_y: usize) {
+        let slot = cell_y % MOSS_WINDOW;
+        if self.stamps[slot] == cell_y {
+            return;
+        }
+        let y = (cell_y * self.cell + self.cell / 2).min(self.n - 1) as f32;
+        for (cx, value) in self.rows[slot].iter_mut().enumerate() {
+            let x = (cx * self.cell + self.cell / 2).min(self.n - 1) as f32;
+            let moss = moss_at(x, y, self.seed);
+            *value = (moss * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+        self.stamps[slot] = cell_y;
+    }
+
+    /// Готовит строки мха для ряда чанков `cy`.
+    fn prepare_row(&mut self, cy: usize, cells_per_chunk: usize) {
+        let start = (cy * cells_per_chunk).saturating_sub(1).min(self.side - 1);
+        let end = (cy * cells_per_chunk + cells_per_chunk).min(self.side - 1);
+        for row in start..=end {
+            self.ensure_row(row);
+        }
+    }
+
+    /// Билинейная выборка, бит-в-бит совпадающая с полной картой мха.
+    /// Строки для текущего ряда чанков подготовлены `prepare_row`.
+    fn at(&self, x: i32, y: i32) -> f32 {
+        let cell = self.cell as f32;
+        let fx = x as f32 / cell - 0.5;
+        let fy = y as f32 / cell - 0.5;
+        let x0 = fx.floor() as i32;
+        let y0 = fy.floor() as i32;
+        let tx = fx - x0 as f32;
+        let ty = fy - y0 as f32;
+        let max = self.side as i32 - 1;
+        let left = x0.clamp(0, max) as usize;
+        let right = (x0 + 1).clamp(0, max) as usize;
+        let top_y = y0.clamp(0, max) as usize;
+        let bottom_y = (y0 + 1).clamp(0, max) as usize;
+        let top_row = &self.rows[top_y % MOSS_WINDOW];
+        let bottom_row = &self.rows[bottom_y % MOSS_WINDOW];
+        let a = top_row[left] as f32;
+        let b = top_row[right] as f32;
+        let c = bottom_row[left] as f32;
+        let d = bottom_row[right] as f32;
+        let top = a + (b - a) * tx;
+        let bottom = c + (d - c) * tx;
+        (top + (bottom - top) * ty) / 255.0
+    }
 }
 
 /// Мшистость тайла: мелкий шум — пятна мха, а не одиночный крап.
@@ -378,103 +419,36 @@ enum BeachKind {
     Gravel,
 }
 
-/// Две битовые карты берегов: песок и гравий.
-struct Beaches {
-    sand: BitGrid,
-    gravel: BitGrid,
-}
-
-impl Beaches {
-    fn new(side: usize) -> Self {
-        Self {
-            sand: BitGrid::new(side),
-            gravel: BitGrid::new(side),
-        }
-    }
-
-    #[inline]
-    fn kind(&self, index: usize) -> BeachKind {
-        if self.gravel.get(index) {
-            BeachKind::Gravel
-        } else if self.sand.get(index) {
-            BeachKind::Sand
-        } else {
-            BeachKind::None
-        }
-    }
-}
-
-/// Битовая карта пляжей: тайлы суши в пределах `BEACH_BAND` от воды.
-struct BitGrid {
-    words: Vec<u64>,
-}
-
-impl BitGrid {
-    fn new(side: usize) -> Self {
-        Self {
-            words: vec![0; side * side / 64 + 1],
-        }
-    }
-
-    #[inline]
-    fn get(&self, index: usize) -> bool {
-        self.words[index / 64] & (1 << (index % 64)) != 0
-    }
-
-    #[inline]
-    fn set(&mut self, index: usize) {
-        self.words[index / 64] |= 1 << (index % 64);
-    }
-}
-
-/// Размечает пляжи по единой береговой карте: суша в пределах
+/// Вид пляжа тайла по единой береговой карте: суша в пределах
 /// `BEACH_MAX_DIST` от воды и в полосе `BEACH_BAND_SUB` над её уровнем.
-fn build_beaches(
+/// Считается на месте при классификации — без полноразмерной битовой карты.
+#[inline]
+fn beach_kind_at(
     heights: &HeightField,
     water: &[WaterKind],
     coast: &CoastField,
-    n: i32,
-    cancelled: &dyn Fn() -> bool,
-) -> Option<Beaches> {
-    let width = n as usize;
-    let mut beaches = Beaches::new(width);
-    for y in 0..n {
-        if y % 64 == 0 && cancelled() {
-            return None;
-        }
-        for x in 0..n {
-            let index = y as usize * width + x as usize;
-            if water[index].is_water() {
-                continue;
-            }
-            let distance = coast.land_distance(index);
-            if distance == 0 || distance > BEACH_MAX_DIST {
-                continue;
-            }
-            let level = coast.max_water_level(index);
-            let height = heights.get(x, y);
-            if height <= level || height > level + BEACH_BAND_SUB {
-                continue;
-            }
-            // Берега рек — гравий, морей и озёр — песок (холод/высота
-            // превратят его в гравий на классификации).
-            let kind = if coast.max_water_kind(index) == WaterKind::River {
-                BeachKind::Gravel
-            } else {
-                BeachKind::Sand
-            };
-            mark_beach(&mut beaches, index, kind);
-        }
+    index: usize,
+    x: i32,
+    y: i32,
+) -> BeachKind {
+    if water[index].is_water() {
+        return BeachKind::None;
     }
-    Some(beaches)
-}
-
-#[inline]
-fn mark_beach(beaches: &mut Beaches, index: usize, kind: BeachKind) {
-    match kind {
-        BeachKind::Gravel => beaches.gravel.set(index),
-        BeachKind::Sand => beaches.sand.set(index),
-        BeachKind::None => {}
+    let distance = coast.land_distance(index);
+    if distance == 0 || distance > BEACH_MAX_DIST {
+        return BeachKind::None;
+    }
+    let level = coast.max_water_level(index);
+    let height = heights.get(x, y);
+    if height <= level || height > level + BEACH_BAND_SUB {
+        return BeachKind::None;
+    }
+    // Берега рек — гравий, морей и озёр — песок (холод/высота
+    // превратят его в гравий на классификации).
+    if coast.max_water_kind(index) == WaterKind::River {
+        BeachKind::Gravel
+    } else {
+        BeachKind::Sand
     }
 }
 
@@ -494,6 +468,12 @@ fn place_content(
         }
         for cx in 0..chunks_per_side {
             let chunk = &mut world.chunks[cy * chunks_per_side + cx];
+            // Объекты и ресурсы копятся в порядке обхода тайлов (индексы
+            // строго возрастают) и одним блоком отдаются слою — без O(n)
+            // сдвигов при каждой вставке.
+            let mut objects = thin_vec::ThinVec::new();
+            let mut resources = thin_vec::ThinVec::new();
+            let mut terrain_changed = false;
             for ly in 0..CHUNK_SIZE {
                 for lx in 0..CHUNK_SIZE {
                     let idx = ly * CHUNK_SIZE + lx;
@@ -523,7 +503,7 @@ fn place_content(
                                 None
                             };
                             if let Some(object) = object {
-                                chunk.objects.insert(idx as u8, object);
+                                objects.push((idx as u8, object));
                             }
                         }
                         TileType::Grass if height < TREE_LINE_SUB => {
@@ -533,16 +513,16 @@ fn place_content(
                                 } else {
                                     WorldObject::bush()
                                 };
-                                chunk.objects.insert(idx as u8, object);
+                                objects.push((idx as u8, object));
                             }
                         }
                         TileType::Stone | TileType::Mountain | TileType::Gravel
                             if rng.random::<f32>() < 0.04 =>
                         {
-                            chunk.objects.insert(
+                            objects.push((
                                 idx as u8,
                                 WorldObject::rock(5 + rng.random_range(0..10)),
-                            );
+                            ));
                         }
                         _ => {}
                     }
@@ -551,30 +531,35 @@ fn place_content(
                     if chunk.terrain.get(idx) == TileType::Stone
                         && rng.random::<f32>() < 0.10
                     {
-                        chunk.resources.insert(
+                        resources.push((
                             idx as u8,
                             ResourceDeposit {
                                 kind: ResourceKind::Copper,
                                 amount: 20 + rng.random_range(0..80),
                             },
-                        );
+                        ));
                     } else if matches!(
                         chunk.terrain.get(idx),
                         TileType::Grass | TileType::Dirt
                     ) && height < TREE_LINE_SUB
                         && rng.random::<f32>() < 0.02
                     {
-                        chunk.terrain.set(idx, TileType::Clay);
-                        chunk.resources.insert(
+                        terrain_changed |= chunk.terrain.set(idx, TileType::Clay);
+                        resources.push((
                             idx as u8,
                             ResourceDeposit {
                                 kind: ResourceKind::Clay,
                                 amount: 30 + rng.random_range(0..50),
                             },
-                        );
+                        ));
                     }
                 }
             }
+            if terrain_changed {
+                chunk.terrain.try_compress();
+            }
+            chunk.objects = SparseLayer::from_sorted(objects);
+            chunk.resources = SparseLayer::from_sorted(resources);
         }
     }
     true

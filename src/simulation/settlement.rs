@@ -43,7 +43,7 @@ impl Settlement {
     }
 
     pub fn contains(&self, pos: WorldPos) -> bool {
-        pos.dist(self.center_pos()) <= SETTLEMENT_RADIUS_TILES
+        pos.dist_squared(self.center_pos()) <= SETTLEMENT_RADIUS_TILES * SETTLEMENT_RADIUS_TILES
     }
 
     /// Добавляет жителя; повторное добавление ничего не меняет.

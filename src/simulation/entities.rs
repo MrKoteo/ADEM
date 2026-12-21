@@ -20,7 +20,7 @@ use super::rng::{SplitMix64, mix_seed};
 use super::spatial::SpatialGrid;
 use super::tile::TileType;
 use super::time::{TICKS_PER_SEC, TICKS_PER_YEAR};
-use super::world::{World, WorldPos, split_tile, TilePos};
+use super::world::{PackedTilePos, TilePos, World, WorldPos, split_tile};
 
 /// Радиус, в котором волк выбирает следующую точку брожения, тайлов.
 /// Точка отсчитывается от текущей позиции, а не от «дома»: так животное
@@ -285,7 +285,7 @@ impl SocialRole {
 ///
 /// По целевому формату (GAME_DESIGN) игрок — это захваченная сущность:
 /// UI отдаёт команды управляемому существу.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct HumanMind {
     /// Инвентарь разумного существа: 8 предметов + 4 брони + 4 одежды
     /// + 4 косметики + слот-мусорка UI.
@@ -304,13 +304,13 @@ pub struct HumanMind {
     pub goal: Option<HumanGoal>,
     /// Запомненный костёр племени (ИИ ходит и ищет, найдя — помнит).
     /// Transient.
-    pub known_campfire: Option<TilePos>,
+    pub known_campfire: Option<PackedTilePos>,
     /// Запомненный шалаш, в котором человек живёт (заявка хранится в мире
     /// и переживает загрузку; память — transient).
-    pub known_hut: Option<TilePos>,
+    pub known_hut: Option<PackedTilePos>,
     /// Запомненный тайл с едой (яблоня с плодами, зрелая культура).
     /// Transient.
-    pub known_food: Option<TilePos>,
+    pub known_food: Option<PackedTilePos>,
     /// Тик следующего «обдумывания» ИИ (переоценка цели, скан окрестностей).
     /// Разрежает дорогие сканы объектов: между обдумываниями ИИ только
     /// исполняет текущую цель. Transient.
@@ -325,7 +325,7 @@ pub struct HumanMind {
     /// в сейв пишется вместе с `studying`, чтобы таймер не терялся.
     pub study_finish_tick: u64,
     /// Запомненный склад поселения.
-    pub known_storage: Option<TilePos>,
+    pub known_storage: Option<PackedTilePos>,
     /// Тик, с которого можно снова поделиться знанием.
     pub share_ready_tick: u64,
     /// Что готовится на костре: результат и количество. Transient.
@@ -458,7 +458,7 @@ pub fn screen_facing(dx: f32, dy: f32) -> Option<Facing> {
 
 /// Существо мира: непрерывная позиция, состояние поведения и данные,
 /// которые понадобятся будущим механикам (HP, инвентарь и т. п.).
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct SimEntity {
     /// Стабильный идентификатор в пределах мира (для планировщика и команд).
     pub id: u64,
@@ -497,8 +497,9 @@ pub struct SimEntity {
     /// `LAND_SEARCH_RETRY_TICKS` после неё BFS не повторяется.
     pub land_search_failed_at: u64,
     /// «Ум» разумного существа (человека): инвентарь, кулдауны. `None` —
-    /// у неразумных видов (волк).
-    pub mind: Option<HumanMind>,
+    /// у неразумных видов (волк). Вынесен в `Box`, чтобы каждое животное
+    /// не несло в себе 368 байт человеческого инвентаря.
+    pub mind: Option<Box<HumanMind>>,
     /// Кулдаун ответного укуса волка. Transient.
     pub next_bite_tick: u64,
     /// Кто последний раз ударил волка (ответный кусь и убегание).
@@ -547,7 +548,7 @@ impl SimEntity {
             target: pos,
             stuck_ticks: 0,
             land_search_failed_at: 0,
-            mind: kind.is_sentient().then(HumanMind::new),
+            mind: kind.is_sentient().then(|| Box::new(HumanMind::new())),
             next_bite_tick: 0,
             provoked_by: None,
             provoked_until_tick: 0,
@@ -644,6 +645,37 @@ pub(crate) struct LandSearchScratch {
 }
 
 impl EntityStore {
+    /// Приближённый расход памяти существами и их «умами».
+    pub(crate) fn memory_bytes(&self) -> u64 {
+        let mut bytes = (self.entities.capacity() as u64) * std::mem::size_of::<SimEntity>() as u64;
+        bytes += (self.index.capacity() as u64) * (std::mem::size_of::<u64>() as u64 + std::mem::size_of::<usize>() as u64 + 1) * 8 / 7;
+        let minds = self.entities.iter().filter(|entity| entity.mind.is_some()).count() as u64;
+        bytes += minds * std::mem::size_of::<HumanMind>() as u64;
+        bytes
+    }
+}
+
+impl FaunaScratch {
+    pub(crate) fn memory_bytes(&self) -> u64 {
+        let rabbits = (self.rabbits.capacity() as u64) * std::mem::size_of::<(u64, WorldPos)>() as u64;
+        let hungry = (self.hungry.capacity() as u64) * std::mem::size_of::<u64>() as u64;
+        rabbits
+            + hungry
+            + self.rabbit_grid.memory_bytes()
+            + self.wolf_grid.memory_bytes()
+            + self.meat_grid.memory_bytes()
+    }
+}
+
+impl LandSearchScratch {
+    pub(crate) fn memory_bytes(&self) -> u64 {
+        let visited = (self.visited.capacity() as u64) * (std::mem::size_of::<(i32, i32)>() as u64 + 1) * 8 / 7;
+        let queue = (self.queue.capacity() as u64) * std::mem::size_of::<(i32, i32)>() as u64;
+        visited + queue
+    }
+}
+
+impl EntityStore {
     /// Создаёт хранилище из готового списка (загрузка сохранения):
     /// индекс id→позиция строится здесь, а не читается из файла.
     pub(crate) fn from_entities(entities: Vec<SimEntity>, next_id: u64) -> Self {
@@ -728,6 +760,7 @@ impl EntityStore {
     }
 
     /// Количество существ.
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.entities.len()
     }
@@ -984,7 +1017,7 @@ impl World {
                 // Добыча в досягаемости — кусь по кулдауну.
                 if let Some((rabbit_id, rabbit_pos)) = nearest_rabbit
                     && bite_ready
-                    && pos.dist(rabbit_pos) <= WOLF_BITE_REACH_TILES
+                    && pos.dist_squared(rabbit_pos) <= WOLF_BITE_REACH_TILES * WOLF_BITE_REACH_TILES
                 {
                     let bitten = super::combat::wolf_bite_entity(self, wolf_id, rabbit_id, tick);
                     if bitten {
@@ -1129,10 +1162,9 @@ impl World {
                     continue;
                 }
                 let center = WorldPos::of_tile_center(tile);
-                let distance = from.dist(center);
+                let distance = from.dist_squared(center);
                 let better = best.is_none_or(|(best_distance, best_y, best_x)| {
-                    distance < best_distance
-                        || (distance == best_distance && (y, x) < (best_y, best_x))
+                    distance < best_distance || (distance == best_distance && (y, x) < (best_y, best_x))
                 });
                 if better {
                     best = Some((distance, y, x));
@@ -1184,12 +1216,9 @@ impl World {
                 continue;
             };
             let (pos, attacker_pos) = (entity.pos, attacker_pos);
-            let distance = pos.dist(attacker_pos);
-            if distance <= WOLF_BITE_REACH_TILES {
+            if pos.dist_squared(attacker_pos) <= WOLF_BITE_REACH_TILES * WOLF_BITE_REACH_TILES {
                 // В досягаемости: стоим лицом к обидчику и кусаем по кулдауну.
-                if let Some(facing) =
-                    screen_facing(attacker_pos.x - pos.x, attacker_pos.y - pos.y)
-                {
+                if let Some(facing) = screen_facing(attacker_pos.x - pos.x, attacker_pos.y - pos.y) {
                     entity.facing = facing;
                 }
                 if entity.state != EntityState::Standing {

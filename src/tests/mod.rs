@@ -18,6 +18,7 @@ mod generation;
 mod heightmap;
 mod item_entity;
 mod knowledge;
+mod layout;
 mod human;
 mod rendering;
 mod save;

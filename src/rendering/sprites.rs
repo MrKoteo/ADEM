@@ -185,7 +185,8 @@ impl WorldSpriteAssets {
         std::mem::swap(&mut self.tree_shake, &mut self.tree_shake_prev);
         self.tree_shake.clear();
         let right = camera_rotation * Vec3::X;
-        for (&pos, chop) in &world.tree_chops {
+        for (&packed, chop) in &world.tree_chops {
+            let pos = packed.unpack();
             let age = tick.saturating_sub(chop.last_tick);
             if age >= TREE_SHAKE_TICKS {
                 continue;
@@ -1662,7 +1663,10 @@ fn collect_crops(
                 continue;
             }
             let chunk = world.chunk(ChunkPos { x: cpx as u32, y: cpy as u32 });
-            for (&idx, crop) in &chunk.crops {
+            let Some(extras) = chunk.extras() else {
+                continue;
+            };
+            for (&idx, crop) in &extras.crops {
                 let tile = TilePos {
                     x: cpx * CHUNK_SIZE as i32 + (idx % CHUNK_SIZE as u8) as i32,
                     y: cpy * CHUNK_SIZE as i32 + (idx / CHUNK_SIZE as u8) as i32,
@@ -1711,7 +1715,10 @@ fn collect_items(
                 continue;
             }
             let chunk = world.chunk(ChunkPos { x: cpx as u32, y: cpy as u32 });
-            for (&idx, stack) in &chunk.items {
+            let Some(extras) = chunk.extras() else {
+                continue;
+            };
+            for (&idx, stack) in &extras.items {
                 let tile = TilePos {
                     x: cpx * CHUNK_SIZE as i32 + (idx % CHUNK_SIZE as u8) as i32,
                     y: cpy * CHUNK_SIZE as i32 + (idx / CHUNK_SIZE as u8) as i32,
@@ -1848,7 +1855,7 @@ mod sprite_system_tests {
 
         let pos = TilePos { x: 1, y: 1 };
         let mut sim = World::new(WorldSize::new(16), 0);
-        sim.tree_chops.insert(pos, TreeChop { hits: 1, last_tick: 10 });
+        sim.tree_chops.insert(crate::simulation::PackedTilePos::from_tile(pos), TreeChop { hits: 1, last_tick: 10 });
         let mut assets = WorldSpriteAssets::default();
         let rotation = Quat::IDENTITY;
 

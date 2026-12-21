@@ -35,6 +35,34 @@ fn climate_warp(x: f32, y: f32, seed: u64, salt: u64) -> (f32, f32) {
     (wx, wy)
 }
 
+/// Билинейная выборка из карты по ячейкам `CLIMATE_CELL_TILES` с координатой
+/// в тайлах. Явно читает четыре узла; порядок арифметики сохранён.
+#[inline]
+fn bilinear<T: Copy + Into<f32>>(values: &[T], side: usize, x: i32, y: i32) -> f32 {
+    let cell = CLIMATE_CELL_TILES as f32;
+    let fx = x as f32 / cell - 0.5;
+    let fy = y as f32 / cell - 0.5;
+    let x0 = fx.floor() as i32;
+    let y0 = fy.floor() as i32;
+    let tx = fx - x0 as f32;
+    let ty = fy - y0 as f32;
+
+    let max = side as i32 - 1;
+    let left = x0.clamp(0, max) as usize;
+    let right = (x0 + 1).clamp(0, max) as usize;
+    let top_row = y0.clamp(0, max) as usize * side;
+    let bottom_row = (y0 + 1).clamp(0, max) as usize * side;
+
+    let a: f32 = values[top_row + left].into();
+    let b: f32 = values[top_row + right].into();
+    let c: f32 = values[bottom_row + left].into();
+    let d: f32 = values[bottom_row + right].into();
+
+    let top = a + (b - a) * tx;
+    let bottom = c + (d - c) * tx;
+    top + (bottom - top) * ty
+}
+
 /// Среднегодовая температура глобального умеренного климата, ℃. Базовая
 /// карта хранит отклонение от неё, а не абсолютную температуру.
 pub const GLOBAL_ANNUAL_MEAN_C: f32 = 9.0;
@@ -63,20 +91,7 @@ impl ClimateMap {
 
     /// Билинейное отклонение базовой температуры от глобальной средней, ℃.
     pub fn offset_at(&self, x: i32, y: i32) -> f32 {
-        let fx = x as f32 / CLIMATE_CELL_TILES as f32 - 0.5;
-        let fy = y as f32 / CLIMATE_CELL_TILES as f32 - 0.5;
-        let x0 = fx.floor() as i32;
-        let y0 = fy.floor() as i32;
-        let tx = fx - x0 as f32;
-        let ty = fy - y0 as f32;
-        let sample = |ix: i32, iy: i32| {
-            let ix = ix.clamp(0, self.side as i32 - 1) as usize;
-            let iy = iy.clamp(0, self.side as i32 - 1) as usize;
-            self.offsets[iy * self.side + ix] as f32
-        };
-        let top = sample(x0, y0) + (sample(x0 + 1, y0) - sample(x0, y0)) * tx;
-        let bottom = sample(x0, y0 + 1) + (sample(x0 + 1, y0 + 1) - sample(x0, y0 + 1)) * tx;
-        top + (bottom - top) * ty
+        bilinear(&self.offsets, self.side, x, y)
     }
 
     /// Среднегодовая температура на тайле с учётом высоты, ℃.
@@ -167,21 +182,7 @@ impl MoistureMap {
 
     /// Билинейная влажность в [0, 1] по координате тайла.
     pub fn moisture_at(&self, x: i32, y: i32) -> f32 {
-        let cell = CLIMATE_CELL_TILES as f32;
-        let fx = x as f32 / cell - 0.5;
-        let fy = y as f32 / cell - 0.5;
-        let x0 = fx.floor() as i32;
-        let y0 = fy.floor() as i32;
-        let tx = fx - x0 as f32;
-        let ty = fy - y0 as f32;
-        let sample = |ix: i32, iy: i32| {
-            let ix = ix.clamp(0, self.side as i32 - 1) as usize;
-            let iy = iy.clamp(0, self.side as i32 - 1) as usize;
-            self.values[iy * self.side + ix] as f32
-        };
-        let top = sample(x0, y0) + (sample(x0 + 1, y0) - sample(x0, y0)) * tx;
-        let bottom = sample(x0, y0 + 1) + (sample(x0 + 1, y0 + 1) - sample(x0, y0 + 1)) * tx;
-        (top + (bottom - top) * ty) / 255.0
+        bilinear(&self.values, self.side, x, y) / 255.0
     }
 
     /// Байты карты (без заголовка `Vec`).

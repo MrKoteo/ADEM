@@ -19,10 +19,12 @@ const CELL_TILES: i32 = 16;
 /// Все стабильные виды объектов: 0–4 природные, 5–12 постройки.
 const OBJECT_KINDS: usize = 13;
 
-/// Индекс одного вида объектов.
+/// Индекс одного вида объектов. Ячейка совпадает с чанком (16×16 тайлов),
+/// поэтому позиция внутри ячейки хранится одним байтом — локальным индексом
+/// тайла в чанке.
 #[derive(Debug, Default)]
 struct TileIndex {
-    cells: HashMap<(i32, i32), Vec<TilePos>>,
+    cells: HashMap<(i32, i32), Vec<u8>>,
 }
 
 impl TileIndex {
@@ -32,15 +34,26 @@ impl TileIndex {
             pos.y.div_euclid(CELL_TILES),
         )
     }
+    #[inline]
+    fn local_index(pos: TilePos) -> u8 {
+        const MASK: i32 = CELL_TILES - 1;
+        (((pos.y & MASK) << 4) | (pos.x & MASK)) as u8
+    }
     fn insert(&mut self, pos: TilePos) {
-        self.cells.entry(Self::cell_key(pos)).or_default().push(pos);
+        self.cells
+            .entry(Self::cell_key(pos))
+            .or_default()
+            .push(Self::local_index(pos));
     }
     fn remove(&mut self, pos: TilePos) {
         let key = Self::cell_key(pos);
         let Some(cell) = self.cells.get_mut(&key) else {
             return;
         };
-        cell.retain(|&p| p != pos);
+        let local = Self::local_index(pos);
+        if let Some(index) = cell.iter().position(|&value| value == local) {
+            cell.remove(index);
+        }
         if cell.is_empty() {
             self.cells.remove(&key);
         }
@@ -71,7 +84,11 @@ impl TileIndex {
                 let Some(cell) = self.cells.get(&(cell_x, cell_y)) else {
                     continue;
                 };
-                for &pos in cell {
+                for &local in cell {
+                    let pos = TilePos {
+                        x: cell_x * CELL_TILES + (local & 0x0F) as i32,
+                        y: cell_y * CELL_TILES + (local >> 4) as i32,
+                    };
                     let dx = pos.x - center.x;
                     let dy = pos.y - center.y;
                     let distance_sq = dx * dx + dy * dy;
@@ -120,6 +137,21 @@ impl ObjectIndex {
         for index in &mut self.by_kind {
             index.cells.clear();
         }
+    }
+    /// Приближённый расход памяти индексом (для F3-панели).
+    pub(crate) fn memory_bytes(&self) -> u64 {
+        self.by_kind
+            .iter()
+            .map(|index| {
+                let cells = (index.cells.capacity() as u64) * (std::mem::size_of::<(i32, i32)>() as u64 + std::mem::size_of::<Vec<u8>>() as u64 + 1) * 8 / 7;
+                let entries: u64 = index
+                    .cells
+                    .values()
+                    .map(|cell| cell.capacity() as u64)
+                    .sum();
+                cells + entries
+            })
+            .sum()
     }
     pub(crate) fn nearest(
         &self,
