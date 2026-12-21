@@ -310,7 +310,7 @@ impl GameState {
     pub fn mark_world_replaced(&mut self) {
         self.world_epoch = self.world_epoch.wrapping_add(1);
         self.pending_rerender = true;
-        self.dirty_tiles.clear();
+        self.dirty_tiles.release();
         self.generating = false;
         self.saving = false;
         self.loading = false;

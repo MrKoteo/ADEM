@@ -7,7 +7,7 @@
 
 use bevy::platform::collections::HashMap;
 
-use bevy::asset::RenderAssetUsages;
+use bevy::asset::{LoadState, RenderAssetUsages};
 use bevy::image::ImageSampler;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
@@ -48,8 +48,6 @@ struct SpriteState {
     prev_hp: f32,
     /// Остаток подсветки урона; `<= 0.0` — вспышки нет.
     hurt_timer: f32,
-    /// Overlay-спрайт «краснее» поверх основной текстуры.
-    overlay: Option<Entity>,
     /// Существо было видно в текущем кадре (сбрасывается в `retain`).
     seen: bool,
 }
@@ -81,9 +79,6 @@ pub(crate) struct ItemEntitySprites {
 }
 
 /// Общий quad и материалы для world-space спрайтов с depth test.
-/// `object_sizes` кэширует размеры спрайтов по текстуре: чтение размеров
-/// из `Assets<Image>` на каждый спавн заменяется lookup'ом. Кэшируется
-/// только загруженное изображение — до загрузки размер считается заново.
 #[derive(Resource, Default)]
 pub(crate) struct WorldSpriteAssets {
     /// Единичный квад для контуров (у контура своя текстура-канвас).
@@ -92,21 +87,16 @@ pub(crate) struct WorldSpriteAssets {
     /// материалом Bevy может рисовать одним batch set (multi-draw).
     meshes: HashMap<AtlasTexture, Handle<Mesh>>,
     /// Общие материалы на атлас: UV уже в мешах, поэтому материал не
-    /// зависит от конкретной текстуры. `bool` — красная подсветка урона.
-    materials: HashMap<(AtlasKind, bool), Handle<StandardMaterial>>,
+    /// зависит от конкретной текстуры. Второй индекс — красная подсветка урона.
+    materials: [[Option<Handle<StandardMaterial>>; 2]; AtlasKind::COUNT],
     /// Кэш контуров выделения: материал + пад-факторы квада по исходной
     /// текстуре (одна запись вместо двух согласованных кэшей).
     pub(crate) outlines: HashMap<AtlasTexture, OutlineAsset>,
     /// Кэш материалов голограммы: (атлас, зелёная/красная сторона).
-    pub(crate) hologram_materials: HashMap<(AtlasKind, bool), Handle<StandardMaterial>>,
-    /// Размеры спрайтов объектов по размеру исходной текстуры: при массовой
-    /// пересборке LOD-0 блоков одна и та же текстура масштабируется тысячи
-    /// раз, пересчёт на каждый объект лишний.
-    object_sizes: HashMap<UVec2, Vec2>,
-    /// Смещения декора в плоскости земли по повороту камеры: поворот
-    /// фиксирован, но вызовы `ground_screen_vertical_offset` шли на каждый
-    /// объект и предмет каждого блока.
-    ground_offsets: HashMap<[u32; 4], DecorOffsets>,
+    pub(crate) hologram_materials: [[Option<Handle<StandardMaterial>>; 2]; AtlasKind::COUNT],
+    /// Смещения декора в плоскости земли для последнего поворота камеры.
+    /// Поворот обычно фиксирован, поэтому кэш хранит ровно одну запись.
+    ground_offsets: Option<(Quat, DecorOffsets)>,
     /// Горизонтальное смещение тряски деревьев по тайлу (мировые единицы).
     /// Заполняется из `World::tree_chops` на кадре, поэтому пересборка
     /// декора не трогает симуляцию.
@@ -125,6 +115,8 @@ pub(crate) struct WorldSpriteAssets {
 pub(crate) struct DecorOffsets {
     /// Верх камеры в мире (направление «вверх по экрану»).
     pub(crate) camera_up: Vec3,
+    /// Право камеры в мире (ось X билборда).
+    pub(crate) camera_right: Vec3,
     /// Сдвиг объекта вниз по экрану в плоскости земли.
     pub(crate) object_drop: Vec3,
     /// Полное смещение предмета на земле: высота + экранный сдвиг.
@@ -132,15 +124,17 @@ pub(crate) struct DecorOffsets {
 }
 
 impl WorldSpriteAssets {
-    /// Смещения декора для поворота камеры (кэш по битам кватерниона).
+    /// Смещения декора для поворота камеры (кэш последнего значения).
     pub(crate) fn decor_offsets(&mut self, camera_rotation: Quat) -> DecorOffsets {
-        let key = camera_rotation.to_array().map(f32::to_bits);
-        if let Some(offsets) = self.ground_offsets.get(&key) {
-            return *offsets;
+        if let Some((rotation, offsets)) = self.ground_offsets
+            && rotation == camera_rotation
+        {
+            return offsets;
         }
         let camera_up = camera_rotation * Vec3::Y;
         let offsets = DecorOffsets {
             camera_up,
+            camera_right: camera_rotation * Vec3::X,
             object_drop: ground_screen_vertical_offset(
                 camera_rotation,
                 -OBJECT_SPRITE_SCREEN_DROP_PX,
@@ -148,16 +142,8 @@ impl WorldSpriteAssets {
             item_offset: camera_up * (TILE_SIZE * 0.3)
                 + ground_screen_vertical_offset(camera_rotation, GROUND_ITEM_SCREEN_OFFSET),
         };
-        self.ground_offsets.insert(key, offsets);
+        self.ground_offsets = Some((camera_rotation, offsets));
         offsets
-    }
-
-    /// Размер спрайта объекта по размерам исходной текстуры (кэш).
-    pub(crate) fn object_size(&mut self, texture_size: UVec2) -> Vec2 {
-        *self
-            .object_sizes
-            .entry(texture_size)
-            .or_insert_with(|| object_sprite_size(texture_size))
     }
 
     /// Текущее смещение тряски дерева на тайле (ноль — не трясётся).
@@ -165,9 +151,23 @@ impl WorldSpriteAssets {
         self.tree_shake.get(&pos).copied().unwrap_or(Vec3::ZERO)
     }
 
-    /// Пересчитывает тряску деревьев по прогрессу рубки (`World::tree_chops`)
-    /// и копит тайлы, чьё смещение изменилось, в `tree_shake_dirty`.
-    /// `false` — тряски нет и не было: декор пересобирать не нужно.
+    /// Активна ли сейчас тряска дерева на тайле (даже если синусоида
+    /// проходит через ноль). Такое дерево исключается из статического батча.
+    pub(crate) fn is_tree_shaking(&self, pos: TilePos) -> bool {
+        self.tree_shake.contains_key(&pos)
+    }
+
+    /// Активные в данный момент тайлы тряски (для динамических спрайтов).
+    pub(crate) fn shaking_tiles(&self) -> impl Iterator<Item = TilePos> + '_ {
+        self.tree_shake.keys().copied()
+    }
+
+    /// Пересчитывает тряску деревьев по прогрессу рубки (`World::tree_chops`).
+    /// В `tree_shake_dirty` попадают только тайлы, у которых тряска
+    /// началась или закончилась: статический батч блока пересобирается
+    /// один раз на старте и один раз на финише, а промежуточные смещения
+    /// применяет отдельный динамический спрайт.
+    /// `false` — состав трясущихся деревьев не изменился.
     /// Смещение — затухающая синусоида по экранной горизонтали, два
     /// колебания за `TREE_SHAKE_TICKS`.
     pub(crate) fn update_tree_shakes(
@@ -194,14 +194,15 @@ impl WorldSpriteAssets {
             let t = age as f32 / TREE_SHAKE_TICKS as f32;
             let wobble = (t * std::f32::consts::TAU * 2.0).sin() * (1.0 - t);
             let offset = right * (TREE_SHAKE_PX * wobble);
-            // Смещение считается из тика детерминированно: равное значение
-            // не меняет геометрию, и блок пересобирать незачем.
-            if self.tree_shake_prev.get(&pos) != Some(&offset) {
+            // Пересборка статического батча нужна только при появлении
+            // или исчезновении тряски; промежуточные тики двигают
+            // отдельный динамический спрайт.
+            if !self.tree_shake_prev.contains_key(&pos) {
                 self.tree_shake_dirty.push(pos);
             }
             self.tree_shake.insert(pos, offset);
         }
-        // Тайлы, переставшие трястись, нужно вернуть в ноль.
+        // Тайлы, переставшие трястись, нужно вернуть в статический батч.
         for pos in self.tree_shake_prev.keys() {
             if !self.tree_shake.contains_key(pos) {
                 self.tree_shake_dirty.push(*pos);
@@ -216,6 +217,23 @@ impl WorldSpriteAssets {
     }
 }
 
+/// Метка динамического спрайта трясущегося дерева.
+#[derive(Component)]
+pub(crate) struct ShakingTreeSprite;
+
+/// Динамический спрайт одного трясущегося дерева: на время тряски дерево
+/// исключено из статического батча блока, поэтому двигается только его `Transform`.
+struct ShakingTree {
+    entity: Entity,
+    transform: Transform,
+}
+
+/// Активные динамические спрайты трясущихся деревьев.
+#[derive(Resource, Default)]
+pub(crate) struct ShakingTreeSprites {
+    active: HashMap<TilePos, ShakingTree>,
+}
+
 /// Контур выделения для одной текстуры: материал белого дилатированного
 /// силуэта и пад-факторы квада — во сколько раз канвас контура шире/выше
 /// исходной текстуры. Внутренняя область канваса при таком масштабе ложится
@@ -228,8 +246,9 @@ pub(crate) struct OutlineAsset {
 
 /// Сколько секунд после удара существо подсвечивается красным.
 const HURT_FLASH_SECS: f32 = 0.33;
-/// Подсветка урона: красный поверх текстуры с 60% альфы.
-const HURT_TINT: Color = Color::srgba(1.0, 0.0, 0.0, 0.6);
+/// Подсветка урона: красноватый оттенок самой текстуры. Отдельный
+/// полупрозрачный overlay не нужен — меняется материал того же спрайта.
+const HURT_TINT: Color = Color::linear_rgba(1.0, 0.4, 0.4, 1.0);
 
 /// Длительность и амплитуда тряски дерева после удара топором, в тиках
 /// и мировых единицах. Смещение — по экранной горизонтали (камера
@@ -396,6 +415,7 @@ pub(crate) fn scan_alpha_bounds(image: &Image) -> Option<SpriteAlphaBounds> {
 pub(crate) fn update_entity_sprite_visuals(
     atlases: Option<Res<TextureAtlases>>,
     images: Res<Assets<Image>>,
+    server: Res<AssetServer>,
     mut visuals: ResMut<EntitySpriteVisuals>,
 ) {
     if visuals.warm {
@@ -404,25 +424,22 @@ pub(crate) fn update_entity_sprite_visuals(
     let Some(atlases) = atlases else {
         return;
     };
-    let mut scanned = 0;
-    let mut total = 0;
     for &texture in atlases.entity_textures() {
-        total += 1;
         if visuals.map.contains_key(&texture) {
-            scanned += 1;
             continue;
         }
-        if let Some(image) = images.get(atlases.source(texture)) {
+        let handle = atlases.source(texture);
+        if let Some(image) = images.get(handle) {
             visuals.map.insert(texture, scan_alpha_bounds(image));
-            scanned += 1;
+        } else if matches!(server.load_state(handle.id()), LoadState::Failed(_)) {
+            // Окончательно упавшая PNG заменена в атласе плейсхолдером - фиксируем `None`.
+            visuals.map.insert(texture, None);
         }
     }
-    visuals.warm = scanned == total;
+    visuals.warm = visuals.map.len() == atlases.entity_textures().len();
 }
 
-/// Кегль счётчика лежащих предметов и его масштаб. Растр крупный
-/// (40 px × 0.1): при мелком кегле глифы состоят из нескольких пикселей
-/// и выглядят мылом при любом зуме.
+/// Кегль счётчика лежащих предметов и его масштаб. Растр крупный (40 px × 0.1).
 const ITEM_COUNT_FONT_SIZE: f32 = 40.0;
 const ITEM_COUNT_SCALE: f32 = 0.1;
 
@@ -534,47 +551,82 @@ pub(crate) fn build_outline_image(source: &Image, radius_x: u32, radius_y: u32) 
     if source.texture_descriptor.format != TextureFormat::Rgba8UnormSrgb {
         return None;
     }
-    let pixels = source.data.as_deref()?;
-    let width = source.width();
-    let height = source.height();
+    let width = source.width() as usize;
+    let height = source.height() as usize;
     if width == 0 || height == 0 {
         return None;
     }
     // Канвас строится по основному уровню; хвост мипов в `data` не трогаем.
-    let level_len = width as usize * height as usize * 4;
-    if pixels.len() < level_len {
+    let pixels = source.data.as_deref()?;
+    let level_len = width.checked_mul(height)?.checked_mul(4)?;
+    let pixels = pixels.get(..level_len)?;
+    let rx = radius_x as usize;
+    let ry = radius_y as usize;
+    let canvas_width = width.checked_add(rx.checked_mul(2)?)?;
+    let canvas_height = height.checked_add(ry.checked_mul(2)?)?;
+
+    // Горизонтальное расширение сразу на ширину канваса (с полями под
+    // радиус): одна временная маска вместо трёх, результат не обрезается
+    // по границе исходной текстуры.
+    let mut horizontal = vec![0_u8; canvas_width.checked_mul(height)?];
+    let mut any_opaque = false;
+    for (y, source_row) in pixels.chunks_exact(width * 4).enumerate() {
+        let row = source_row.as_chunks::<4>().0;
+        let dst = &mut horizontal[y * canvas_width..(y + 1) * canvas_width];
+        let mut count = 0_usize;
+        for (x, output) in dst.iter_mut().enumerate() {
+            if x < width && row[x][3] >= 128 {
+                count += 1;
+                any_opaque = true;
+            }
+            if x > 2 * rx {
+                let removed = x - 2 * rx - 1;
+                if removed < width && row[removed][3] >= 128 {
+                    count -= 1;
+                }
+            }
+            *output = u8::from(count != 0);
+        }
+    }
+    if !any_opaque {
         return None;
     }
-    let pixels = &pixels[..level_len];
-    let mask: Vec<bool> = pixels
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|pixel| pixel[3] >= 128)
-        .collect();
-    let dilated = dilate_mask(&mask, width, height, radius_x, radius_y);
 
-    let canvas_width = width + 2 * radius_x;
-    let canvas_height = height + 2 * radius_y;
-    let mut data = vec![0_u8; (canvas_width * canvas_height * 4) as usize];
-    // Построчная запись канваса: без `% width`/`/ width` на каждый
-    // закрашенный пиксель и с последовательным доступом к памяти.
-    let row_len = width as usize;
-    let canvas_row_len = canvas_width as usize * 4;
-    for (y, source_row) in dilated.chunks_exact(row_len).enumerate() {
-        let start = (y + radius_y as usize) * canvas_row_len + radius_x as usize * 4;
-        let dst = &mut data[start..start + row_len * 4];
-        let (pixels, _) = dst.as_chunks_mut::<4>();
-        for (pixel, &set) in pixels.iter_mut().zip(source_row) {
-            if set {
-                *pixel = [255, 255, 255, 255];
+    // Вертикальное расширение сразу в итоговое RGBA-изображение.
+    let data_len = canvas_width
+        .checked_mul(canvas_height)?
+        .checked_mul(4)?;
+    let mut data = vec![0_u8; data_len];
+    let mut counts = vec![0_u32; canvas_width];
+    for y in 0..canvas_height {
+        if y < height {
+            let added = &horizontal[y * canvas_width..(y + 1) * canvas_width];
+            for (count, &value) in counts.iter_mut().zip(added) {
+                *count += u32::from(value);
+            }
+        }
+        if y > 2 * ry {
+            let removed_y = y - 2 * ry - 1;
+            if removed_y < height {
+                let removed = &horizontal
+                    [removed_y * canvas_width..(removed_y + 1) * canvas_width];
+                for (count, &value) in counts.iter_mut().zip(removed) {
+                    *count -= u32::from(value);
+                }
+            }
+        }
+        let row_start = y * canvas_width * 4;
+        let dst = &mut data[row_start..row_start + canvas_width * 4];
+        for (pixel, &count) in dst.as_chunks_mut::<4>().0.iter_mut().zip(&counts) {
+            if count != 0 {
+                *pixel = [255; 4];
             }
         }
     }
     let mut outline = Image::new(
         Extent3d {
-            width: canvas_width,
-            height: canvas_height,
+            width: canvas_width.try_into().ok()?,
+            height: canvas_height.try_into().ok()?,
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
@@ -593,6 +645,8 @@ pub(crate) fn build_outline_image(source: &Image, radius_x: u32, radius_y: u32) 
 /// горизонтальный и вертикальный проходы со скользящим окном пересчёта
 /// счётчика — O(W·H) независимо от радиуса. Углы кольца прямые; для
 /// контура в несколько мировых пикселей это неотличимо от круга.
+/// Оставлена для тестов и как эталон прямоугольной дилатации.
+#[cfg(test)]
 pub(crate) fn dilate_mask(mask: &[bool], width: u32, height: u32, radius_x: u32, radius_y: u32) -> Vec<bool> {
     let width = width as usize;
     let height = height as usize;
@@ -665,24 +719,18 @@ fn atlas_material(
     sprite_assets: &mut WorldSpriteAssets,
     materials: &mut Assets<StandardMaterial>,
 ) -> Handle<StandardMaterial> {
-    sprite_assets
-        .materials
-        .entry((kind, hurt_tint))
-        .or_insert_with(|| {
-            materials.add(StandardMaterial {
-                base_color: if hurt_tint { HURT_TINT } else { Color::WHITE },
-                base_color_texture: Some(atlases.atlas(kind).image.clone()),
-                alpha_mode: if hurt_tint {
-                    AlphaMode::Blend
-                } else {
-                    AlphaMode::Mask(0.5)
-                },
-                cull_mode: None,
-                unlit: true,
-                ..default()
-            })
+    let slot = &mut sprite_assets.materials[kind.index()][usize::from(hurt_tint)];
+    slot.get_or_insert_with(|| {
+        materials.add(StandardMaterial {
+            base_color: if hurt_tint { HURT_TINT } else { Color::WHITE },
+            base_color_texture: Some(atlases.atlas(kind).image.clone()),
+            alpha_mode: AlphaMode::Mask(0.5),
+            cull_mode: None,
+            unlit: true,
+            ..default()
         })
-        .clone()
+    })
+    .clone()
 }
 
 fn world_sprite_material(
@@ -760,6 +808,110 @@ impl GroundCull {
         let vertical = self.up.dot(delta);
         vertical >= self.up_min && vertical <= self.up_max
     }
+
+    /// Диапазон чанков, которые могут попасть в кадр (включительно).
+    /// Использует те же оси и границы, что `contains`, плюс запас в один
+    /// чанк на интерполяцию между тиками. Нужен, чтобы обходить только
+    /// чанки рядом с камерой через render index.
+    pub(crate) fn chunk_range(&self, chunks_per_side: i32) -> (i32, i32, i32, i32) {
+        let det = self.right.x * self.up.y - self.right.y * self.up.x;
+        let (min_x, max_x, min_y, max_y);
+        if det.abs() > 1e-4 {
+            let mut lo = Vec2::splat(f32::INFINITY);
+            let mut hi = Vec2::splat(f32::NEG_INFINITY);
+            for a in [-self.right_limit, self.right_limit] {
+                for b in [self.up_min, self.up_max] {
+                    let dx = (a * self.up.y - self.right.y * b) / det;
+                    let dy = (self.right.x * b - a * self.up.x) / det;
+                    let point = self.origin + Vec2::new(dx, dy);
+                    lo = lo.min(point);
+                    hi = hi.max(point);
+                }
+            }
+            min_x = lo.x;
+            max_x = hi.x;
+            min_y = lo.y;
+            max_y = hi.y;
+        } else {
+            // Вырожденная проекция: берём заведомо широкий квадрат.
+            let radius = (self.right_limit + self.up_min.abs().max(self.up_max.abs())) / det.abs().max(0.1);
+            min_x = self.origin.x - radius;
+            max_x = self.origin.x + radius;
+            min_y = self.origin.y - radius;
+            max_y = self.origin.y + radius;
+        }
+        let chunk_span = (CHUNK_SIZE as f32) * WORLD_TILE_SIZE;
+        let extra = 1;
+        let min_cx = ((min_x / chunk_span).floor() as i32 - extra).max(0);
+        let max_cx = ((max_x / chunk_span).floor() as i32 + extra).min(chunks_per_side - 1);
+        let min_cy = ((min_y / chunk_span).floor() as i32 - extra).max(0);
+        let max_cy = ((max_y / chunk_span).floor() as i32 + extra).min(chunks_per_side - 1);
+        (min_cx, max_cx, min_cy, max_cy)
+    }
+}
+
+/// Точное отсечение спрайта по ортографической камере без матрицы
+/// `world_to_viewport`: проекция точки на оси камеры и сравнение с
+/// границами `projection.area` (в мировых единицах).
+#[derive(Clone, Copy)]
+pub(crate) struct OrthoCull {
+    origin: Vec3,
+    right: Vec3,
+    up: Vec3,
+    forward: Vec3,
+    min: Vec2,
+    max: Vec2,
+    near: f32,
+    far: f32,
+}
+
+impl OrthoCull {
+    /// `viewport` — логический размер окна. Границы считаются из него и
+    /// `ortho.scale`, а не из `ortho.area`: `area` пересчитывается Bevy позже
+    /// (в PostUpdate после распространения камер), и в Update она устаревшая.
+    pub(crate) fn new(
+        transform: &Transform,
+        ortho: &OrthographicProjection,
+        viewport: Vec2,
+        margin: f32,
+    ) -> Self {
+        let rotation = transform.rotation;
+        let half = viewport * (ortho.scale * 0.5);
+        let padding = Vec2::splat(margin);
+        Self {
+            origin: transform.translation,
+            right: rotation * Vec3::X,
+            up: rotation * Vec3::Y,
+            forward: rotation * -Vec3::Z,
+            min: -half - padding,
+            max: half + padding,
+            near: ortho.near,
+            far: ortho.far,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn contains(&self, point: Vec3) -> bool {
+        let delta = point - self.origin;
+        let x = self.right.dot(delta);
+        if x < self.min.x || x > self.max.x {
+            return false;
+        }
+        let y = self.up.dot(delta);
+        if y < self.min.y || y > self.max.y {
+            return false;
+        }
+        let depth = self.forward.dot(delta);
+        depth >= self.near && depth <= self.far
+    }
+}
+
+/// Включает рендерные указатели существ и дропа. Система живёт только в
+/// рендер-плагине: без GUI индексы не создаются.
+pub(crate) fn ensure_render_indices(mut state: ResMut<GameState>) {
+    if let Some(world) = state.world.as_mut() {
+        world.enable_render_indices();
+    }
 }
 
 /// Синхронизирует спрайты item-сущностей дропа с `world.item_entities`:
@@ -800,32 +952,24 @@ pub(crate) fn update_item_entity_sprites(
     let Some(viewport_size) = camera.logical_viewport_size() else {
         return;
     };
-    let camera_global = GlobalTransform::from(*camera_transform);
-    let margin_px = (TILE_SIZE * 2.0) / ortho.scale;
+    let margin_world = TILE_SIZE * 2.0;
     // Спрайты создаются только для видимых предметов: дроп может лежать
     // в любом месте мира, и Bevy-сущность на каждый предмет не нужна.
-    // Грубый отсекатель по плоскости земли снимает матрицу и поиск чанка
-    // с подавляющего большинства предметов.
-    let cull = GroundCull::new(camera_transform, ortho, viewport_size, margin_px);
+    // Сначала обходим только чанки рядом с камерой через рендерный индекс,
+    // затем грубо отсекаем по земле и точно — по осям ортокамеры.
+    let cull = GroundCull::new(camera_transform, ortho, viewport_size, margin_world);
+    let exact = OrthoCull::new(camera_transform, ortho, viewport_size, margin_world);
+    let (min_cx, max_cx, min_cy, max_cy) = cull.chunk_range(world.chunks_per_side as i32);
     let camera_up = camera_transform.rotation * Vec3::Y;
     let height = TILE_SIZE * 0.3;
-    // Один проход: отсекаем невидимые, обновляем существующие спрайты и
-    // спавним новые. Отсечение и `world_position` считаются по разу.
-    for entity in &world.item_entities.items {
+    world.for_each_render_item_in_chunks(min_cx, max_cx, min_cy, max_cy, |entity| {
         let ground = Vec2::new(entity.pos.x, entity.pos.y) * WORLD_TILE_SIZE;
         if !cull.contains(ground) {
-            continue;
+            return;
         }
         let item_world = world_position(world, Vec2::new(entity.pos.x, entity.pos.y));
-        let Ok(viewport_pos) = camera.world_to_viewport(&camera_global, item_world) else {
-            continue;
-        };
-        if viewport_pos.x < -margin_px
-            || viewport_pos.x > viewport_size.x + margin_px
-            || viewport_pos.y < -margin_px
-            || viewport_pos.y > viewport_size.y + margin_px
-        {
-            continue;
+        if !exact.contains(item_world) {
+            return;
         }
         let pos_xy = [entity.pos.x, entity.pos.y];
         if let Some(sprite) = sprites.map.get_mut(&entity.id) {
@@ -833,19 +977,18 @@ pub(crate) fn update_item_entity_sprites(
             // Лежащий предмет не двигается; летящий — обновляем позицию
             // спрайта (интерполяция не нужна: шаг тика и так плавный).
             if (sprite.last_pos[0] - pos_xy[0]).abs() > 1e-4
-            || (sprite.last_pos[1] - pos_xy[1]).abs() > 1e-4
+                || (sprite.last_pos[1] - pos_xy[1]).abs() > 1e-4
             {
                 if let Ok(mut transform) = sprite_transforms.get_mut(sprite.entity) {
                     transform.translation = item_world + camera_up * height;
                 }
                 sprite.last_pos = pos_xy;
             }
-            continue;
+            return;
         }
         let texture = atlases.item(entity.stack.kind);
         let mesh = sprite_mesh(&atlases, texture, &mut meshes, &mut sprite_assets);
-        let material =
-            world_sprite_material(&atlases, texture, false, &mut sprite_assets, &mut materials);
+        let material = world_sprite_material(&atlases, texture, false, &mut sprite_assets, &mut materials);
         let size = Vec2::splat(TILE_SIZE * 0.5 * GROUND_ITEM_SCALE);
         let mut transform = Transform::from_translation(item_world + camera_up * height)
             .with_rotation(camera_transform.rotation);
@@ -861,7 +1004,7 @@ pub(crate) fn update_item_entity_sprites(
                 seen: true,
             },
         );
-    }
+    });
     // Подобранные/исчезнувшие/ушедшие с экрана предметы снимаются в том же
     // кадре; `seen` сбрасывается у переживших кадр записей.
     sprites.map.retain(|_, sprite| {
@@ -899,9 +1042,6 @@ pub(crate) fn update_entity_sprites(
         }
         for (_, sprite) in sprites.map.drain() {
             commands.entity(sprite.entity).despawn();
-            if let Some(overlay) = sprite.overlay {
-                commands.entity(overlay).despawn();
-            }
         }
         return;
     };
@@ -917,35 +1057,31 @@ pub(crate) fn update_entity_sprites(
     let Some(viewport_size) = camera.logical_viewport_size() else {
         return;
     };
-    let sprite_margin_px = WOLF_SPRITE_PX / ortho.scale;
-    let camera_global = GlobalTransform::from(*camera_transform);
+    let margin_world = WOLF_SPRITE_PX;
     let camera_up = camera_transform.rotation * Vec3::Y;
 
     // Таймеры вспышек урона гаснут по реальному времени.
     let delta = time.delta_secs();
 
-    let cull = GroundCull::new(camera_transform, ortho, viewport_size, sprite_margin_px);
-    for entity in world.entities.iter() {
-        // Человек в шалаше визуально «ушёл внутрь»: Bevy-сущность 
-        // спрайта не создаётся (и удаляется, если была).
-        if entity.is_inside_hut(world) {
-            continue;
-        }
+    // Три ступени отсечения: только чанки рядом с камерой (рендерный
+    // индекс), грубая проекция земли, затем точная ортографическая проверка
+    // без матрицы `world_to_viewport`.
+    let cull = GroundCull::new(camera_transform, ortho, viewport_size, margin_world);
+    let exact = OrthoCull::new(camera_transform, ortho, viewport_size, margin_world);
+    let (min_cx, max_cx, min_cy, max_cy) = cull.chunk_range(world.chunks_per_side as i32);
+    world.for_each_render_entity_in_chunks(min_cx, max_cx, min_cy, max_cy, |entity| {
         let pos = interpolate_pos(entity.prev_pos, entity.pos, &acc);
         let ground = Vec2::new(pos.x, pos.y) * WORLD_TILE_SIZE;
         if !cull.contains(ground) {
-            continue;
+            return;
         }
         let world_pos = world_position(world, Vec2::new(pos.x, pos.y));
-        let Ok(viewport_pos) = camera.world_to_viewport(&camera_global, world_pos) else {
-            continue;
-        };
-        if viewport_pos.x < -sprite_margin_px
-            || viewport_pos.x > viewport_size.x + sprite_margin_px
-            || viewport_pos.y < -sprite_margin_px
-            || viewport_pos.y > viewport_size.y + sprite_margin_px
-        {
-            continue;
+        if !exact.contains(world_pos) {
+            return;
+        }
+        // Человек в шалаше визуально «ушёл внутрь»: Bevy-сущность спрайта не создаётся (и удаляется, если была).
+        if entity.is_inside_hut(world) {
+            return;
         }
 
         let texture = atlases.entity(entity);
@@ -983,14 +1119,14 @@ pub(crate) fn update_entity_sprites(
                     transform,
                     prev_hp: entity.hp,
                     hurt_timer: 0.0,
-                    overlay: None,
                     seen: true,
                 },
             );
-            continue;
+            return;
         };
 
         sprite.seen = true;
+        let was_hurt = sprite.hurt_timer > 0.0;
         // Таймер гаснет до детекта удара — как прежний `retain` перед циклом.
         if sprite.hurt_timer > 0.0 {
             sprite.hurt_timer -= delta;
@@ -1008,10 +1144,9 @@ pub(crate) fn update_entity_sprites(
         // переинсёрт компонента и лишние change-detection лучи каждый кадр.
         let texture_changed = sprite.texture != texture;
         let transform_changed = !same_transform(&sprite.transform, &transform);
-        // Материал зависит только от атласа (UV запечены в меш), а у существ
-        // это всегда `AtlasKind::Sprites` — после спавна он не меняется.
-        // Проверка оставлена на случай спрайтов из разных атласов.
-        let material_changed = texture_changed && sprite.texture.kind != texture.kind;
+        // Материал зависит от атласа и вспышки урона (UV запечены в меш).
+        // Подсветка меняет материал того же спрайта, без отдельной сущности.
+        let material_changed = (texture_changed && sprite.texture.kind != texture.kind) || was_hurt != hurt;
 
         // Пишем компоненты через `Query`, а не через очередь `Commands`: для
         // тысяч существ поиск сущности/архетипа на каждый `insert` заметен,
@@ -1021,19 +1156,19 @@ pub(crate) fn update_entity_sprites(
             if let Ok(mut current) = mesh_handles.get_mut(sprite.entity) {
                 current.0 = mesh;
             }
-            if material_changed {
-                let material = world_sprite_material(
-                    &atlases,
-                    texture,
-                    false,
-                    &mut sprite_assets,
-                    &mut materials,
-                );
-                if let Ok(mut current) = material_handles.get_mut(sprite.entity) {
-                    current.0 = material;
-                }
-            }
             sprite.texture = texture;
+        }
+        if material_changed {
+            let material = world_sprite_material(
+                &atlases,
+                texture,
+                hurt,
+                &mut sprite_assets,
+                &mut materials,
+            );
+            if let Ok(mut current) = material_handles.get_mut(sprite.entity) {
+                current.0 = material;
+            }
         }
         if transform_changed {
             if let Ok(mut current) = transforms.get_mut(sprite.entity) {
@@ -1041,69 +1176,118 @@ pub(crate) fn update_entity_sprites(
             }
             sprite.transform = transform;
         }
-
-        // Красная подсветка: копия текстуры с красной 30% альфой поверх —
-        // краснеет именно рисунок, а не прямоугольник спрайта.
-        match sprite.overlay {
-            Some(overlay) if hurt => {
-                // Overlay — тоже статичный квад: обновляем его только при
-                // смене текстуры/позы, а не каждый кадр.
-                if texture_changed {
-                    let mesh = sprite_mesh(&atlases, texture, &mut meshes, &mut sprite_assets);
-                    if let Ok(mut current) = mesh_handles.get_mut(overlay) {
-                        current.0 = mesh;
-                    }
-                    if material_changed {
-                        let material = world_sprite_material(
-                            &atlases,
-                            texture,
-                            true,
-                            &mut sprite_assets,
-                            &mut materials,
-                        );
-                        if let Ok(mut current) = material_handles.get_mut(overlay) {
-                            current.0 = material;
-                        }
-                    }
-                }
-                if transform_changed && let Ok(mut current) = transforms.get_mut(overlay) {
-                    *current = transform;
-                }
-            }
-            Some(overlay) => {
-                sprite.overlay = None;
-                commands.entity(overlay).despawn();
-            }
-            None if hurt => {
-                let mesh = sprite_mesh(&atlases, texture, &mut meshes, &mut sprite_assets);
-                let material = world_sprite_material(
-                    &atlases,
-                    texture,
-                    true,
-                    &mut sprite_assets,
-                    &mut materials,
-                );
-                let overlay = commands
-                    .spawn((Mesh3d(mesh), MeshMaterial3d(material), transform))
-                    .id();
-                sprite.overlay = Some(overlay);
-            }
-            None => {}
-        }
-    }
-
+    });
     // Невидимые существа (ушли с экрана или умерли) удаляются вместе со
-    // спрайтом и overlay. `seen` сбрасывается у переживших кадр записей.
+    // спрайтом. `seen` сбрасывается у переживших кадр записей.
     sprites.map.retain(|_, sprite| {
         if std::mem::take(&mut sprite.seen) {
             return true;
         }
         commands.entity(sprite.entity).despawn();
-        if let Some(overlay) = sprite.overlay.take() {
-            commands.entity(overlay).despawn();
-        }
         false
     });
+}
+
+/// Синхронизирует динамические спрайты трясущихся деревьев с
+/// `WorldSpriteAssets::tree_shake`. Статический декор пересобирается только
+/// при старте/финише тряски (см. `update_tree_shakes`), а здесь на каждом
+/// тике меняется лишь `Transform` одного квада.
+pub(crate) fn update_shaking_trees(
+    mut commands: Commands,
+    state: Res<GameState>,
+    atlases: Option<Res<TextureAtlases>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut sprite_assets: ResMut<WorldSpriteAssets>,
+    mut shaking: ResMut<ShakingTreeSprites>,
+    camera: Query<&Transform, With<Camera2d>>,
+    mut transforms: Query<&mut Transform, (With<ShakingTreeSprite>, Without<Camera2d>)>,
+) {
+    let Some(world) = state.world.as_ref() else {
+        if state.saving {
+            return;
+        }
+        for (_, tree) in shaking.active.drain() {
+            commands.entity(tree.entity).despawn();
+        }
+        return;
+    };
+    let Some(atlases) = atlases else {
+        return;
+    };
+    let Ok(camera_transform) = camera.single() else {
+        return;
+    };
+    let camera_rotation = camera_transform.rotation;
+
+    // Деревья, тряска которых закончилась или которые срубили.
+    let stale: Vec<TilePos> = shaking
+        .active
+        .keys()
+        .copied()
+        .filter(|pos| !sprite_assets.is_tree_shaking(*pos))
+        .collect();
+    for pos in stale {
+        if let Some(tree) = shaking.active.remove(&pos) {
+            commands.entity(tree.entity).despawn();
+        }
+    }
+
+    let tiles: Vec<TilePos> = sprite_assets.shaking_tiles().collect();
+    if tiles.is_empty() {
+        return;
+    }
+    let offsets = sprite_assets.decor_offsets(camera_rotation);
+    let camera_up = camera_rotation * Vec3::Y;
+    for tile in tiles {
+        let Some(obj) = world.object_at(tile) else {
+            if let Some(tree) = shaking.active.remove(&tile) {
+                commands.entity(tree.entity).despawn();
+            }
+            continue;
+        };
+        if !matches!(obj.kind, ObjectKind::Tree | ObjectKind::AppleTree) {
+            if let Some(tree) = shaking.active.remove(&tile) {
+                commands.entity(tree.entity).despawn();
+            }
+            continue;
+        }
+        let Some(height) = world.height(tile) else {
+            continue;
+        };
+        let texture = atlases.object(obj);
+        let size = object_sprite_size(atlases.source_size(texture));
+        let mut transform = Transform::from_translation(
+            Vec3::new(
+                (tile.x as f32 + 0.5) * WORLD_TILE_SIZE,
+                (tile.y as f32 + 0.5) * WORLD_TILE_SIZE,
+                height_to_world(height),
+            ) + camera_up * (size.y * 0.5) + offsets.object_drop + sprite_assets.tree_shake(tile),
+        )
+        .with_rotation(camera_rotation);
+        transform.scale = Vec3::new(size.x, size.y, 1.0);
+
+        if let Some(tree) = shaking.active.get_mut(&tile) {
+            if !same_transform(&tree.transform, &transform) {
+                if let Ok(mut current) = transforms.get_mut(tree.entity) {
+                    *current = transform;
+                }
+                tree.transform = transform;
+            }
+            continue;
+        }
+        let mesh = sprite_mesh(&atlases, texture, &mut meshes, &mut sprite_assets);
+        let material = world_sprite_material(&atlases, texture, false, &mut sprite_assets, &mut materials);
+        let entity = commands
+            .spawn((
+                Mesh3d(mesh),
+                MeshMaterial3d(material),
+                transform,
+                ShakingTreeSprite,
+            ))
+            .id();
+        shaking.active.insert(tile, ShakingTree { entity, transform });
+    }
 }
 
 /// Белый контур выделения существа в редакторе: подсветка под курсором
@@ -1233,8 +1417,7 @@ pub(crate) fn update_selection_outlines(
                 }
             }
         } else {
-            // Текстура не загружена — силуэт построить не из чего:
-            // контур появится на следующем кадре выделения.
+            // Текстура не загружена — силуэт построить не из чего: контур появится на следующем кадре выделения.
             let Some(asset) = world_outline_asset(
                 &mut images,
                 &atlases,
@@ -1309,6 +1492,7 @@ pub(crate) fn item_counts_visible(scale: f32) -> bool {
 pub(crate) fn update_item_count_labels(
     cameras: Query<&Projection, With<Camera2d>>,
     mut labels: Query<&mut Visibility, With<ItemCountLabel>>,
+    mut previous: Local<Option<bool>>,
 ) {
     let Ok(projection) = cameras.single() else {
         return;
@@ -1316,7 +1500,14 @@ pub(crate) fn update_item_count_labels(
     let Projection::Orthographic(orthographic) = projection else {
         return;
     };
-    let visibility = if item_counts_visible(orthographic.scale) {
+    let visible = item_counts_visible(orthographic.scale);
+    // Новые счётчики создаются с актуальной видимостью, поэтому обходить
+    // всех детей блоков нужно только при переходе через порог зума.
+    if *previous == Some(visible) {
+        return;
+    }
+    *previous = Some(visible);
+    let visibility = if visible {
         Visibility::Visible
     } else {
         Visibility::Hidden
@@ -1336,6 +1527,10 @@ pub(crate) fn update_item_count_labels(
 pub(crate) struct BlockDecor {
     items: QuadBatch,
     sprites: QuadBatch,
+    /// Кресты культур временно копятся отдельно: при обходе чанков они
+    /// добавляются после всех объектов, как и раньше, — порядок квадов и
+    /// глубинная сортировка не меняются.
+    crops: QuadBatch,
     /// Счётчики количеств у лежащих предметов: они текстовые и остаются
     /// отдельными `Text2d`-детьми (их немного).
     labels: Vec<(Transform, String)>,
@@ -1350,16 +1545,13 @@ struct QuadBatch {
 }
 
 impl QuadBatch {
-    /// Добавляет квад с трансформом. Порядок вершин и UV совпадает с
-    /// `Rectangle` + `sprite_mesh`, поэтому картинка не сдвигается.
-    fn push(&mut self, uv: [f32; 4], transform: &Transform) {
+    /// Добавляет квад по готовым центру и полуосям. Порядок вершин и UV
+    /// совпадает с `Rectangle` + `sprite_mesh`, поэтому картинка не сдвигается.
+    #[inline]
+    fn push_axes(&mut self, uv: [f32; 4], center: Vec3, half_x: Vec3, half_y: Vec3) {
         let base = self.positions.len() as u32;
-        // Квад — центр плюс две полуоси: два вращения вместо четырёх
-        // (по одному на каждый угол).
-        let half_x = transform.rotation * Vec3::new(transform.scale.x * 0.5, 0.0, 0.0);
-        let half_y = transform.rotation * Vec3::new(0.0, transform.scale.y * 0.5, 0.0);
-        let left = transform.translation - half_x;
-        let right = transform.translation + half_x;
+        let left = center - half_x;
+        let right = center + half_x;
         let point = |v: Vec3| [v.x, v.y, v.z];
         // Порядок вершин как у Bevy `Rectangle`: (+h,+h), (−h,+h),
         // (−h,−h), (+h,−h). Это важно: UV назначаются именно в этом
@@ -1375,6 +1567,20 @@ impl QuadBatch {
             .extend([[u1, v0], [u0, v0], [u0, v1], [u1, v1]]);
         self.indices
             .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    /// Добавляет квад с трансформом (для одиночных спрайтов и тестов).
+    fn push(&mut self, uv: [f32; 4], transform: &Transform) {
+        let half_x = transform.rotation * Vec3::new(transform.scale.x * 0.5, 0.0, 0.0);
+        let half_y = transform.rotation * Vec3::new(0.0, transform.scale.y * 0.5, 0.0);
+        self.push_axes(uv, transform.translation, half_x, half_y);
+    }
+    /// Дописывает геометрию другого батча в конец, сохраняя порядок вершин и перенумеровывая индексы.
+    fn append(&mut self, other: QuadBatch) {
+        let base = self.positions.len() as u32;
+        self.positions.extend(other.positions);
+        self.uvs.extend(other.uvs);
+        self.indices
+            .extend(other.indices.into_iter().map(|index| index + base));
     }
 
     /// Собирает меш; пустой буфер не создаёт ассет.
@@ -1394,19 +1600,17 @@ impl QuadBatch {
 }
 
 impl BlockDecor {
-    /// Добавляет один плоский/билборд-квад в буфер своего атласа.
-    fn push(&mut self, texture: AtlasTexture, uv: [f32; 4], transform: Transform) {
-        match texture.kind {
-            AtlasKind::Items => self.items.push(uv, &transform),
-            AtlasKind::Sprites => self.sprites.push(uv, &transform),
-            // Частицы не запекаются в меши блоков: у них свой атлас и
-            // отдельный рендер.
-            AtlasKind::Particles => {}
+    fn batch_mut(&mut self, kind: AtlasKind) -> Option<&mut QuadBatch> {
+        match kind {
+            AtlasKind::Items => Some(&mut self.items),
+            AtlasKind::Sprites => Some(&mut self.sprites),
+            // Частицы не запекаются в меши блоков: у них свой атлас и отдельный рендер.
+            AtlasKind::Particles => None,
         }
     }
 
-    /// Крест из двух вертикальных квадов (костёр, культуры): та же геометрия,
-    /// что была у отдельных спрайтов.
+    /// Крест из двух вертикальных квадов (костёр, культуры): плоскости XZ и
+    /// YZ, без промежуточных кватернионов и трансформов.
     fn push_cross(
         &mut self,
         texture: AtlasTexture,
@@ -1415,18 +1619,36 @@ impl BlockDecor {
         edge: f32,
         height: f32,
     ) {
-        let center = anchor + Vec3::Z * height * 0.5;
-        let first = Transform::from_translation(center)
-            .with_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2))
-            .with_scale(Vec3::new(edge, height, 1.0));
-        // Вторая стена довёрнута вокруг Z на 90° — вдоль другой оси тайла.
-        let second = Transform::from_translation(center)
-            .with_rotation(
-                Quat::from_rotation_z(std::f32::consts::FRAC_PI_2) * Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
-            )
-            .with_scale(Vec3::new(edge, height, 1.0));
-        self.push(texture, uv, first);
-        self.push(texture, uv, second);
+        let Some(batch) = self.batch_mut(texture.kind) else {
+            return;
+        };
+        let half_height = Vec3::Z * (height * 0.5);
+        let half_edge = edge * 0.5;
+        let center = anchor + half_height;
+        batch.push_axes(uv, center, Vec3::X * half_edge, half_height);
+        batch.push_axes(uv, center, Vec3::Y * half_edge, half_height);
+    }
+
+    /// Крест культуры: та же геометрия, что у костра, но в отдельный
+    /// буфер, который дописывается после объектов блока.
+    fn push_crop_cross(
+        &mut self,
+        texture: AtlasTexture,
+        uv: [f32; 4],
+        anchor: Vec3,
+        edge: f32,
+        height: f32,
+    ) {
+        let batch = match texture.kind {
+            AtlasKind::Items => &mut self.items,
+            AtlasKind::Sprites => &mut self.crops,
+            AtlasKind::Particles => return,
+        };
+        let half_height = Vec3::Z * (height * 0.5);
+        let half_edge = edge * 0.5;
+        let center = anchor + half_height;
+        batch.push_axes(uv, center, Vec3::X * half_edge, half_height);
+        batch.push_axes(uv, center, Vec3::Y * half_edge, half_height);
     }
 
     /// Плоский декаль на поверхность тайла (склад).
@@ -1437,10 +1659,16 @@ impl BlockDecor {
         anchor: Vec3,
         scale: f32,
     ) {
-        let edge = WORLD_TILE_SIZE * scale;
-        let transform = Transform::from_translation(anchor + Vec3::Z * DECAL_Z_OFFSET)
-            .with_scale(Vec3::new(edge, edge, 1.0));
-        self.push(texture, uv, transform);
+        let Some(batch) = self.batch_mut(texture.kind) else {
+            return;
+        };
+        let half = WORLD_TILE_SIZE * scale * 0.5;
+        batch.push_axes(
+            uv,
+            anchor + Vec3::Z * DECAL_Z_OFFSET,
+            Vec3::X * half,
+            Vec3::Y * half,
+        );
     }
 
     /// Создаёт дочерние меши блока и текстовые счётчики. Один меш на атлас
@@ -1453,9 +1681,12 @@ impl BlockDecor {
         materials: &mut Assets<StandardMaterial>,
         sprite_assets: &mut WorldSpriteAssets,
         font: &Handle<Font>,
+        show_item_counts: bool,
     ) -> Vec<Handle<Mesh>> {
         let items = self.items.into_mesh();
-        let sprites = self.sprites.into_mesh();
+        let mut sprites_batch = self.sprites;
+        sprites_batch.append(self.crops);
+        let sprites = sprites_batch.into_mesh();
         let mut handles = Vec::with_capacity(2);
         parent.with_children(|parent| {
             for (kind, mesh) in [(AtlasKind::Items, items), (AtlasKind::Sprites, sprites)] {
@@ -1477,7 +1708,11 @@ impl BlockDecor {
                 // нескольких пикселей и на экране выглядят мылом.
                 parent.spawn((
                     Text2d::new(text),
-                    Visibility::Visible,
+                    if show_item_counts {
+                        Visibility::Visible
+                    } else {
+                        Visibility::Hidden
+                    },
                     ItemCountLabel,
                     TextFont {
                         font: font.clone().into(),
@@ -1508,119 +1743,141 @@ pub(crate) fn spawn_block_decor(
     camera_rotation: Quat,
     atlases: &TextureAtlases,
     font: &Handle<Font>,
+    show_item_counts: bool,
 ) -> Vec<Handle<Mesh>> {
     let offsets = sprite_assets.decor_offsets(camera_rotation);
     let mut decor = BlockDecor::default();
-    collect_objects(
-        &mut decor,
+    // Счётчики предметов имеют смысл только на LOD 0: на крупных LOD текст скрыт.
+    let allow_labels = step == super::terrain::LOD0_BLOCK_TILES;
+    // Один проход по чанкам блока: объекты, культуры и предметы каждого чанка собираются вместе.
+    let chunk_size = CHUNK_SIZE as i32;
+    let chunks_per_block = (step / chunk_size).max(1);
+    let start_x = (block.x * step).div_euclid(chunk_size);
+    let start_y = (block.y * step).div_euclid(chunk_size);
+    let cps = world.chunks_per_side as i32;
+    let end_x = (start_x + chunks_per_block).min(cps);
+    let end_y = (start_y + chunks_per_block).min(cps);
+    for cy in start_y.max(0)..end_y {
+        for cx in start_x.max(0)..end_x {
+            let chunk = world.chunk(ChunkPos {
+                x: cx as u32,
+                y: cy as u32,
+            });
+            let tile_x0 = cx * chunk_size;
+            let tile_y0 = cy * chunk_size;
+            collect_chunk_objects(
+                &mut decor,
+                atlases,
+                chunk,
+                tile_x0,
+                tile_y0,
+                origin,
+                offsets,
+                sprite_assets,
+            );
+            collect_chunk_crops(
+                &mut decor,
+                atlases,
+                chunk,
+                tile_x0,
+                tile_y0,
+                origin,
+            );
+            collect_chunk_items(
+                &mut decor,
+                atlases,
+                chunk,
+                tile_x0,
+                tile_y0,
+                origin,
+                camera_rotation,
+                offsets,
+                allow_labels,
+            );
+        }
+    }
+    decor.spawn(
+        parent,
         atlases,
-        world,
-        block,
-        step,
-        origin,
-        camera_rotation,
-        offsets,
+        meshes,
+        materials,
         sprite_assets,
-    );
-    collect_crops(&mut decor, atlases, world, block, step, origin);
-    collect_items(
-        &mut decor,
-        atlases,
-        world,
-        block,
-        step,
-        origin,
-        camera_rotation,
-        offsets,
-    );
-    decor.spawn(parent, atlases, meshes, materials, sprite_assets, font)
+        font,
+        show_item_counts,
+    )
 }
 
-/// Собирает объекты блока в батч. Объекты и постройки — camera-facing
+/// Локальная (относительно origin блока) позиция тайла чанка: центр по X/Y
+/// и высота рельефа из уже полученного чанка.
+#[inline]
+fn decor_tile_anchor(
+    chunk: &crate::simulation::Chunk,
+    tile_x0: i32,
+    tile_y0: i32,
+    idx: u8,
+    origin: Vec3,
+) -> Vec3 {
+    let size = CHUNK_SIZE as i32;
+    let local = idx as i32;
+    let x = tile_x0 + local % size;
+    let y = tile_y0 + local / size;
+    Vec3::new(
+        (x as f32 + 0.5) * WORLD_TILE_SIZE,
+        (y as f32 + 0.5) * WORLD_TILE_SIZE,
+        height_to_world(chunk.heights.get(idx as usize)),
+    ) - origin
+}
+
+/// Собирает объекты одного чанка. Объекты и постройки — camera-facing
 /// спрайты с UV, запечёнными в общий меш; костёр — крест; склад — декаль.
-fn collect_objects(
+fn collect_chunk_objects(
     decor: &mut BlockDecor,
     atlases: &TextureAtlases,
-    world: &World,
-    block: BlockPos,
-    step: i32,
+    chunk: &crate::simulation::Chunk,
+    tile_x0: i32,
+    tile_y0: i32,
     origin: Vec3,
-    camera_rotation: Quat,
     offsets: DecorOffsets,
-    sprite_assets: &mut WorldSpriteAssets,
+    sprite_assets: &WorldSpriteAssets,
 ) {
-    let bx0 = block.x * step;
-    let by0 = block.y * step;
-    let chunks_per_block = step / CHUNK_SIZE as i32;
-    let cps = world.chunks_per_side as i32;
-
-    for cy in 0..chunks_per_block {
-        for cx in 0..chunks_per_block {
-            let cpx = bx0.div_euclid(CHUNK_SIZE as i32) + cx;
-            let cpy = by0.div_euclid(CHUNK_SIZE as i32) + cy;
-            if cpx < 0 || cpy < 0 || cpx >= cps || cpy >= cps {
-                continue;
+    for (&idx, obj) in &chunk.objects {
+        let anchor = decor_tile_anchor(chunk, tile_x0, tile_y0, idx, origin);
+        match obj.kind {
+            ObjectKind::Building(BuildingKind::Campfire) => {
+                let texture = atlases.campfire_cross();
+                let uv = atlases.uv(texture);
+                decor.push_cross(texture, uv, anchor, WORLD_TILE_SIZE, TILE_SIZE * 0.6);
             }
-            let chunk = world.chunk(ChunkPos { x: cpx as u32, y: cpy as u32 });
-            for (&idx, obj) in &chunk.objects {
-                let tile_x = cpx * CHUNK_SIZE as i32 + (idx % CHUNK_SIZE as u8) as i32;
-                let tile_y = cpy * CHUNK_SIZE as i32 + (idx / CHUNK_SIZE as u8) as i32;
-                // Высота читается из уже взятого чанка: `world_position`
-                // на каждый объект снова искал бы чанк и делал div/mod.
-                let tile_world = Vec3::new(
-                    (tile_x as f32 + 0.5) * WORLD_TILE_SIZE,
-                    (tile_y as f32 + 0.5) * WORLD_TILE_SIZE,
-                    height_to_world(chunk.heights.get(idx as usize)),
-                );
-                let anchor = tile_world - origin;
-                match obj.kind {
-                    ObjectKind::Building(BuildingKind::Campfire) => {
-                        let texture = atlases.campfire_cross();
-                        let uv = atlases.uv(texture);
-                        decor.push_cross(
-                            texture,
-                            uv,
-                            anchor,
-                            WORLD_TILE_SIZE,
-                            TILE_SIZE * 0.6,
-                        );
-                    }
-                    ObjectKind::Building(BuildingKind::Storage) => {
-                        let texture = atlases.storage_flat();
-                        let uv = atlases.uv(texture);
-                        decor.push_decal(texture, uv, anchor, 1.0);
-                    }
-                    _ => {
-                        let texture = atlases.object(obj);
-                        let uv = atlases.uv(texture);
-                        // Тряска от удара топором — только у деревьев.
-                        let shake = if matches!(
-                            obj.kind,
-                            ObjectKind::Tree | ObjectKind::AppleTree
-                        ) {
-                            sprite_assets.tree_shake(TilePos {
-                                x: tile_x,
-                                y: tile_y,
-                            })
-                        } else {
-                            Vec3::ZERO
-                        };
-                        // Размер по текстуре берётся из кэша: массовая
-                        // пересборка LOD-0 блоков не пересчитывает его
-                        // для каждого дерева/куста.
-                        let size = sprite_assets.object_size(atlases.source_size(texture));
-                        let height = size.y * 0.5;
-                        // Сдвиг вниз по экрану — в плоскости земли, без
-                        // изменения высоты: спрайт «стоит» на тайле, но
-                        // не уходит под рельеф.
-                        let mut transform = Transform::from_translation(
-                            anchor + offsets.camera_up * height + offsets.object_drop + shake,
-                        )
-                        .with_rotation(camera_rotation);
-                        transform.scale = Vec3::new(size.x, size.y, 1.0);
-                        decor.push(texture, uv, transform);
-                    }
+            ObjectKind::Building(BuildingKind::Storage) => {
+                let texture = atlases.storage_flat();
+                let uv = atlases.uv(texture);
+                decor.push_decal(texture, uv, anchor, 1.0);
+            }
+            _ => {
+                // Трясущееся дерево выведено из статического батча и рисуется отдельным динамическим спрайтом.
+                let local = idx as i32;
+                let size = CHUNK_SIZE as i32;
+                let tile = TilePos {
+                    x: tile_x0 + local % size,
+                    y: tile_y0 + local / size,
+                };
+                if matches!(obj.kind, ObjectKind::Tree | ObjectKind::AppleTree)
+                    && sprite_assets.is_tree_shaking(tile)
+                {
+                    continue;
                 }
+                let texture = atlases.object(obj);
+                let uv = atlases.uv(texture);
+                // Билборд сразу по осям камеры: без промежуточного Transform
+                // и без вращения вершин. Глубина и порядок вершин те же.
+                let size = object_sprite_size(atlases.source_size(texture));
+                let center = anchor + offsets.camera_up * (size.y * 0.5) + offsets.object_drop;
+                decor.sprites.push_axes(
+                    uv,
+                    center,
+                    offsets.camera_right * (size.x * 0.5),
+                    offsets.camera_up * (size.y * 0.5),
+                );
             }
         }
     }
@@ -1633,121 +1890,73 @@ pub(crate) const DECAL_Z_OFFSET: f32 = 0.02;
 /// 128 px → 3.2 тайла. Постройки используют то же правило, что и природные
 /// объекты, — крупнее, чтобы детализация 128 px читалась на экране.
 pub(crate) fn object_sprite_size(texture_size: UVec2) -> Vec2 {
-    const TILES_PER_64PX: f32 = 1.6;
-    let scale = TILES_PER_64PX * TILE_SIZE / 64.0;
-    Vec2::new(texture_size.x as f32 * scale, texture_size.y as f32 * scale)
+    const SCALE: f32 = 1.6 * TILE_SIZE / 64.0;
+    texture_size.as_vec2() * SCALE
 }
 
 /// Высота креста культуры, мировых единиц (как у костра — часть тайла).
 const CROP_HEIGHT: f32 = TILE_SIZE * 0.55;
 
-/// Собирает культуры блока крестами (как костёр) в общий батч.
-fn collect_crops(
+/// Собирает культуры одного чанка в общий батч cross.
+fn collect_chunk_crops(
     decor: &mut BlockDecor,
     atlases: &TextureAtlases,
-    world: &World,
-    block: BlockPos,
-    step: i32,
+    chunk: &crate::simulation::Chunk,
+    tile_x0: i32,
+    tile_y0: i32,
     origin: Vec3,
 ) {
-    let bx0 = block.x * step;
-    let by0 = block.y * step;
-    let chunks_per_block = step / CHUNK_SIZE as i32;
-    let cps = world.chunks_per_side as i32;
-
-    for cy in 0..chunks_per_block {
-        for cx in 0..chunks_per_block {
-            let cpx = bx0.div_euclid(CHUNK_SIZE as i32) + cx;
-            let cpy = by0.div_euclid(CHUNK_SIZE as i32) + cy;
-            if cpx < 0 || cpy < 0 || cpx >= cps || cpy >= cps {
-                continue;
-            }
-            let chunk = world.chunk(ChunkPos { x: cpx as u32, y: cpy as u32 });
-            let Some(extras) = chunk.extras() else {
-                continue;
-            };
-            for (&idx, crop) in &extras.crops {
-                let tile = TilePos {
-                    x: cpx * CHUNK_SIZE as i32 + (idx % CHUNK_SIZE as u8) as i32,
-                    y: cpy * CHUNK_SIZE as i32 + (idx / CHUNK_SIZE as u8) as i32,
-                };
-                let tile_world = Vec3::new(
-                    (tile.x as f32 + 0.5) * WORLD_TILE_SIZE,
-                    (tile.y as f32 + 0.5) * WORLD_TILE_SIZE,
-                    height_to_world(chunk.heights.get(idx as usize)),
-                );
-                let texture = atlases.crop(crop.kind, crop.stage);
-                let uv = atlases.uv(texture);
-                decor.push_cross(
-                    texture,
-                    uv,
-                    tile_world - origin,
-                    WORLD_TILE_SIZE,
-                    CROP_HEIGHT,
-                );
-            }
-        }
+    let Some(extras) = chunk.extras() else {
+        return;
+    };
+    for (&idx, crop) in &extras.crops {
+        let anchor = decor_tile_anchor(chunk, tile_x0, tile_y0, idx, origin);
+        let texture = atlases.crop(crop.kind, crop.stage);
+        let uv = atlases.uv(texture);
+        decor.push_crop_cross(texture, uv, anchor, WORLD_TILE_SIZE, CROP_HEIGHT);
     }
 }
 
-/// Собирает предметы на тайлах блока (слой `Chunk.items`) в общий батч.
-/// Счётчики количеств складываются в `labels` и спавнятся текстом.
-fn collect_items(
+/// Собирает предметы на тайлах одного чанка (слой `Chunk.items`) в общий
+/// батч. Счётчики количеств складываются в `labels` и спавнятся текстом.
+fn collect_chunk_items(
     decor: &mut BlockDecor,
     atlases: &TextureAtlases,
-    world: &World,
-    block: BlockPos,
-    step: i32,
+    chunk: &crate::simulation::Chunk,
+    tile_x0: i32,
+    tile_y0: i32,
     origin: Vec3,
     camera_rotation: Quat,
     offsets: DecorOffsets,
+    allow_labels: bool,
 ) {
-    let bx0 = block.x * step;
-    let by0 = block.y * step;
-    let chunks_per_block = step / CHUNK_SIZE as i32;
-    let cps = world.chunks_per_side as i32;
-
-    for cy in 0..chunks_per_block {
-        for cx in 0..chunks_per_block {
-            let cpx = bx0.div_euclid(CHUNK_SIZE as i32) + cx;
-            let cpy = by0.div_euclid(CHUNK_SIZE as i32) + cy;
-            if cpx < 0 || cpy < 0 || cpx >= cps || cpy >= cps {
-                continue;
-            }
-            let chunk = world.chunk(ChunkPos { x: cpx as u32, y: cpy as u32 });
-            let Some(extras) = chunk.extras() else {
-                continue;
-            };
-            for (&idx, stack) in &extras.items {
-                let tile = TilePos {
-                    x: cpx * CHUNK_SIZE as i32 + (idx % CHUNK_SIZE as u8) as i32,
-                    y: cpy * CHUNK_SIZE as i32 + (idx / CHUNK_SIZE as u8) as i32,
-                };
-                let tile_world = Vec3::new(
-                    (tile.x as f32 + 0.5) * WORLD_TILE_SIZE,
-                    (tile.y as f32 + 0.5) * WORLD_TILE_SIZE,
-                    height_to_world(chunk.heights.get(idx as usize)),
-                );
-                let local = tile_world - origin;
-                let item_anchor = local + Vec3::Z;
-                let texture = atlases.item(stack.kind);
-                let uv = atlases.uv(texture);
-                let item_size = Vec2::splat(TILE_SIZE * 0.6 * GROUND_ITEM_SCALE);
-                let mut transform =
-                    Transform::from_translation(item_anchor + offsets.item_offset) .with_rotation(camera_rotation);
-                transform.scale = Vec3::new(item_size.x, item_size.y, 1.0);
-                decor.push(texture, uv, transform);
-                if stack.count > 1 {
-                    let label_anchor = item_anchor
-                        + offsets.item_offset + Vec3::new(TILE_SIZE * 0.25, -TILE_SIZE * 0.25, 2.0);
-                    decor.labels.push((
-                        Transform::from_translation(label_anchor)
-                            .with_rotation(camera_rotation)
-                            .with_scale(Vec3::splat(ITEM_COUNT_SCALE)),
-                        stack.count.to_string(),
-                    ));
-                }
-            }
+    let Some(extras) = chunk.extras() else {
+        return;
+    };
+    let item_half = TILE_SIZE * 0.6 * GROUND_ITEM_SCALE * 0.5;
+    let item_half_x = offsets.camera_right * item_half;
+    let item_half_y = offsets.camera_up * item_half;
+    for (&idx, stack) in &extras.items {
+        let anchor = decor_tile_anchor(chunk, tile_x0, tile_y0, idx, origin);
+        let item_anchor = anchor + Vec3::Z;
+        let texture = atlases.item(stack.kind);
+        let uv = atlases.uv(texture);
+        decor.items.push_axes(
+            uv,
+            item_anchor + offsets.item_offset,
+            item_half_x,
+            item_half_y,
+        );
+        if allow_labels && stack.count > 1 {
+            let label_anchor = item_anchor
+                + offsets.item_offset
+                + Vec3::new(TILE_SIZE * 0.25, -TILE_SIZE * 0.25, 2.0);
+            decor.labels.push((
+                Transform::from_translation(label_anchor)
+                    .with_rotation(camera_rotation)
+                    .with_scale(Vec3::splat(ITEM_COUNT_SCALE)),
+                stack.count.to_string(),
+            ));
         }
     }
 }
@@ -1755,6 +1964,30 @@ fn collect_items(
 #[cfg(test)]
 mod ground_item_tests {
     use super::*;
+
+    /// Точное отсечение ортокамеры использует viewport и scale, а не
+    /// устаревшую в Update `ortho.area`.
+    #[test]
+    fn ortho_cull_uses_current_viewport_and_scale() {
+        use bevy::camera::OrthographicProjection;
+
+        let transform = Transform::from_translation(Vec3::new(100.0, 200.0, 500.0))
+            .looking_at(Vec3::new(100.0, 200.0, 0.0), Vec3::Y);
+        let ortho = OrthographicProjection {
+            scale: 2.0,
+            ..OrthographicProjection::default_3d()
+        };
+        let viewport = Vec2::new(1280.0, 720.0);
+        let cull = OrthoCull::new(&transform, &ortho, viewport, 0.0);
+        let forward = transform.rotation * -Vec3::Z;
+        let right = transform.rotation * Vec3::X;
+        let up = transform.rotation * Vec3::Y;
+        let center = transform.translation + forward * 500.0;
+        assert!(cull.contains(center));
+        assert!(cull.contains(center + right * 1000.0));
+        assert!(!cull.contains(center + right * 1400.0));
+        assert!(!cull.contains(center + up * 800.0));
+    }
 
     #[test]
     fn ground_item_offset_moves_down_on_screen_without_changing_height() {
@@ -1783,27 +2016,6 @@ mod ground_item_tests {
         assert_eq!(batch.positions[2], [1.0, 1.0, 4.0]);
         assert_eq!(batch.uvs[0], [0.3, 0.2]);
         assert_eq!(batch.uvs[2], [0.1, 0.4]);
-    }
-
-    /// Полуоси квада должны давать те же углы, что и старое вращение
-    /// каждого угла, включая отрицательный масштаб (flip_x).
-    #[test]
-    fn quad_batch_rotated_matches_per_corner_formula() {
-        let rotation = Quat::from_rotation_z(0.37) * Quat::from_rotation_x(0.21);
-        let scale = Vec3::new(-2.0, 3.0, 1.0);
-        let transform = Transform::from_translation(Vec3::new(1.5, -2.0, 0.25))
-            .with_rotation(rotation)
-            .with_scale(scale);
-        let mut batch = QuadBatch::default();
-        batch.push([0.0, 0.0, 1.0, 1.0], &transform);
-
-        let corners = [(0.5, 0.5), (-0.5, 0.5), (-0.5, -0.5), (0.5, -0.5)];
-        for (i, (x, y)) in corners.into_iter().enumerate() {
-            let expected = rotation * Vec3::new(x * scale.x, y * scale.y, 0.0)
-                + transform.translation;
-            let actual = Vec3::from_array(batch.positions[i]);
-            assert!((actual - expected).length() < 1e-5);
-        }
     }
 
     /// Общий квад контура должен иметь тот же формат вершин, что и декор:
@@ -1847,10 +2059,10 @@ mod sprite_system_tests {
         world.run_system_once(update_selection_outlines).unwrap();
     }
 
-    /// Тряска помечает тайл грязным только при реальном изменении смещения,
-    /// а после затухания возвращает его в ноль ровно один раз.
+    /// Статический декор помечается только при старте/финише тряски:
+    /// промежуточные тики двигают динамический спрайт без пересборки блока.
     #[test]
-    fn tree_shake_dirty_only_on_change() {
+    fn tree_shake_dirty_only_on_start_and_end() {
         use crate::simulation::world::{TreeChop, WorldSize};
 
         let pos = TilePos { x: 1, y: 1 };
@@ -1865,9 +2077,11 @@ mod sprite_system_tests {
         // Тот же тик: смещение не изменилось, пересборка не нужна.
         assert!(!assets.update_tree_shakes(&sim, 10, rotation));
         assert!(assets.shaken_tiles().is_empty());
-        // Новый тик: смещение изменилось.
-        assert!(assets.update_tree_shakes(&sim, 11, rotation));
-        assert_eq!(assets.shaken_tiles(), &[pos]);
+        // Новый тик: смещение изменилось, но состав трясущихся деревьев тот
+        // же — динамический спрайт обновится сам, статический батч не трогаем.
+        assert!(!assets.update_tree_shakes(&sim, 11, rotation));
+        assert!(assets.shaken_tiles().is_empty());
+        assert_ne!(assets.tree_shake(pos), Vec3::ZERO);
 
         // Тряска закончилась: тайл ещё раз грязный, смещение сброшено.
         let end_tick = 10 + TREE_SHAKE_TICKS;

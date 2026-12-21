@@ -145,25 +145,23 @@ fn hologram_material(
     valid: bool,
 ) -> Handle<StandardMaterial> {
     let kind = texture.kind;
-    sprite_assets
-        .hologram_materials
-        .entry((kind, valid))
-        .or_insert_with(|| {
-            let tint = if valid {
-                Color::srgba(0.45, 1.0, 0.45, 0.55)
-            } else {
-                Color::srgba(1.0, 0.35, 0.35, 0.55)
-            };
-            materials.add(StandardMaterial {
-                base_color: tint,
-                base_color_texture: Some(atlases.atlas(kind).image.clone()),
-                alpha_mode: AlphaMode::Blend,
-                cull_mode: None,
-                unlit: true,
-                ..default()
-            })
+    let slot = &mut sprite_assets.hologram_materials[kind.index()][usize::from(valid)];
+    slot.get_or_insert_with(|| {
+        let tint = if valid {
+            Color::srgba(0.45, 1.0, 0.45, 0.55)
+        } else {
+            Color::srgba(1.0, 0.35, 0.35, 0.55)
+        };
+        materials.add(StandardMaterial {
+            base_color: tint,
+            base_color_texture: Some(atlases.atlas(kind).image.clone()),
+            alpha_mode: AlphaMode::Blend,
+            cull_mode: None,
+            unlit: true,
+            ..default()
         })
-        .clone()
+    })
+    .clone()
 }
 
 /// Квад голограммы в координатах относительно корня (центра тайла).

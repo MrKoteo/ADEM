@@ -16,6 +16,7 @@ use super::items::{Inventory, ItemKind};
 use super::knowledge::KnowledgeSet;
 use super::objects::{BuildingKind, ObjectKind};
 use super::movement;
+use super::render_index::RenderChunkIndex;
 use super::rng::{SplitMix64, mix_seed};
 use super::spatial::SpatialGrid;
 use super::tile::TileType;
@@ -609,7 +610,7 @@ impl SimEntity {
 /// детерминирован, а id→индекс кэшируется рядом (`index`) — `get/get_mut`
 /// O(1), а не линейный поиск по тысячам существ. Индекс не входит в
 /// сохранения и пересобирается при редких удалениях.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Debug, Default)]
 pub struct EntityStore {
     /// Существа в порядке создания (id возрастают).
     pub entities: Vec<SimEntity>,
@@ -617,6 +618,28 @@ pub struct EntityStore {
     pub next_id: u64,
     /// id → позиция в `entities`. Поддерживается `spawn/remove`.
     index: HashMap<u64, usize>,
+    /// Указатель чанк → существа для рендера; создаётся только рендером,
+    /// в сравнения/сохранения/клоны не входит.
+    pub(crate) render_index: Option<RenderChunkIndex>,
+}
+
+impl Clone for EntityStore {
+    fn clone(&self) -> Self {
+        Self {
+            entities: self.entities.clone(),
+            next_id: self.next_id,
+            index: self.index.clone(),
+            render_index: None,
+        }
+    }
+}
+
+impl PartialEq for EntityStore {
+    fn eq(&self, other: &Self) -> bool {
+        self.entities == other.entities
+            && self.next_id == other.next_id
+            && self.index == other.index
+    }
 }
 
 /// Переиспользуемые буферы поведения фауны: снимки позиций и
@@ -683,6 +706,7 @@ impl EntityStore {
             entities,
             next_id,
             index: HashMap::new(),
+            render_index: None,
         };
         store.rebuild_index();
         store
@@ -706,6 +730,9 @@ impl EntityStore {
         self.next_id += 1;
         self.index.insert(id, self.entities.len());
         self.entities.push(SimEntity::new(id, kind, pos));
+        if let Some(index) = self.render_index.as_mut() {
+            index.insert(id, pos);
+        }
         id
     }
 
@@ -717,6 +744,9 @@ impl EntityStore {
             return false;
         };
         self.entities.remove(position);
+        if let Some(index) = self.render_index.as_mut() {
+            index.remove(id);
+        }
         // Удаления редки (смерть/редактор): пересборка индекса O(n) дешевле,
         // чем сдвиг всех последующих записей на каждом удалении.
         self.rebuild_index();
@@ -751,7 +781,30 @@ impl EntityStore {
         entity.state_ticks = 0;
         entity.state_duration = INITIAL_STAND_TICKS;
         entity.stuck_ticks = 0;
+        if let Some(index) = self.render_index.as_mut() {
+            index.update(id, pos);
+        }
         true
+    }
+
+    /// Обновляет рендерный указатель после изменения позиции через
+    /// `get_mut` (например, шаг управляемого существа или вход в шалаш).
+    pub(crate) fn refresh_render_index(&mut self, id: u64) {
+        let EntityStore {
+            entities,
+            index,
+            render_index,
+            ..
+        } = self;
+        let Some(render_index) = render_index.as_mut() else {
+            return;
+        };
+        let Some(&position) = index.get(&id) else {
+            return;
+        };
+        if let Some(entity) = entities.get(position) {
+            render_index.update(id, entity.pos);
+        }
     }
 
     /// Итератор по существам в стабильном порядке.
@@ -789,7 +842,8 @@ impl EntityStore {
         dead: &mut Vec<u64>,
     ) {
         let side = terrain.side as f32;
-        for entity in &mut self.entities {
+        let EntityStore { entities, render_index, .. } = self;
+        for entity in entities {
             // Возраст тикает у всех, включая захваченное существо. Смерть
             // от старости — та же смерть, что от голода: дроп и удаление
             // исполняет вызывающая сторона после обхода.
@@ -870,6 +924,9 @@ impl EntityStore {
                     let moved = step_towards(entity, terrain, side);
                     if moved {
                         entity.stuck_ticks = 0;
+                        if let Some(index) = render_index.as_mut() {
+                            index.update(entity.id, entity.pos);
+                        }
                     } else {
                         entity.stuck_ticks = entity.stuck_ticks.saturating_add(1);
                     }

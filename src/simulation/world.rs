@@ -295,9 +295,15 @@ impl World {
             }
         }
         bytes += self.entities.memory_bytes();
+        if let Some(index) = &self.entities.render_index {
+            bytes += index.memory_bytes();
+        }
         bytes += vec_bytes(&self.projectiles);
         bytes += vec_bytes(&self.stuck_spears);
         bytes += self.item_entities.memory_bytes();
+        if let Some(index) = &self.item_entities.render_index {
+            bytes += index.memory_bytes();
+        }
         bytes += map_bytes(&self.building_breaks);
         bytes += map_bytes(&self.hut_claims);
         bytes += map_bytes(&self.tree_chops);
@@ -454,8 +460,7 @@ impl World {
         }
     }
 
-    /// Ставит объект на тайл или убирает его (один объект на тайл:
-    /// повторная запись перезаписывает).
+    /// Ставит объект на тайл или убирает его.
     pub fn set_object(&mut self, pos: TilePos, obj: Option<WorldObject>) {
         let (cpos, idx) = split_tile_pos(pos);
         let old = self.chunk(cpos).objects.get(&idx).copied();
@@ -486,8 +491,7 @@ impl World {
             }
         }
         // Любое изменение объекта (сбор куста/камня, рост, постройка,
-        // снос) должно обновить декор и точечный свет. Раньше это делали
-        // только команды игрока, из-за чего ИИ-сбор не обновлял картинку.
+        // снос) должно обновить декор и точечный свет..
         self.render_dirty.push(PackedTilePos::from_tile(pos));
     }
 

@@ -69,10 +69,10 @@ const ATLAS_PADDING: u32 = 2;
 /// Минимальный начальный размер атласов. Дальше размер подбирается по
 /// фактическому набору текстур (ближайшая степень двойки) и растёт при
 /// переполнении.
-const TILE_ATLAS_MIN_SIDE: u32 = 256;
-const ITEM_ATLAS_MIN_SIDE: u32 = 1024;
-const SPRITE_ATLAS_MIN_SIDE: u32 = 1024;
-const PARTICLE_ATLAS_MIN_SIDE: u32 = 64;
+const TILE_ATLAS_MIN_SIDE: u32 = 128;
+const ITEM_ATLAS_MIN_SIDE: u32 = 256;
+const SPRITE_ATLAS_MIN_SIDE: u32 = 256;
+const PARTICLE_ATLAS_MIN_SIDE: u32 = 32;
 
 /// Технический предел одной стороны атласа (защита от бесконечного роста).
 const MAX_ATLAS_SIDE: u32 = 8192;
@@ -127,8 +127,9 @@ pub(crate) struct GameTextures {
     trash_can: Handle<Image>,
     play: Handle<Image>,
     pause: Handle<Image>,
-    /// Единый список источников для сборки атласов.
-    atlas_sources: AtlasSources,
+    /// Единый список источников для сборки атласов. Освобождается сразу
+    /// после успешной сборки: дальше нужны только сами атласы и UI-хэндлы.
+    atlas_sources: Option<AtlasSources>,
 }
 
 /// Исходники одного вида существ: покой, лежание и кадры ходьбы.
@@ -307,7 +308,7 @@ impl GameTextures {
         }
 
         Self {
-            atlas_sources: AtlasSources {
+            atlas_sources: Some(AtlasSources {
                 tiles: tiles.clone(),
                 items: item_sources,
                 sprites: sprite_sources,
@@ -319,7 +320,7 @@ impl GameTextures {
                 cherry_bush_empty_position,
                 entity_positions,
                 particle_positions,
-            },
+            }),
             tiles,
             natural_objects,
             buildings,
@@ -412,6 +413,17 @@ pub(crate) enum AtlasKind {
     Items,
     Sprites,
     Particles,
+}
+
+impl AtlasKind {
+    pub(crate) const COUNT: usize = 3;
+    pub(crate) const fn index(self) -> usize {
+        match self {
+            Self::Items => 0,
+            Self::Sprites => 1,
+            Self::Particles => 2,
+        }
+    }
 }
 
 /// Ссылка на текстуру внутри атласа.
@@ -612,7 +624,7 @@ impl TextureAtlases {
 /// после вставки `TextureAtlases` система сразу выходит.
 pub(crate) fn build_texture_atlases(
     mut commands: Commands,
-    textures: Res<GameTextures>,
+    mut textures: ResMut<GameTextures>,
     mut images: ResMut<Assets<Image>>,
     server: Res<AssetServer>,
     mut layouts: ResMut<Assets<TextureAtlasLayout>>,
@@ -622,9 +634,14 @@ pub(crate) fn build_texture_atlases(
     if existing.is_some() || *fatal {
         return;
     }
-
     // Списки источников и их позиции собраны один раз при загрузке.
-    let sources = &textures.atlas_sources;
+    let Some(sources) = textures.atlas_sources.as_ref() else {
+        return;
+    };
+    // Собираем только когда готовы все категории сразу.
+    if !atlas_sources_ready(sources, &images, &server) {
+        return;
+    }
 
     // 1. Атлас тайлов (32×32).
     let Some(tiles) = build_atlas(
@@ -759,6 +776,25 @@ pub(crate) fn build_texture_atlases(
         entity,
         entity_unique,
     });
+    // Исходники больше не нужны: атласы и UI-хэндлы хранят свои ссылки.
+    textures.atlas_sources = None;
+}
+
+/// Все ли исходники либо загружены.
+fn atlas_sources_ready(
+    sources: &AtlasSources,
+    images: &Assets<Image>,
+    server: &AssetServer,
+) -> bool {
+    sources
+        .tiles
+        .iter()
+        .chain(&sources.items)
+        .chain(&sources.sprites)
+        .chain(&sources.particles)
+        .all(|handle| {
+            images.get(handle).is_some() || matches!(server.load_state(handle.id()), LoadState::Failed(_))
+        })
 }
 
 /// Результат сборки одного атласа вместе с отображением входных позиций.
@@ -811,18 +847,27 @@ fn build_atlas(
     // Ждём загрузки: незагруженный ассет — не ошибка, попробуем в следующем
     // кадре. Окончательно упавший PNG заменяем прозрачным плейсхолдером,
     // чтобы опечатка в пути не блокировала весь мир.
+    // Дедупликация идёт до расчёта площади: иначе повторяющиеся текстуры
+    // завышали бы размер атласа.
+    let mut seen: HashMap<AssetId<Image>, u16> = HashMap::with_capacity(sources.len());
     let mut slots = Vec::with_capacity(sources.len());
+    let mut unique_sources = Vec::with_capacity(sources.len());
+    let mut indices = Vec::with_capacity(sources.len());
     for handle in sources {
-        if let Some(image) = images.get(handle) {
+        if let Some(&index) = seen.get(&handle.id()) {
+            indices.push(index);
+            continue;
+        }
+        let slot = if let Some(image) = images.get(handle) {
             if image.texture_descriptor.format == ATLAS_FORMAT {
-                slots.push(SourceSlot::Loaded(image));
+                SourceSlot::Loaded(image)
             } else {
                 warn!(
                     "текстура {:?} имеет формат {:?}, ожидается RGBA8; используется плейсхолдер",
                     handle.id(),
                     image.texture_descriptor.format
                 );
-                slots.push(SourceSlot::Placeholder);
+                SourceSlot::Placeholder
             }
         } else if let LoadState::Failed(error) = server.load_state(handle.id()) {
             warn!(
@@ -830,10 +875,18 @@ fn build_atlas(
                 handle.id(),
                 server.get_path(handle.id())
             );
-            slots.push(SourceSlot::Placeholder);
+            SourceSlot::Placeholder
         } else {
             return None;
-        }
+        };
+        let Ok(index) = u16::try_from(unique_sources.len()) else {
+            warn!("в атласе больше 65535 уникальных текстур");
+            return Some(Err(()));
+        };
+        seen.insert(handle.id(), index);
+        unique_sources.push(handle.clone());
+        slots.push(slot);
+        indices.push(index);
     }
 
     let placeholder = placeholder_image(placeholder_size);
@@ -856,24 +909,13 @@ fn build_atlas(
         image.sampler = ImageSampler::nearest();
         let mut layout = TextureAtlasLayout::new_empty(size);
         let mut builder = DynamicTextureAtlasBuilder::new(size, ATLAS_PADDING);
-        let mut seen: HashMap<AssetId<Image>, u16> = HashMap::with_capacity(sources.len());
-        let mut unique_sources = Vec::with_capacity(sources.len());
-        let mut indices = Vec::with_capacity(sources.len());
         let mut grew = false;
 
-        for (handle, slot) in sources.iter().zip(&slots) {
-            if let Some(&index) = seen.get(&handle.id()) {
-                indices.push(index);
-                continue;
-            }
+        for (expected_index, slot) in slots.iter().enumerate() {
             let source = slot.image(&placeholder);
             match builder.add_texture(&mut layout, source, &mut image) {
                 Ok(index) => {
-                    debug_assert_eq!(index, unique_sources.len());
-                    let index = u16::try_from(index).expect("в атласе больше 65535 ячеек");
-                    seen.insert(handle.id(), index);
-                    unique_sources.push(handle.clone());
-                    indices.push(index);
+                    debug_assert_eq!(index, expected_index);
                 }
                 Err(DynamicTextureAtlasBuilderError::FailedToAllocateSpace) => {
                     grew = true;
@@ -896,7 +938,7 @@ fn build_atlas(
         if extend_tile_edges {
             extend_edges(&mut image, &layout.textures, ATLAS_PADDING);
         }
-        // CPU-копия атласа после загрузки в GPU не нужна.
+
         image.asset_usage = RenderAssetUsages::RENDER_WORLD;
 
         return Some(Ok(RawAtlas {
@@ -911,7 +953,7 @@ fn build_atlas(
 /// Начальный размер атласа: ближайшая степень двойки, вмещающая все
 /// источники с отступами; не меньше `min_side`.
 fn minimal_side(
-    slots: &[impl AtlasSlot],
+    slots: &[SourceSlot<'_>],
     placeholder: &Image,
     padding: u32,
     min_side: u32,
@@ -930,24 +972,19 @@ fn minimal_side(
     UVec2::splat(side.min(MAX_ATLAS_SIDE))
 }
 
-/// Доступ к изображению источника (загруженному или плейсхолдеру).
-trait AtlasSlot {
-    fn image<'a>(&'a self, placeholder: &'a Image) -> &'a Image;
+/// Источник для оценки размера и упаковки.
+enum SourceSlot<'a> {
+    Loaded(&'a Image),
+    Placeholder,
 }
 
-impl<'a> AtlasSlot for SourceSlot<'a> {
+impl<'a> SourceSlot<'a> {
     fn image<'b>(&'b self, placeholder: &'b Image) -> &'b Image {
         match self {
             SourceSlot::Loaded(image) => image,
             SourceSlot::Placeholder => placeholder,
         }
     }
-}
-
-/// Источник для оценки размера: загруженный или плейсхолдер.
-enum SourceSlot<'a> {
-    Loaded(&'a Image),
-    Placeholder,
 }
 
 /// Прозрачная текстура-заглушка нужного размера.
@@ -969,43 +1006,54 @@ fn placeholder_image(size: UVec2) -> Image {
 /// nearest-фильтрация на границе тайла может взять прозрачный пиксель
 /// (шов между тайлами). Безопасно при `padding >= 2`.
 fn extend_edges(image: &mut Image, rects: &[URect], padding: u32) {
-    let radius = (padding / 2) as i32;
+    let radius = (padding / 2) as usize;
     if radius == 0 {
         return;
     }
-    let width = image.width() as i32;
-    let height = image.height() as i32;
+    let width = image.width() as usize;
+    let height = image.height() as usize;
+    let stride = width * 4;
     let Some(data) = image.data.as_deref_mut() else {
         return;
     };
-    // Копируем исходные ячейки, чтобы расширение одной не портило соседнюю.
-    let original = data.to_vec();
-    let pixel = |x: i32, y: i32| -> [u8; 4] {
-        let offset = ((y.clamp(0, height - 1) * width + x.clamp(0, width - 1)) * 4) as usize;
-        [
-            original[offset],
-            original[offset + 1],
-            original[offset + 2],
-            original[offset + 3],
-        ]
-    };
+    if data.len() < stride * height {
+        return;
+    }
+    // Работаем по границам ячеек: копия всего атласа не нужна, а пиксели
+    // соседних ячеек не затрагиваются, пока ячейка не начнёт расширяться.
     for rect in rects {
-        let x0 = rect.min.x as i32;
-        let y0 = rect.min.y as i32;
-        let x1 = rect.max.x as i32;
-        let y1 = rect.max.y as i32;
-        for y in y0 - radius..y1 + radius {
-            for x in x0 - radius..x1 + radius {
-                if x >= x0 && x < x1 && y >= y0 && y < y1 {
-                    continue;
-                }
-                if x < 0 || y < 0 || x >= width || y >= height {
-                    continue;
-                }
-                let color = pixel(x.clamp(x0, x1 - 1), y.clamp(y0, y1 - 1));
-                let offset = ((y * width + x) * 4) as usize;
-                data[offset..offset + 4].copy_from_slice(&color);
+        let x0 = rect.min.x as usize;
+        let y0 = rect.min.y as usize;
+        let x1 = (rect.max.x as usize).min(width);
+        let y1 = (rect.max.y as usize).min(height);
+        if x0 >= x1 || y0 >= y1 || x0 >= width {
+            continue;
+        }
+        let left = x0.saturating_sub(radius);
+        let right = (x1 + radius).min(width);
+        for y in y0..y1 {
+            let row = y * stride;
+            let first = row + x0 * 4;
+            let last = row + (x1 - 1) * 4;
+            for x in left..x0 {
+                data.copy_within(first..first + 4, row + x * 4);
             }
+            for x in x1..right {
+                data.copy_within(last..last + 4, row + x * 4);
+            }
+        }
+        // Углы заполняем уже расширенными строками, чтобы они получили
+        // цвет углового пикселя, а не прозрачный фон.
+        let row_bytes = (right - left) * 4;
+        let top_src = y0 * stride + left * 4;
+        let bottom_src = (y1 - 1) * stride + left * 4;
+        for y in y0.saturating_sub(radius)..y0 {
+            let dst = y * stride + left * 4;
+            data.copy_within(top_src..top_src + row_bytes, dst);
+        }
+        for y in y1..(y1 + radius).min(height) {
+            let dst = y * stride + left * 4;
+            data.copy_within(bottom_src..bottom_src + row_bytes, dst);
         }
     }
 }
@@ -1244,6 +1292,38 @@ mod tests {
         assert!(0.0 <= v0 && v0 < v1 && v1 <= 1.0);
         assert!((u0 - 34.0 / 256.0).abs() < 1e-6);
         assert!((v1 - 100.0 / 256.0).abs() < 1e-6);
+    }
+
+    /// Расширение краёв заполняет периметр и углы, не трогая фон.
+    #[test]
+    fn extend_edges_fills_perimeter_and_corners() {
+        let mut image = Image::new_fill(
+            Extent3d { width: 8, height: 8, depth_or_array_layers: 1 },
+            TextureDimension::D2,
+            &[0; 4],
+            ATLAS_FORMAT,
+            RenderAssetUsages::default(),
+        );
+        let data = image.data.as_mut().unwrap();
+        for y in 2..4 {
+            for x in 2..4 {
+                let offset = (y * 8 + x) * 4;
+                data[offset..offset + 4].copy_from_slice(&[10, 20, 30, 255]);
+            }
+        }
+        extend_edges(&mut image, &[URect::new(2, 2, 4, 4)], 2);
+        let data = image.data.as_deref().unwrap();
+        let pixel = |x: usize, y: usize| {
+            let offset = (y * 8 + x) * 4;
+            [data[offset], data[offset + 1], data[offset + 2], data[offset + 3]]
+        };
+        for y in 1..5 {
+            for x in 1..5 {
+                assert_eq!(pixel(x, y), [10, 20, 30, 255], "пиксель ({x},{y})");
+            }
+        }
+        assert_eq!(pixel(0, 0), [0; 4]);
+        assert_eq!(pixel(5, 5), [0; 4]);
     }
 
     /// Смещение стадии зажимается по числу существующих стадий культуры.

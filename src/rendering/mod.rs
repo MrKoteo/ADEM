@@ -43,11 +43,12 @@ mod textures;
 // и соседями внутри rendering — без `allow` бинарь считал бы их неиспользуемыми.
 pub(crate) use hologram::update_build_hologram;
 pub(crate) use sprites::{
-    EntitySpriteVisuals, GroundCull, OUTLINE_THICKNESS_PX, build_outline_image, dilate_mask,
+    EntitySpriteVisuals, GroundCull, OUTLINE_THICKNESS_PX, build_outline_image,
     entity_sprite_size, item_counts_visible, outline_radius_texels, scan_alpha_bounds,
     update_entity_sprite_visuals, update_entity_sprites, update_item_count_labels,
     update_item_entity_sprites, update_selection_outlines,
 };
+#[cfg(test)] pub(crate) use sprites::dilate_mask;
 pub(crate) use terrain::{
     BlockPos, LodTransition, MAX_LOD, RenderMetrics, TARGET_CELL_PX,
     TerrainRender, block_tiles_for_lod, decor_visible_at, dominant_atlas_index,
@@ -63,7 +64,6 @@ impl Plugin for RenderingPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((
             MaterialPlugin::<terrain::TerrainMaterial>::default(),
-            MaterialPlugin::<terrain::TerrainShadeMaterial>::default(),
             Material2dPlugin::<lighting::DarknessMaterial>::default(),
         ))
             .add_systems(PreStartup, textures::load_game_textures)
@@ -73,6 +73,7 @@ impl Plugin for RenderingPlugin {
             .init_resource::<sprites::ItemEntitySprites>()
             .init_resource::<sprites::WorldSpriteAssets>()
             .init_resource::<EntitySpriteVisuals>()
+            .init_resource::<sprites::ShakingTreeSprites>()
             .init_resource::<sprites::SelectionOutlines>()
             .init_resource::<lighting::CampfireLights>()
             .init_resource::<lighting::DarknessOverlay>()
@@ -87,9 +88,10 @@ impl Plugin for RenderingPlugin {
                     // параллелизму планировщика.
                     ensure_ground_material.run_if(
                         |render: Res<TerrainRender>, atlases: Option<Res<TextureAtlases>>| {
-                            atlases.is_some() && (render.material.is_none() || render.shade_material.is_none())
+                            atlases.is_some() && render.material.is_none()
                         },
                     ),
+                    sprites::ensure_render_indices,
                     render_world,
                     // Счётчики предметов скрываются/показываются по зуму;
                     // новый LOD мог изменить набор этих сущностей.
@@ -116,9 +118,14 @@ impl Plugin for RenderingPlugin {
                     update_entity_sprites,
                     // Контур поверх спрайтов: рисуется по их же трансформам.
                     update_selection_outlines.after(update_entity_sprites),
+                    // Динамические спрайты трясущихся деревьев: после
+                    // render_world, который начал/завершил тряску и обновил
+                    // статический декор блока.
+                    sprites::update_shaking_trees.after(render_world),
                 )
                     .after(SimTick)
                     .after(textures::build_texture_atlases)
+                    .after(sprites::ensure_render_indices)
                     .after(crate::app::camera::update_camera_transforms),
             )
             // Оверлей тьмы поверх мира ( lighting): после перестройки блоков,

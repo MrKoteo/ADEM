@@ -445,13 +445,14 @@ fn update_projectile_sprites(
     let Some(viewport_size) = camera.logical_viewport_size() else {
         return;
     };
-    let camera_global = GlobalTransform::from(*camera_transform);
     let camera_rotation = camera_transform.rotation;
     // Инварианты кадра: одинаковы для всех снарядов.
     let inv_rotation = camera_rotation.inverse();
     let up = camera_rotation * Vec3::Y;
     let z_lift = camera_rotation * (Vec3::Z * FX_Z_LIFT);
-    let margin = 2.0 * TILE_SIZE / ortho.scale;
+    // Тот же ортографический отсекатель, что у спрайтов: без матрицы
+    // world_to_viewport и с запасом в мировых единицах.
+    let cull = super::sprites::OrthoCull::new(camera_transform, ortho, viewport_size, 2.0 * TILE_SIZE);
 
     for projectile in &world.projectiles {
         let pos = projectile.pos();
@@ -468,14 +469,7 @@ fn update_projectile_sprites(
         };
         world_pos.z += projectile.height() * WORLD_TILE_SIZE * HEIGHT_LIFT;
         world_pos += up * hand_lift;
-        let Ok(viewport_pos) = camera.world_to_viewport(&camera_global, world_pos) else {
-            continue;
-        };
-        if viewport_pos.x < -margin
-            || viewport_pos.x > viewport_size.x + margin
-            || viewport_pos.y < -margin
-            || viewport_pos.y > viewport_size.y + margin
-        {
+        if !cull.contains(world_pos) {
             continue;
         }
         let heading = projectile.heading();
@@ -546,25 +540,17 @@ fn update_stuck_spear_sprites(
     let Some(viewport_size) = camera.logical_viewport_size() else {
         return;
     };
-    let camera_global = GlobalTransform::from(*camera_transform);
     let camera_rotation = camera_transform.rotation;
     let rotation_changed = camera_rotation != sprites.rotation;
     sprites.rotation = camera_rotation;
     let inv_rotation = camera_rotation.inverse();
     let z_lift = camera_rotation * (Vec3::Z * FX_Z_LIFT);
-    // Тот же масштаб, что у снарядов: иначе культинг зависит от зума.
-    let margin = 2.0 * TILE_SIZE / ortho.scale;
+    // Тот же отсекатель, что у снарядов и спрайтов.
+    let cull = super::sprites::OrthoCull::new(camera_transform, ortho, viewport_size, 2.0 * TILE_SIZE);
 
     for spear in &world.stuck_spears {
         let world_pos = world_position(world, Vec2::new(spear.pos.x, spear.pos.y));
-        let Ok(viewport_pos) = camera.world_to_viewport(&camera_global, world_pos) else {
-            continue;
-        };
-        if viewport_pos.x < -margin
-            || viewport_pos.x > viewport_size.x + margin
-            || viewport_pos.y < -margin
-            || viewport_pos.y > viewport_size.y + margin
-        {
+        if !cull.contains(world_pos) {
             continue;
         }
         let key = spear_key(spear, world_pos.z);

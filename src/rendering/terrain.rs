@@ -12,7 +12,6 @@
 // Ключи - пары `i32` (BlockPos/ChunkPos), приходящие из симуляции, поэтому защита от 
 // HashDoS не нужна, а хэширование на этих картах идёт в hotpath рендера каждый кадр.
 use bevy::platform::collections::{HashMap, HashSet};
-use std::sync::Arc;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::primitives::Aabb;
@@ -22,7 +21,7 @@ use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
 use bevy::reflect::TypePath;
-use bevy::render::render_resource::AsBindGroup;
+use bevy::render::render_resource::{AsBindGroup, Extent3d, TextureDimension, TextureFormat};
 use bevy::shader::ShaderRef;
 
 use crate::app::camera::WorldCamera;
@@ -123,65 +122,73 @@ pub(crate) fn decor_visible_at(lod: u32) -> bool {
 /// Запас вокруг видимой области, в тайлах (деревья выступают за свой тайл).
 const VIEW_MARGIN_TILES: f32 = 10.0;
 
-const TERRAIN_LENS_SHADER_PATH: &str = "shaders/terrain_lens.wesl";
-const TERRAIN_SHADE_SHADER_PATH: &str = "shaders/terrain_shade.wesl";
+const TERRAIN_SHADER_PATH: &str = "shaders/terrain.wesl";
 
+/// Цвета линз: тёплый оранжевый для разумных, холодный синий для построек.
+pub(crate) const SENTIENT_TINT: [f32; 3] = [1.0, 0.8, 0.2];
+pub(crate) const BUILDING_TINT: [f32; 3] = [0.2, 0.8, 1.0];
+pub(crate) const TINT_STRENGTH: f32 = 1.0;
+
+/// Единый материал террейна: атлас из StandardMaterial и расширение с
+/// маской линз. Линза не меняет геометрию и не требует пересборки сцены.
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
-pub(crate) struct TerrainLensExtension {}
+pub(crate) struct TerrainExtension {
+    /// Текстура `R8Unorm` с одной битовой маской на чанк. Пока линзы не
+    /// включены, привязана общая текстура 1×1 с нулём.
+    #[texture(100)]
+    pub(crate) lens_texture: Handle<Image>,
+    /// x — 1 / размер чанка в мировых единицах;
+    /// y — маска включённых линз; z — смещение внутрь стенки; w — сила окраски.
+    #[uniform(101)]
+    pub(crate) lens_params: Vec4,
+    #[uniform(102)]
+    pub(crate) sentient_tint: Vec4,
+    #[uniform(103)]
+    pub(crate) building_tint: Vec4,
+}
 
-impl MaterialExtension for TerrainLensExtension {
+impl MaterialExtension for TerrainExtension {
     fn fragment_shader() -> ShaderRef {
-        TERRAIN_LENS_SHADER_PATH.into()
+        TERRAIN_SHADER_PATH.into()
     }
-
     fn enable_prepass() -> bool {
         false
     }
 }
 
-pub(crate) type TerrainMaterial = ExtendedMaterial<StandardMaterial, TerrainLensExtension>;
+pub(crate) type TerrainMaterial = ExtendedMaterial<StandardMaterial, TerrainExtension>;
 
-/// Обычный материал террейна: тот же StandardMaterial, но с фрагментным
-/// затенением по наклону поверхности. Без vertex color — 16 байт/вершину
-/// не тратятся, когда линзы выключены.
-#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
-pub(crate) struct TerrainShadeExtension {}
-
-impl MaterialExtension for TerrainShadeExtension {
-    fn fragment_shader() -> ShaderRef {
-        TERRAIN_SHADE_SHADER_PATH.into()
-    }
-
-    fn enable_prepass() -> bool {
-        false
-    }
+/// Текстура маски линз: один байт на чанк. `side` — число чанков по стороне.
+pub(crate) fn lens_texture_image(side: u32, data: &[u8]) -> Image {
+    let extent = Extent3d {
+        width: side,
+        height: side,
+        depth_or_array_layers: 1,
+    };
+    debug_assert_eq!(data.len(), (side * side) as usize);
+    let mut image = Image::new_fill(
+        extent,
+        TextureDimension::D2,
+        data,
+        TextureFormat::R8Unorm,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    );
+    image.sampler = bevy::image::ImageSampler::nearest();
+    image
 }
 
-pub(crate) type TerrainShadeMaterial = ExtendedMaterial<StandardMaterial, TerrainShadeExtension>;
-
-/// Ассеты рендера террейна одним параметром: у `render_world` уже 16
-/// аргументов, а Bevy реализует `System` только до 16 включительно.
+/// Ассеты рендера террейна одним параметром.
 #[derive(SystemParam)]
 pub(crate) struct TerrainAssets<'w> {
     pub(crate) meshes: ResMut<'w, Assets<Mesh>>,
     pub(crate) materials: ResMut<'w, Assets<StandardMaterial>>,
     pub(crate) terrain_materials: Res<'w, Assets<TerrainMaterial>>,
-    pub(crate) shade_materials: Res<'w, Assets<TerrainShadeMaterial>>,
-}
-
-/// Материал terrain-блока: с линзами (расширенный шейдер + vertex color)
-/// или обычный затенённый без цвета.
-#[derive(Clone)]
-pub(crate) enum TerrainMaterialHandle {
-    Lens(Handle<TerrainMaterial>),
-    Shade(Handle<TerrainShadeMaterial>),
 }
 
 /// Построенный terrain-блок: сущность и её меш (если в блоке есть тайлы).
 pub(crate) struct BuiltBlock {
     pub(crate) entity: Entity,
-    /// Собственный меш блока. У fallback-заглушки — `None`: её меш общий
-    /// (см. `FallbackQuads`) и не должен удаляться вместе с блоком.
+    /// Собственный меш блока.
     pub(crate) mesh: Option<Handle<Mesh>>,
     /// Меши декора блока (объекты/предметы, один на атлас). Их нужно
     /// освобождать вручную: Assets<Mesh> не удаляет ассет по дропу Handle.
@@ -190,31 +197,28 @@ pub(crate) struct BuiltBlock {
     pub(crate) fallback: bool,
 }
 
-/// Общие меши placeholder-блоков: `[без цвета, с цветом]` × индекс атласа.
-/// Квад единичный (0..1 в плоскости XY), поэтому один меш обслуживает все
+/// Общие меши placeholder-блоков: по одному на индекс атласа. Квад
+/// единичный (0..1 в плоскости XY), поэтому один меш обслуживает все
 /// заглушки одного вида тайла; размер и высота приходят из `Transform`.
 #[derive(Default)]
 struct FallbackQuads {
-    quads: [Vec<Option<Handle<Mesh>>>; 2],
+    quads: Vec<Option<Handle<Mesh>>>,
 }
 
 impl FallbackQuads {
-    /// Меш для вида тайла; создаётся при первом обращении. `with_color`
-    /// меняет только наличие vertex color: без линз атрибут не нужен.
+    /// Меш для вида тайла; создаётся при первом обращении.
     fn handle(
         &mut self,
         meshes: &mut Assets<Mesh>,
         index: u8,
-        with_color: bool,
         tile_uv: &[[f32; 4]],
     ) -> Handle<Mesh> {
-        let quads = &mut self.quads[usize::from(with_color)];
         let index = index as usize;
-        if quads.len() <= index {
-            quads.resize(index + 1, None);
+        if self.quads.len() <= index {
+            self.quads.resize(index + 1, None);
         }
-        quads[index]
-            .get_or_insert_with(|| meshes.add(fallback_quad_mesh(index as u8, with_color, tile_uv)))
+        self.quads[index]
+            .get_or_insert_with(|| meshes.add(fallback_quad_mesh(index as u8, tile_uv)))
             .clone()
     }
 }
@@ -230,10 +234,8 @@ pub(crate) struct BlockPos {
 #[derive(Resource, Default)]
 pub(crate) struct TerrainRender {
     pub(crate) material: Option<Handle<TerrainMaterial>>,
-    /// Обычный материал без vertex color (линзы выключены), с затенением.
-    pub(crate) shade_material: Option<Handle<TerrainShadeMaterial>>,
-    /// Текущий режим мешей: `true` — с vertex color и lens-материалом.
-    pub(crate) lens_mode: Option<bool>,
+    /// Текстура 1×1 для материала, пока линзы выключены.
+    pub(crate) dummy_lens_texture: Option<Handle<Image>>,
     /// Готовая сцена текущего LOD: видимые блоки.
     pub(crate) active: HashMap<BlockPos, BuiltBlock>,
     /// Строящаяся сцена нового LOD; активная остаётся на экране до её готовности.
@@ -244,14 +246,10 @@ pub(crate) struct TerrainRender {
     /// перезапускал сборку сцены каждый кадр.
     pub(crate) desired_lod: u32,
     pub(crate) desired_lod_secs: f32,
-    /// Множитель цвета terrain-тайлов по чанкам, задаваемый линзами.
-    pub(crate) lens_tints: Arc<HashMap<ChunkPos, [f32; 4]>>,
     /// Общие меши placeholder-блоков (один единичный квад на вид тайла).
     fallback_quads: FallbackQuads,
     /// Очередь dirty-рельефа между обновлениями на крупных LOD: на LOD > 2
     /// пересборки больших мешей разрежаются, остаток ждёт следующего окна.
-    /// Тайл остаётся здесь до фактической пересборки — потерять правку
-    /// при отмене LOD-перехода или смене зума нельзя.
     pending_terrain: DirtyTiles,
     /// Накопленное время с последнего обновления dirty на крупном LOD.
     dirty_flush_secs: f32,
@@ -299,16 +297,23 @@ struct VisibleKey {
     rotation: Quat,
     scale: f32,
     viewport: Vec2,
+    near: f32,
+    far: f32,
     world_tiles: i32,
     step: i32,
 }
 
-/// Кэш видимой области между кадрами.
+/// Кэш видимой области между кадрами. `pending` — только те блоки, которые
+/// нужно построить (fallback/отсутствующие), отсортированные от центра
+/// экрана; готовые блоки сюда не попадают.
 #[derive(Default)]
 pub(crate) struct VisibleCache {
     key: Option<VisibleKey>,
     blocks: Vec<BlockPos>,
     set: HashSet<BlockPos>,
+    pending: Vec<BlockPos>,
+    cursor: usize,
+    pending_ready: bool,
 }
 
 /// Пауза стабилизации зума перед запуском перехода LOD: пока колесо
@@ -323,33 +328,36 @@ pub(crate) fn ensure_ground_material(
     mut render: ResMut<TerrainRender>,
     atlases: Option<Res<TextureAtlases>>,
     mut materials: ResMut<Assets<TerrainMaterial>>,
-    mut shade_materials: ResMut<Assets<TerrainShadeMaterial>>,
+    mut images: ResMut<Assets<Image>>,
 ) {
+    if render.material.is_some() {
+        return;
+    }
     let Some(atlases) = atlases else {
         return;
     };
-    if render.material.is_none() {
-        render.material = Some(materials.add(ExtendedMaterial {
-            base: StandardMaterial {
-                base_color_texture: Some(atlases.tiles.image.clone()),
-                alpha_mode: AlphaMode::Opaque,
-                unlit: true,
-                ..default()
-            },
-            extension: TerrainLensExtension {},
-        }));
-    }
-    if render.shade_material.is_none() {
-        render.shade_material = Some(shade_materials.add(ExtendedMaterial {
-            base: StandardMaterial {
-                base_color_texture: Some(atlases.tiles.image.clone()),
-                alpha_mode: AlphaMode::Opaque,
-                unlit: true,
-                ..default()
-            },
-            extension: TerrainShadeExtension {},
-        }));
-    }
+    // Пока линзы выключены, шейдер не читает эту текстуру: достаточно 1×1.
+    let dummy = images.add(lens_texture_image(1, &[0]));
+    render.dummy_lens_texture = Some(dummy.clone());
+    render.material = Some(materials.add(ExtendedMaterial {
+        base: StandardMaterial {
+            base_color_texture: Some(atlases.tiles.image.clone()),
+            alpha_mode: AlphaMode::Opaque,
+            unlit: true,
+            ..default()
+        },
+        extension: TerrainExtension {
+            lens_texture: dummy,
+            lens_params: Vec4::new(
+                1.0 / (WORLD_TILE_SIZE * CHUNK_SIZE as f32),
+                0.0,
+                WORLD_TILE_SIZE * 0.25,
+                TINT_STRENGTH,
+            ),
+            sentient_tint: Vec4::from_array([SENTIENT_TINT[0], SENTIENT_TINT[1], SENTIENT_TINT[2], 1.0]),
+            building_tint: Vec4::from_array([BUILDING_TINT[0], BUILDING_TINT[1], BUILDING_TINT[2], 1.0]),
+        },
+    }));
 }
 
 /// Перерисовывает видимые блоки мира и их деревья.
@@ -375,14 +383,15 @@ pub(crate) fn render_world(
         mut meshes,
         mut materials,
         terrain_materials,
-        shade_materials,
     } = assets;
     // Мир перегенерирован: убираем обе сцены и начинаем с нуля. Очередь
     // dirty-рельефа старого мира тоже не нужна.
     if state.pending_rerender {
         state.pending_rerender = false;
-        state.dirty_tiles.clear();
+        state.dirty_tiles.release();
         clear_all_blocks(&mut commands, &mut meshes, &mut render, &mut mesh_pool);
+        visible_caches.active.reset_build_queue();
+        visible_caches.incoming.reset_build_queue();
         render.lod = 0;
         render.desired_lod = 0;
         render.desired_lod_secs = 0.0;
@@ -396,40 +405,20 @@ pub(crate) fn render_world(
     let state = &mut *state;
 
     let Some(world) = state.world.as_ref() else {
-        // Мир выгружен (идёт генерация нового): сцену тоже освобождаем,
-        // иначе её меши и сущности висят в памяти всё время загрузки.
-        // Во время фонового сохранения мир временно в потоке — сцена
-        // остаётся замороженным кадром (см. `saves`).
+        // Мир выгружен (идёт генерация нового): освобождаем сцену.
         if !state.saving {
             clear_all_blocks(&mut commands, &mut meshes, &mut render, &mut mesh_pool);
+            visible_caches.active.reset_build_queue();
+            visible_caches.incoming.reset_build_queue();
         }
         return;
     };
-    let lenses_enabled = state.lenses.sentients || state.lenses.buildings;
-    // Материал и наличие vertex color зависят от линз: без линз меш не
-    // несёт атрибут цвета (16 байт/вершину и аллокацию на блок).
-    let material = if lenses_enabled {
-        let Some(handle) = render.material.clone() else {
-            return;
-        };
-        if terrain_materials.get(&handle).is_none() {
-            return;
-        }
-        TerrainMaterialHandle::Lens(handle)
-    } else {
-        let Some(handle) = render.shade_material.clone() else {
-            return;
-        };
-        if shade_materials.get(&handle).is_none() {
-            return;
-        }
-        TerrainMaterialHandle::Shade(handle)
+    let Some(material) = render.material.clone() else {
+        return;
     };
-    if render.lens_mode != Some(lenses_enabled) {
-        render.lens_mode = Some(lenses_enabled);
-        clear_all_blocks(&mut commands, &mut meshes, &mut render, &mut mesh_pool);
+    if terrain_materials.get(&material).is_none() {
+        return;
     }
-    let with_color = lenses_enabled;
     let Some(atlases) = atlases else {
         return;
     };
@@ -439,12 +428,11 @@ pub(crate) fn render_world(
     let Projection::Orthographic(ortho) = projection else {
         return;
     };
+    let show_item_counts = super::sprites::item_counts_visible(ortho.scale);
     // Изменённые тайлы изымаются только после ранних выходов: если кадр
     // нельзя отрисовать (нет мира/материала/камеры), правки остаются в
     // состоянии и обработаются следующим кадром, а не потеряются.
-    // Дальше списки «расходуются» рендером и возвращаются очищенными
-    // (ёмкости множеств и векторов не теряются — иначе HashSet
-    // аллоцировался бы заново каждый кадр).
+    // Дальше списки «расходуются» рендером и возвращаются очищенными.
     let mut dirty = std::mem::take(&mut state.dirty_tiles);
     metrics.terrain_events += dirty.terrain.len() as u32;
     metrics.decor_events += dirty.decor.len() as u32;
@@ -457,8 +445,6 @@ pub(crate) fn render_world(
             dirty.decor(pos);
         }
     }
-    let lens_tints = Arc::clone(&render.lens_tints);
-
     // Dirty-рельеф копится в очереди и обрабатывается по бюджету. На LOD 0–2
     // правки видны сразу (меши маленькие или их немного). На дальних LOD
     // пересборка 64×64-меша дорогая и на большом мире случалась бы каждый
@@ -507,9 +493,7 @@ pub(crate) fn render_world(
             render.dirty_flush_secs >= flush.interval_secs
         };
         if due {
-            // На ближних LOD очередь обрабатывается целиком; старое
-            // накопленное время не должно ускорять первое окно после
-            // отдаления.
+            // На ближних LOD очередь обрабатывается целиком.
             render.dirty_flush_secs = 0.0;
             render
                 .pending_terrain
@@ -517,13 +501,12 @@ pub(crate) fn render_world(
         }
     }
     // Точечная перестройка terrain-блоков (инструменты редактора, добыча
-    // травы, растительность): блок пересобирается целиком, вместе с
-    // дочерними объектами.
+    // травы, растительность): блок пересобирается целиком, вместе с дочерними объектами.
     if !dirty_batch.is_empty() {
         rebuild_dirty_blocks(
             &mut commands, &mut meshes, &mut materials, &mut sprite_assets, world,
-            &material, with_color, camera_transform.rotation, &atlases, &font,
-            dirty_batch.as_slice(), &mut render, &mut metrics, &lens_tints,
+            &material, camera_transform.rotation, &atlases, &font, show_item_counts,
+            dirty_batch.as_slice(), &mut render, &mut metrics,
             &mut mesh_scratch, &mut mesh_pool,
         );
     }
@@ -532,7 +515,8 @@ pub(crate) fn render_world(
     if !dirty.decor.is_empty() {
         refresh_decor(
             &mut commands, &mut meshes, &mut materials, &mut sprite_assets, world,
-            camera_transform.rotation, &atlases, &font, &dirty.decor, &mut render, &mut mesh_scratch,
+            camera_transform.rotation, &atlases, &font, show_item_counts, &dirty.decor,
+            &mut render,
         );
     }
     if ortho.area.width() <= 0.0 || ortho.area.height() <= 0.0 {
@@ -550,7 +534,7 @@ pub(crate) fn render_world(
     let half_view = viewport_size * (ortho.scale * 0.5);
     let margin = VIEW_MARGIN_TILES * WORLD_TILE_SIZE;
 
-    let raw_lod = lod_for_scale(ortho.scale).min(if lenses_enabled { 4 } else { MAX_LOD });
+    let raw_lod = lod_for_scale(ortho.scale);
     // Переход LOD стартует только после короткой паузы зума: иначе колесо
     // перезапускает `incoming` каждые несколько кадров и выбрасывает работу.
     if raw_lod == render.desired_lod {
@@ -574,13 +558,7 @@ pub(crate) fn render_world(
 
     // Управление переходом: активная сцена остаётся на экране, пока строится
     // новая. Исключение — отдаление (`lod > render.lod`): сцена нового уровня
-    // грубее в 4^ΔLOD раз, и строить её отдельным слоем незачем. Старая
-    // (слишком подробная) сцена на новом масштабе покрыла бы всю карту
-    // блоками 16×16 — на 4096² это 65 536 сущностей и mesh-ассетов, огромный
-    // пик ОЗУ и десятки секунд сборки (это и было «утечкой» при зуме).
-    // Переключаемся сразу: активная сцена удаляется, а её новая видимая
-    // область тут же закрывается placeholder-блоками и достраивается
-    // бюджетом (см. ниже).
+    // грубее в 4^ΔLOD раз, и строить её отдельным слоем незачем.
     match lod_transition_for(lod, render.lod, render.incoming.as_ref().map(|inc| inc.lod)) {
         LodTransition::None | LodTransition::Continue => {}
         LodTransition::Cancel => {
@@ -593,11 +571,18 @@ pub(crate) fn render_world(
         }
         LodTransition::Start => {
             drop_incoming(&mut commands, &mut meshes, &mut render, &mut mesh_pool);
+            visible_caches.incoming.reset_build_queue();
             render.incoming = Some(IncomingLod {
                 lod, blocks: HashMap::new(),
             });
         }
     }
+
+    // Центр вида нужен только для сортировки недостроенных блоков.
+    let forward = camera_transform.rotation * -Vec3::Z;
+    let view_center = (camera_transform.translation
+        + forward * (-camera_transform.translation.z / forward.z))
+        .truncate();
 
     // --- Активная сцена. Размер блока зависит от её LOD: 16 тайлов на LOD 0
     // (по чанкам), 32 на LOD 1, дальше 16·2^LOD — блок всегда 16×16 ячеек. ---
@@ -608,10 +593,12 @@ pub(crate) fn render_world(
         rotation: camera_transform.rotation,
         scale: ortho.scale,
         viewport: viewport_size,
+        near: ortho.near,
+        far: ortho.far,
         world_tiles,
         step: active_step,
     };
-    ensure_visible(
+    let active_visibility_changed = ensure_visible(
         &mut visible_caches.active,
         active_key,
         active_step,
@@ -625,40 +612,16 @@ pub(crate) fn render_world(
     );
     if visible_caches.active.blocks.is_empty() {
         clear_all_blocks(&mut commands, &mut meshes, &mut render, &mut mesh_pool);
+        visible_caches.active.reset_build_queue();
         state.dirty_tiles = dirty;
         return;
     }
 
-    // Новая часть viewport сразу получает дешёвый плоский placeholder,
-    // вместо чёрного фона на время построения полноразмерного блока.
-    // Заполнение не ограничено бюджетом: пустота на экране заметнее
-    // десятка плоских квадов, а сами placeholder'ы стоят копейки.
-    let fallback_lod = render.lod;
-    for block in visible_caches.active.blocks.iter().copied() {
-        if render.active.contains_key(&block) {
-            continue;
-        }
-        let built = build_fallback_block(
-            &mut commands,
-            &mut render,
-            &mut meshes,
-            world,
-            &material,
-            block,
-            fallback_lod,
-            with_color,
-            atlases.tile_uv(),
-            &mut mesh_scratch.counts,
-        );
-        render.active.insert(block, built);
-    }
-
     // Убираем блоки активной сцены, которые перестали быть видимыми.
-    // Проверка работает и во время LOD-перехода: невидимые блоки не нужны
-    // ни старой сцене (они за кадром), ни новой — а накопление таких блоков
-    // с их пер-тайловым декором и было «утечкой» при быстром отдалении.
-    // Список переиспользуется между кадрами (движение камеры — каждый кадр).
-    {
+    // Проверка нужна только при изменении видимой области: пока камера
+    // стоит, множество видимых блоков прежнее. Во время LOD-перехода
+    // невидимые блоки старой сцены тоже не нужны.
+    if active_visibility_changed {
         let mut stale = std::mem::take(&mut visible_caches.stale);
         stale.clear();
         stale.extend(
@@ -679,30 +642,58 @@ pub(crate) fn render_world(
     // Во время перехода активную сцену не наращиваем: она всё равно будет
     // заменена целиком, а бюджет нужен на новую. Достраивание работает,
     // только когда перехода нет. Пока зум не стабилизировался и желаемый
-    // LOD отличается от активного, тоже не строим: иначе в паузе дебаунса
-    // успели бы собраться блоки старого LOD с декором.
+    // LOD отличается от активного, тоже не строим.
     let stale_lod = !lod_settled && raw_lod != render.lod;
     if render.incoming.is_none() && !stale_lod {
+        // Очередь сборки пересобирается только при смене видимости или после очистки сцены.
+        if !visible_caches.active.pending_ready {
+            let fallback_lod = render.lod;
+            let cache = &mut visible_caches.active;
+            cache.pending.clear();
+            cache.cursor = 0;
+            for block in cache.blocks.iter().copied() {
+                // Новая часть viewport сразу получает placeholder.
+                if !render.active.contains_key(&block) {
+                    let built = build_fallback_block(
+                        &mut commands,
+                        &mut render,
+                        &mut meshes,
+                        world,
+                        &material,
+                        block,
+                        fallback_lod,
+                        atlases.tile_uv(),
+                        &mut mesh_scratch.counts,
+                    );
+                    render.active.insert(block, built);
+                }
+                let needs_rebuild = render
+                    .active
+                    .get(&block)
+                    .is_some_and(|built| built.fallback || built.lod != render.lod);
+                if needs_rebuild {
+                    cache.pending.push(block);
+                }
+            }
+            // От центра экрана наружу; ключ — только для ещё не построенных.
+            cache.pending.sort_unstable_by_key(|block| {
+                block_distance_sq(*block, view_center, active_step).to_bits()
+            });
+            cache.pending_ready = true;
+        }
         let budget = build_budget(active_step);
         let mut built_now = 0_usize;
-        for block in visible_caches.active.blocks.iter().copied() {
-            if built_now >= budget {
-                break;
-            }
-            let needs_rebuild = render
-                .active
-                .get(&block)
-                .is_some_and(|built| built.fallback || built.lod != render.lod);
-            if !needs_rebuild {
-                continue;
-            }
+        let cache = &mut visible_caches.active;
+        while built_now < budget && cache.cursor < cache.pending.len() {
+            let block = cache.pending[cache.cursor];
+            cache.cursor += 1;
             if let Some(old) = render.active.remove(&block) {
                 despawn_block(&mut commands, &mut meshes, &mut mesh_pool, old);
             }
             let built = build_block(
                 &mut commands, &mut meshes, &mut materials, &mut sprite_assets, world,
-                &material, with_color, camera_transform.rotation, &atlases, &font,
-                &mut metrics, block, render.lod, Visibility::Visible, &lens_tints,
+                &material, camera_transform.rotation, &atlases, &font, show_item_counts,
+                &mut metrics, block, render.lod, Visibility::Visible,
                 &mut mesh_scratch, &mut mesh_pool,
             );
             render.active.insert(block, built);
@@ -722,10 +713,12 @@ pub(crate) fn render_world(
             rotation: camera_transform.rotation,
             scale: ortho.scale,
             viewport: viewport_size,
+            near: ortho.near,
+            far: ortho.far,
             world_tiles,
             step: incoming_step,
         };
-        ensure_visible(
+        let incoming_visibility_changed = ensure_visible(
             &mut visible_caches.incoming,
             incoming_key,
             incoming_step,
@@ -737,34 +730,69 @@ pub(crate) fn render_world(
             ortho.near,
             ortho.far,
         );
-        let incoming = render.incoming.as_mut().unwrap();
-        let mut blocks = std::mem::take(&mut incoming.blocks);
-        let budget = build_budget(incoming_step);
-        let mut missing = visible_caches
-            .incoming
-            .blocks
-            .iter()
-            .filter(|block| !blocks.contains_key(*block))
-            .count();
-        let mut built_now = 0_usize;
-        for block in visible_caches.incoming.blocks.iter().copied() {
-            if built_now >= budget {
-                break;
+        // Ушедшие за экран incoming-блоки удаляем сразу.
+        if incoming_visibility_changed {
+            let mut stale = std::mem::take(&mut visible_caches.stale);
+            stale.clear();
+            {
+                let incoming = render.incoming.as_ref().unwrap();
+                stale.extend(
+                    incoming
+                        .blocks
+                        .keys()
+                        .copied()
+                        .filter(|pos| !visible_caches.incoming.set.contains(pos)),
+                );
             }
+            let incoming = render.incoming.as_mut().unwrap();
+            for pos in stale.drain(..) {
+                if let Some(block) = incoming.blocks.remove(&pos) {
+                    despawn_block(&mut commands, &mut meshes, &mut mesh_pool, block);
+                }
+            }
+            visible_caches.stale = stale;
+        }
+
+        // Очередь недостроенных incoming-блоков: без повторного `count()` и
+        // обхода уже готовых блоков каждый кадр.
+        if !visible_caches.incoming.pending_ready {
+            let cache = &mut visible_caches.incoming;
+            cache.pending.clear();
+            cache.cursor = 0;
+            {
+                let incoming = render.incoming.as_ref().unwrap();
+                for block in cache.blocks.iter().copied() {
+                    if !incoming.blocks.contains_key(&block) {
+                        cache.pending.push(block);
+                    }
+                }
+            }
+            cache.pending.sort_unstable_by_key(|block| {
+                block_distance_sq(*block, view_center, incoming_step).to_bits()
+            });
+            cache.pending_ready = true;
+        }
+
+        let budget = build_budget(incoming_step);
+        let mut built_now = 0_usize;
+        let mut blocks = std::mem::take(&mut render.incoming.as_mut().unwrap().blocks);
+        let cache = &mut visible_caches.incoming;
+        while built_now < budget && cache.cursor < cache.pending.len() {
+            let block = cache.pending[cache.cursor];
+            cache.cursor += 1;
             if blocks.contains_key(&block) {
                 continue;
             }
             let built = build_block(
                 &mut commands, &mut meshes, &mut materials, &mut sprite_assets,
-                world, &material, with_color,
-                camera_transform.rotation, &atlases, &font, &mut metrics, block, incoming_lod,
-                Visibility::Hidden, &lens_tints, &mut mesh_scratch, &mut mesh_pool,
+                world, &material, camera_transform.rotation, &atlases, &font, show_item_counts,
+                &mut metrics, block, incoming_lod, Visibility::Hidden, &mut mesh_scratch,
+                &mut mesh_pool,
             );
             blocks.insert(block, built);
             built_now += 1;
-            missing -= 1;
         }
-        swap_ready = missing == 0;
+        swap_ready = cache.cursor >= cache.pending.len();
         render.incoming.as_mut().unwrap().blocks = blocks;
     }
     if swap_ready {
@@ -777,7 +805,7 @@ pub(crate) fn render_world(
         );
     }
 
-    // Абсолютные счётчики текущего кадра (панель показывает их без пересчёта).
+    // Абсолютные счётчики текущего кадра.
     metrics.visible_blocks = render.active.len() as u32;
     // Обход всех детей блоков дорог (десятки тысяч). Он нужен только для
     // расширенной панели F3 и обновляется раз в 2 секунды.
@@ -791,9 +819,9 @@ pub(crate) fn render_world(
             .map(|children| children.len() as u32)
             .sum();
     }
-    // Возвращаем изъятые каналы очищенными, но с ёмкостями: иначе HashSet'ы
-    // дедупликации (и векторы) аллоцировались бы заново каждый кадр.
+    // Возвращаем изъятые каналы очищенными, но с ёмкостями.
     dirty.clear();
+    dirty.trim_excess();
     state.dirty_tiles = dirty;
 }
 
@@ -807,7 +835,24 @@ pub(crate) struct VisibleCaches {
     stale: Vec<BlockPos>,
 }
 
+impl VisibleCache {
+    /// Видимость изменилась: список блоков и очередь сборки нужно обновить.
+    fn invalidate_build_queue(&mut self) {
+        self.pending_ready = false;
+        self.pending.clear();
+        self.cursor = 0;
+    }
+    /// Сбрасывает только очередь сборки (например, после очистки сцены),
+    /// не пересчитывая видимую область.
+    fn reset_build_queue(&mut self) {
+        self.pending_ready = false;
+        self.pending.clear();
+        self.cursor = 0;
+    }
+}
+
 /// Пересобирает видимую область, если камера/окно/LOD изменились.
+/// Возвращает `true`, если список видимых блоков изменился.
 fn ensure_visible(
     cache: &mut VisibleCache,
     key: VisibleKey,
@@ -819,13 +864,10 @@ fn ensure_visible(
     margin: f32,
     near: f32,
     far: f32,
-) {
+) -> bool {
     if cache.key == Some(key) {
-        return;
+        return false;
     }
-    let forward = camera.rotation * -Vec3::Z;
-    let view_center = camera.translation + forward * (-camera.translation.z / forward.z);
-    let view_center = view_center.truncate();
     cache.blocks.clear();
     let cull = ViewCull::new(camera, half_view, margin, near, far, world_tiles, step);
     cull.collect(
@@ -835,22 +877,17 @@ fn ensure_visible(
         blocks_per_side,
         &mut cache.blocks,
     );
-    // Строим недостающие блоки от центра экрана наружу. Ключ кэшируется:
-    // сравнение идёт по целым битам, без повторного `block_distance_sq`.
-    cache.blocks.sort_by_cached_key(|block| {
-        block_distance_sq(*block, view_center, step).to_bits()
-    });
     cache.set.clear();
     cache.set.extend(cache.blocks.iter().copied());
     cache.key = Some(key);
+    cache.invalidate_build_queue();
+    true
 }
 
 /// Бюджет построения блоков за кадр. Стоимость меша — это в первую очередь
 /// число просканированных тайлов (`step²`: вид и средняя высота каждой
-/// ячейки), поэтому бюджет считается в тайлах, а не в блоках: на дальних
-/// LOD один блок — сотни тысяч тайлов, и «4 блока за кадр» там означали бы
-/// многомиллисекундные рывки. Потолок по числу блоков держит стоимость
-/// сущностей и вершин.
+/// ячейки), бюджет считается в тайлах.
+/// Потолок по числу блоков держит стоимость сущностей и вершин.
 fn build_budget(step: i32) -> usize {
     const TILES_PER_FRAME: i32 = 1 << 18;
     (TILES_PER_FRAME / (step * step).max(1)).clamp(1, BUILD_BLOCKS_MAX as i32) as usize
@@ -934,15 +971,14 @@ fn rebuild_dirty_blocks(
     materials: &mut Assets<StandardMaterial>,
     sprite_assets: &mut super::sprites::WorldSpriteAssets,
     world: &World,
-    material: &TerrainMaterialHandle,
-    with_color: bool,
+    material: &Handle<TerrainMaterial>,
     camera_rotation: Quat,
     atlases: &TextureAtlases,
     font: &Res<UiFont>,
+    show_item_counts: bool,
     dirty: &[TilePos],
     render: &mut TerrainRender,
     metrics: &mut RenderMetrics,
-    lens_tints: &HashMap<ChunkPos, [f32; 4]>,
     scratch: &mut BlockMeshScratch,
     pool: &mut MeshBufferPool,
 ) {
@@ -957,13 +993,12 @@ fn rebuild_dirty_blocks(
         sprite_assets,
         world,
         material,
-        with_color,
         camera_rotation,
         atlases,
         font,
+        show_item_counts,
         dirty,
         metrics,
-        lens_tints,
         scratch,
         pool,
     );
@@ -979,13 +1014,12 @@ fn rebuild_dirty_blocks(
             sprite_assets,
             world,
             material,
-            with_color,
             camera_rotation,
             atlases,
             font,
+            show_item_counts,
             dirty,
             metrics,
-            lens_tints,
             scratch,
             pool,
         );
@@ -1002,14 +1036,13 @@ fn rebuild_dirty_scene(
     materials: &mut Assets<StandardMaterial>,
     sprite_assets: &mut super::sprites::WorldSpriteAssets,
     world: &World,
-    material: &TerrainMaterialHandle,
-    with_color: bool,
+    material: &Handle<TerrainMaterial>,
     camera_rotation: Quat,
     atlases: &TextureAtlases,
     font: &Res<UiFont>,
+    show_item_counts: bool,
     dirty: &[TilePos],
     metrics: &mut RenderMetrics,
-    lens_tints: &HashMap<ChunkPos, [f32; 4]>,
     scratch: &mut BlockMeshScratch,
     pool: &mut MeshBufferPool,
 ) {
@@ -1019,7 +1052,9 @@ fn rebuild_dirty_scene(
     // заметный мусор для аллокатора.
     let mut blocks = std::mem::take(&mut scratch.blocks);
     blocks.clear();
-    blocks.reserve(dirty.len());
+    // Не резервируем по числу всех изменённых тайлов: один блок может
+    // покрывать тысячи тайлов, а сцена содержит куда меньше блоков.
+    blocks.reserve(dirty.len().min(scene.len()));
     for tile in dirty {
         let block = BlockPos {
             x: tile.x.div_euclid(step),
@@ -1038,9 +1073,7 @@ fn rebuild_dirty_scene(
         }
     }
 
-    // Видимость задаётся при спавне: блоки incoming-сцены не должны
-    // показываться до промоушена, а отдельный `insert(Visibility::Hidden)`
-    // после сборки — лишняя команда и лишнее прохождение очереди.
+    // Видимость задаётся при спавне: блоки incoming-сцены не должны показываться до промоушена.
     let visibility = if hidden {
         Visibility::Hidden
     } else {
@@ -1065,8 +1098,8 @@ fn rebuild_dirty_scene(
 
         let built = build_block(
             commands, meshes, materials, sprite_assets, world, material,
-            with_color, camera_rotation, atlases, font, metrics, pos, lod,
-            visibility, lens_tints, scratch, pool,
+            camera_rotation, atlases, font, show_item_counts, metrics, pos, lod,
+            visibility, scratch, pool,
         );
         scene.insert(pos, built);
         metrics.rebuilds += 1;
@@ -1090,9 +1123,9 @@ fn refresh_decor(
     camera_rotation: Quat,
     atlases: &TextureAtlases,
     font: &Res<UiFont>,
-    decor: &[TilePos],
+    show_item_counts: bool,
+    decor: &[ChunkPos],
     render: &mut TerrainRender,
-    scratch: &mut BlockMeshScratch,
 ) {
     refresh_decor_scene(
         &mut render.active,
@@ -1105,8 +1138,8 @@ fn refresh_decor(
         camera_rotation,
         atlases,
         font,
+        show_item_counts,
         decor,
-        scratch,
     );
     if let Some(incoming) = render.incoming.as_mut() {
         let lod = incoming.lod;
@@ -1121,8 +1154,8 @@ fn refresh_decor(
             camera_rotation,
             atlases,
             font,
+            show_item_counts,
             decor,
-            scratch,
         );
     }
 }
@@ -1139,29 +1172,29 @@ fn refresh_decor_scene(
     camera_rotation: Quat,
     atlases: &TextureAtlases,
     font: &Res<UiFont>,
-    decor: &[TilePos],
-    scratch: &mut BlockMeshScratch,
+    show_item_counts: bool,
+    decor: &[ChunkPos],
 ) {
-    let step = block_tiles_for_lod(scene_lod);
-    let mut blocks = std::mem::take(&mut scratch.blocks);
-    blocks.clear();
-    blocks.reserve(decor.len());
-    for tile in decor {
-        blocks.insert(BlockPos {
-            x: tile.x.div_euclid(step),
-            y: tile.y.div_euclid(step),
-        });
+    // На дальних LOD и в fallback-сцене декор не рисуется.
+    if decor.is_empty() || scene.is_empty() || !decor_visible_at(scene_lod) {
+        return;
     }
-    for &block in &blocks {
+    let step = block_tiles_for_lod(scene_lod);
+    // Чанк (16 тайлов) всегда меньше или равен блоку (16 << LOD), и границы
+    // блока выровнены по чанкам: чанк однозначно проецируется в свой блок.
+    let chunks_per_block = 1_i32 << scene_lod;
+    for &chunk in decor {
+        let block = BlockPos {
+            x: (chunk.x as i32).div_euclid(chunks_per_block),
+            y: (chunk.y as i32).div_euclid(chunks_per_block),
+        };
         if let Some(built) = scene.get_mut(&block) {
             refresh_block_decor(
                 built, commands, meshes, materials, sprite_assets, world,
-                camera_rotation, atlases, font, block, step,
+                camera_rotation, atlases, font, show_item_counts, block, step,
             );
         }
     }
-    blocks.clear();
-    scratch.blocks = blocks;
 }
 
 /// Пересобирает детей одного блока (объекты и предметы на земле).
@@ -1175,6 +1208,7 @@ fn refresh_block_decor(
     camera_rotation: Quat,
     atlases: &TextureAtlases,
     font: &Res<UiFont>,
+    show_item_counts: bool,
     block: BlockPos,
     step: i32,
 ) {
@@ -1193,7 +1227,7 @@ fn refresh_block_decor(
     let origin = block_origin(block, step);
     let handles = spawn_block_decor(
         &mut entity, meshes, materials, sprite_assets, world, block, step, origin, camera_rotation,
-        atlases, &font.0,
+        atlases, &font.0, show_item_counts,
     );
     built.decor_meshes = handles;
 }
@@ -1232,27 +1266,21 @@ fn spawn_block_entity<'a>(
     commands: &'a mut Commands,
     transform: Transform,
     mesh: Option<&Handle<Mesh>>,
-    material: &TerrainMaterialHandle,
+    material: &Handle<TerrainMaterial>,
     visibility: Visibility,
     aabb: Aabb,
 ) -> EntityCommands<'a> {
     // Границы блока известны из его геометрии (а не из вершин меша), поэтому
     // `NoAutoAabb` избавляет `calculate_bounds` от обхода всех вершин при
-    // каждой пересборке. `Aabb` задаётся с запасом по высоте и не может
-    // отсечь видимую геометрию.
+    // каждой пересборке. `Aabb` задаётся с запасом по высоте.
     let base = (transform, visibility, TerrainBlock, aabb, NoAutoAabb);
-    match (mesh, material) {
-        (Some(mesh), TerrainMaterialHandle::Lens(handle)) => commands.spawn((
+    match mesh {
+        Some(mesh) => commands.spawn((
             base,
             Mesh3d(mesh.clone()),
-            MeshMaterial3d(handle.clone()),
+            MeshMaterial3d(material.clone()),
         )),
-        (Some(mesh), TerrainMaterialHandle::Shade(handle)) => commands.spawn((
-            base,
-            Mesh3d(mesh.clone()),
-            MeshMaterial3d(handle.clone()),
-        )),
-        (None, _) => commands.spawn(base),
+        None => commands.spawn(base),
     }
 }
 
@@ -1263,31 +1291,28 @@ fn build_block(
     materials: &mut Assets<StandardMaterial>,
     sprite_assets: &mut super::sprites::WorldSpriteAssets,
     world: &World,
-    material: &TerrainMaterialHandle,
-    with_color: bool,
+    material: &Handle<TerrainMaterial>,
     camera_rotation: Quat,
     atlases: &TextureAtlases,
     font: &Res<UiFont>,
+    show_item_counts: bool,
     metrics: &mut RenderMetrics,
     block: BlockPos,
     lod: u32,
     visibility: Visibility,
-    lens_tints: &HashMap<ChunkPos, [f32; 4]>,
     scratch: &mut BlockMeshScratch,
     pool: &mut MeshBufferPool,
 ) -> BuiltBlock {
-    let started = std::time::Instant::now();
+    // Замер времени нужен только расширенной панели F3.
+    let started = metrics.extended.then(std::time::Instant::now);
     let step = block_tiles_for_lod(lod);
     let mesh = build_block_mesh_cached(
-        world, block, lod, step, with_color, atlases.tile_uv(), scratch, pool,
+        world, block, lod, step, atlases.tile_uv(), scratch, pool,
     )
-    .map(|mut mesh| {
-        if with_color && lod <= 4 && block_has_lens_tint(block, step, lens_tints) {
-            set_block_lens_colors(&mut mesh, block, step, lens_tints);
-        }
-        meshes.add(mesh)
-    });
-    metrics.mesh_build_ms += started.elapsed().as_secs_f32() * 1000.0;
+    .map(|mesh| meshes.add(mesh));
+    if let Some(started) = started {
+        metrics.mesh_build_ms += started.elapsed().as_secs_f32() * 1000.0;
+    }
     let origin = block_origin(block, step);
     // Локальные границы меша: [0, step·тайл] по x/y и [0, MAX_WORLD_HEIGHT]
     // по z. Верхняя граница с запасом: высоты мира ограничены
@@ -1311,7 +1336,7 @@ fn build_block(
     let decor_meshes = if decor_visible_at(lod) {
         spawn_block_decor(
             &mut entity, meshes, materials, sprite_assets, world, block, step, origin,
-            camera_rotation, atlases, &font.0,
+            camera_rotation, atlases, &font.0, show_item_counts,
         )
     } else {
         Vec::new()
@@ -1325,41 +1350,14 @@ fn build_block(
     }
 }
 
-fn block_has_lens_tint(block: BlockPos, step: i32, tints: &HashMap<ChunkPos, [f32; 4]>) -> bool {
-    let chunks_per_block = (step / CHUNK_SIZE as i32).max(1);
-    let chunk_x0 = (block.x * step).div_euclid(CHUNK_SIZE as i32);
-    let chunk_y0 = (block.y * step).div_euclid(CHUNK_SIZE as i32);
-    let chunk_x1 = chunk_x0 + chunks_per_block;
-    let chunk_y1 = chunk_y0 + chunks_per_block;
-    if tints.len() < (chunks_per_block * chunks_per_block) as usize {
-        // Ключей меньше, чем ячеек блока: обойти сами ключи дешевле, чем
-        // делать хэш-поиск на каждую ячейку.
-        tints.keys().any(|chunk| {
-            let x = chunk.x as i32;
-            let y = chunk.y as i32;
-            x >= chunk_x0 && x < chunk_x1 && y >= chunk_y0 && y < chunk_y1
-        })
-    } else {
-        (0..chunks_per_block).any(|y| {
-            (0..chunks_per_block).any(|x| {
-                tints.contains_key(&ChunkPos {
-                    x: (chunk_x0 + x) as u32,
-                    y: (chunk_y0 + y) as u32,
-                })
-            })
-        })
-    }
-}
-
 fn build_fallback_block(
     commands: &mut Commands,
     render: &mut TerrainRender,
     meshes: &mut Assets<Mesh>,
     world: &World,
-    material: &TerrainMaterialHandle,
+    material: &Handle<TerrainMaterial>,
     block: BlockPos,
     lod: u32,
-    with_color: bool,
     tile_uv: &[[f32; 4]],
     counts: &mut Vec<u32>,
 ) -> BuiltBlock {
@@ -1370,7 +1368,7 @@ fn build_fallback_block(
     let mesh = surface.as_ref().map(|surface| {
         render
             .fallback_quads
-            .handle(meshes, surface.index, with_color, tile_uv)
+            .handle(meshes, surface.index, tile_uv)
     });
     // Размер и высота заглушки — в Transform: сам меш единичный.
     let transform = match &surface {
@@ -1459,7 +1457,7 @@ fn fallback_block_surface(
 
 /// Единичный квад заглушки: UV вида тайла, `UV_1 = [0,1]` (верхняя грань,
 /// контактная тень выключена). Масштаб и высота задаются Transform'ом.
-fn fallback_quad_mesh(index: u8, with_color: bool, tile_uv: &[[f32; 4]]) -> Mesh {
+fn fallback_quad_mesh(index: u8, tile_uv: &[[f32; 4]]) -> Mesh {
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::RENDER_WORLD,
@@ -1473,9 +1471,6 @@ fn fallback_quad_mesh(index: u8, with_color: bool, tile_uv: &[[f32; 4]]) -> Mesh
             [0.0, 1.0, 0.0],
         ],
     );
-    if with_color {
-        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0; 4]; 4]);
-    }
     mesh.insert_attribute(
         Mesh::ATTRIBUTE_UV_0,
         atlas_uv_coordinates(tile_uv[index as usize]).to_vec(),
@@ -1689,24 +1684,40 @@ pub(crate) fn lod_transition_for(
     }
 }
 
-/// Переиспользуемые буферы сборки меша блока: `counts` и `kinds` не
-/// зависят от конкретного блока и при массовой перестройке LOD не должны
-/// заново выделяться на каждый блок.
-#[derive(Default)]
+/// Блок всегда несёт 16×16 ячеек LOD (`block_tiles_for_lod(lod) == 16 << lod`),
+/// поэтому рабочие массивы ячеек имеют фиксированный размер.
+const BLOCK_CELLS: usize = LOD0_BLOCK_TILES as usize;
+const BLOCK_STRIDE: usize = BLOCK_CELLS + 1;
+const BLOCK_CELL_COUNT: usize = BLOCK_CELLS * BLOCK_CELLS;
+const BLOCK_ELEV_COUNT: usize = BLOCK_STRIDE * BLOCK_STRIDE;
+
+/// Переиспользуемые буферы сборки меша блока: `counts` не зависит от
+/// конкретного блока, а массивы ячеек не требуют аллокаций и очистки.
 pub(crate) struct BlockMeshScratch {
     counts: Vec<u32>,
     /// Индекс атласа ячейки (`tile_atlas_index`), `None` — пусто/не рисуется.
     /// Хранится сразу индексом: второй проход не гоняет его через `TileType`.
-    kinds: Vec<Option<u8>>,
+    kinds: [Option<u8>; BLOCK_CELL_COUNT],
     /// Высоты ячеек блока в мировых единицах с рамкой по левому/нижнему краю:
     /// `stride = cells + 1`, ячейка `(cx, cy)` лежит в
     /// `(cy + 1) * stride + (cx + 1)`. Рамка заранее хранит высоту соседа за
     /// границей блока (море/пусто/рельеф), чтобы горячий проход не ходил в
     /// мир повторно. Угол рамки не используется.
-    elev: Vec<f32>,
+    elev: [f32; BLOCK_ELEV_COUNT],
     /// Множество затронутых блоков при dirty-перестройке (не выделяется
     /// на каждую правку тайла).
     blocks: HashSet<BlockPos>,
+}
+
+impl Default for BlockMeshScratch {
+    fn default() -> Self {
+        Self {
+            counts: Vec::new(),
+            kinds: [None; BLOCK_CELL_COUNT],
+            elev: [0.0; BLOCK_ELEV_COUNT],
+            blocks: HashSet::default(),
+        }
+    }
 }
 
 /// Пул вершинных буферов terrain-мешей. `Mesh` владеет своими `Vec`, поэтому
@@ -1749,10 +1760,6 @@ impl MeshBufferPool {
             Some(VertexAttributeValues::Float32x2(values)) => values,
             _ => Vec::new(),
         };
-        let colors = match mesh.remove_attribute(Mesh::ATTRIBUTE_COLOR) {
-            Some(VertexAttributeValues::Float32x4(values)) => values,
-            _ => Vec::new(),
-        };
         let indices = match mesh.indices_mut().map(|indices| {
             std::mem::replace(indices, Indices::U16(Vec::new()))
         }) {
@@ -1768,7 +1775,6 @@ impl MeshBufferPool {
             uvs,
             uv_b,
             indices,
-            colors,
         });
     }
 }
@@ -1783,7 +1789,6 @@ struct MeshBuffers {
     uvs: Vec<[f32; 2]>,
     uv_b: Vec<[f32; 2]>,
     indices: Vec<u16>,
-    colors: Vec<[f32; 4]>,
 }
 
 /// Публичная обёртка без внешнего scratch — для тестов и разовых вызовов.
@@ -1800,7 +1805,6 @@ pub(crate) fn build_block_mesh(
         block,
         lod,
         step,
-        true,
         tile_uv,
         &mut BlockMeshScratch::default(),
         &mut MeshBufferPool::default(),
@@ -1815,19 +1819,17 @@ pub(crate) fn build_block_mesh_cached(
     block: BlockPos,
     lod: u32,
     step: i32,
-    with_color: bool,
     tile_uv: &[[f32; 4]],
     scratch: &mut BlockMeshScratch,
     pool: &mut MeshBufferPool,
 ) -> Option<Mesh> {
-    // CPU-копия вершин в MainWorld нужна только линзам (они перекрашивают
-    // меш после постройки) и LOD 0 (там правка тайла пересобирает блок
-    // часто, и буферы ходят через пул). На дальних LOD без линз меш живёт
-    // только в RENDER_WORLD: иначе каждый видимый блок держал бы в ОЗУ
-    // полную копию вершин — на большой карте это десятки и сотни МБ.
-    let keep_main = with_color || lod == 0;
-    let cells = (step >> lod) as usize;
-    let stride = cells + 1;
+    // CPU-копия вершин в MainWorld нужна только LOD 0: там правка тайла
+    // пересобирает блок часто, и буферы ходят через пул. На дальних LOD
+    // меш живёт только в RENDER_WORLD: иначе блоки держали бы в ОЗУ полную копию вершин.
+    let keep_main = lod == 0;
+    let cells = BLOCK_CELLS;
+    let stride = BLOCK_STRIDE;
+    debug_assert_eq!(step, block_tiles_for_lod(lod));
     let cell_tiles = 1_i32 << lod;
     let world_tiles = world.size.tiles() as i32;
     let base_x = block.x * step;
@@ -1835,12 +1837,10 @@ pub(crate) fn build_block_mesh_cached(
     let tile_kinds = TileType::non_empty_count();
     // Один буфер счётчиков на весь блок: `cell_kind` очищает его на месте,
     // поэтому горячий путь не выделяет память на каждую ячейку.
-    scratch.counts.clear();
+    // Каждый накопитель счётчиков сам очищает `counts` перед заполнением;
+    // массивы ячеек полностью перезаписываются ниже, поэтому чистить их
+    // между блоками не нужно.
     scratch.counts.resize(tile_kinds, 0);
-    scratch.kinds.clear();
-    scratch.kinds.resize(cells * cells, None);
-    scratch.elev.clear();
-    scratch.elev.resize(stride * stride, 0.0);
     let counts = &mut scratch.counts;
     let kinds = &mut scratch.kinds;
     let elev = &mut scratch.elev;
@@ -1873,8 +1873,7 @@ pub(crate) fn build_block_mesh_cached(
             x: block.x as u32,
             y: block.y as u32,
         });
-        // `get` у `TerrainTiles`/`Heightmap` корректно отдаёт и `Uniform`
-        // (см. chunk.rs/heightmap.rs), поэтому оба пути безопасны.
+        // `get` у `TerrainTiles`/`Heightmap` корректно отдаёт и `Uniform` поэтому оба пути безопасны.
         if let (TerrainTiles::Uniform(kind), Some(height)) = (&chunk.terrain, chunk.heights.uniform_value()) {
             let index = tile_atlas_index(*kind);
             kinds.fill(index);
@@ -1925,26 +1924,6 @@ pub(crate) fn build_block_mesh_cached(
             counts,
         );
     }
-    // Буферы берутся из пула: при пересборке блоков их ёмкость переходит
-    // от удалённых мешей, а не выделяется заново. Мешам без MainWorld-копии
-    // пул бесполезен (после extraction атрибуты из MainWorld удаляются),
-    // поэтому они стартуют с пустых буферов и не осушают пул.
-    let MeshBuffers {
-        mut positions,
-        mut uvs,
-        mut uv_b,
-        mut indices,
-        mut colors,
-    } = if keep_main {
-        pool.take()
-    } else {
-        MeshBuffers::default()
-    };
-    positions.clear();
-    uvs.clear();
-    uv_b.clear();
-    indices.clear();
-    colors.clear();
     // Точный размер буферов: без него Vec растёт реаллокациями (квад на
     // ячейку + до двух стенок), а при сборке новой сцены пул почти пуст.
     let mut quads = 0_usize;
@@ -1964,20 +1943,50 @@ pub(crate) fn build_block_mesh_cached(
             }
         }
     }
+    // Пустой блок не трогает пул: незачем трогать буферы.
+    if quads == 0 {
+        return None;
+    }
+    // Буферы берутся из пула: при пересборке блоков их ёмкость переходит от удалённых мешей. 
+    // Мешам без MainWorld-копии пул бесполезен (после extraction атрибуты из MainWorld удаляются).
+    let MeshBuffers {
+        mut positions,
+        mut uvs,
+        mut uv_b,
+        mut indices,
+    } = if keep_main {
+        pool.take()
+    } else {
+        MeshBuffers::default()
+    };
+    positions.clear();
+    uvs.clear();
+    uv_b.clear();
+    indices.clear();
     positions.reserve(quads * 4);
     uvs.reserve(quads * 4);
     uv_b.reserve(quads * 4);
     indices.reserve(quads * 6);
-    let mut push_quad = |points: [[f32; 3]; 4], texture_uvs: [[f32; 2]; 4], is_wall: bool| {
+    // `UV_1.x` — тип грани (0 верх, 1 стенка −X, 2 стенка −Y), `UV_1.y` —
+    // контактная тень. Оба значения постоянны на кваде, но интерполируются
+    // как обычные UV: шейдер округляет тип грани.
+    const FACE_TOP: u8 = 0;
+    const FACE_NEG_X: u8 = 1;
+    const FACE_NEG_Y: u8 = 2;
+    let mut push_quad = |points: [[f32; 3]; 4], texture_uvs: [[f32; 2]; 4], face: u8| {
         let base = positions.len() as u16;
         positions.extend(points);
         uvs.extend(texture_uvs);
-        // Порядок вершин квада: низ-низ-верх-верх для стенки; у верхней
-        // грани wall_t = 1 и контактная тень не рисуется.
-        uv_b.extend(if is_wall {
-            [[0.0, 0.0], [0.0, 0.0], [0.0, 1.0], [0.0, 1.0]]
+        let face = face as f32;
+        uv_b.extend(if face == FACE_TOP as f32 {
+            [[face, 1.0]; 4]
         } else {
-            [[0.0, 1.0]; 4]
+            [
+                [face, 0.0],
+                [face, 0.0],
+                [face, 1.0],
+                [face, 1.0],
+            ]
         });
         indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
     };
@@ -2005,21 +2014,21 @@ pub(crate) fn build_block_mesh_cached(
                     point(lx0, ly1, elevation),
                 ],
                 top_uv,
-                false,
+                FACE_TOP,
             );
             // Очень низкие стенки (< 0.3 тайла) заливаем основным цветом
             // тайла: выборка одного текселя дешевле растянутого атласа. UV центра
             // считаем лениво — у большинства ячеек плоских стенок нет.
             // Соседи уже посчитаны в рамке: левый (col −1) и нижний (row −1).
-            for (neighbor_elevation, edge) in [
-                (elev[cell_elev - 1], 0_u8),
-                (elev[cell_elev - stride], 2),
+            for (neighbor_elevation, face) in [
+                (elev[cell_elev - 1], FACE_NEG_X),
+                (elev[cell_elev - stride], FACE_NEG_Y),
             ] {
                 if neighbor_elevation >= elevation {
                     continue;
                 }
-                let wall = match edge {
-                    0 => [
+                let wall = match face {
+                    FACE_NEG_X => [
                         point(lx0, ly1, neighbor_elevation),
                         point(lx0, ly0, neighbor_elevation),
                         point(lx0, ly0, elevation),
@@ -2039,32 +2048,19 @@ pub(crate) fn build_block_mesh_cached(
                 } else {
                     top_uv
                 };
-                push_quad(wall, wall_uv, true);
+                push_quad(wall, wall_uv, face);
             }
         }
     }
 
-    if positions.is_empty() {
-        // Пустой блок: вернуть буферы в пул (иначе ёмкость пропадёт).
-        pool.give(MeshBuffers {
-            positions,
-            uvs,
-            uv_b,
-            indices,
-            colors,
-        });
-        return None;
-    }
+    debug_assert_eq!(positions.len(), quads * 4);
+    debug_assert_eq!(indices.len(), quads * 6);
 
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
         if keep_main {
-            // Линзы перекрашивают вершины после extraction, а LOD 0 —
-            // пересобирается через пул буферов, поэтому атрибуты остаются
-            // в MainWorld до удаления блока.
             RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD
         } else {
-            // Дальний план без линз: после загрузки в GPU CPU-копия не нужна.
             RenderAssetUsages::RENDER_WORLD
         },
     );
@@ -2073,57 +2069,12 @@ pub(crate) fn build_block_mesh_cached(
     // u16-индексы вдвое компактнее u32 и меньше грузят индексовый буфер.
     debug_assert!(vertex_count <= u16::MAX as usize, "terrain block fits u16 indices");
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-    if with_color {
-        // Цвет вершины нужен только линзам; без них это 16 байт/вершину.
-        colors.resize(vertex_count, [1.0; 4]);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
-    } else if !colors.is_empty() {
-        // Цветовой буфер не понадобился. Не кладём его в пул в обёртке с
-        // пустыми позициями: следующий `take` (LIFO) получил бы бесполезный
-        // набор и аллоцировал positions/uvs заново. Просто отпускаем.
-        drop(colors);
-    }
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, uv_b);
     mesh.insert_indices(Indices::U16(indices));
     // Нормали не считаем: материал terrain unlit, освещение по нормалям
     // не считается, а без атрибута Bevy не включает VERTEX_NORMALS в шейдере.
-    // Это ~2/3 стоимости сборки меша (профиль: compute_normals был 1.38%).
     Some(mesh)
-}
-
-/// Обновляет только цвета terrain-квадов, не меняя геометрию, UV или
-/// глубину. При включённых линзах LOD не выше размера чанка, поэтому каждый
-/// квад полностью принадлежит ровно одному чанку.
-pub(crate) fn set_block_lens_colors(
-    mesh: &mut Mesh,
-    block: BlockPos,
-    step: i32,
-    tints: &HashMap<ChunkPos, [f32; 4]>,
-) {
-    let positions = mesh
-        .attribute(Mesh::ATTRIBUTE_POSITION)
-        .and_then(|attribute| attribute.as_float3())
-        .expect("terrain mesh has float3 positions");
-    assert_eq!(positions.len() % 4, 0, "terrain mesh consists of quads");
-    let block_x = (block.x * step) as f32;
-    let block_y = (block.y * step) as f32;
-    let mut colors = Vec::with_capacity(positions.len());
-    for quad in positions.as_chunks::<4>().0 {
-        let center_x = quad.iter().map(|point| point[0]).sum::<f32>() / (4.0 * WORLD_TILE_SIZE) + block_x + 1e-4;
-        let center_y = quad.iter().map(|point| point[1]).sum::<f32>() / (4.0 * WORLD_TILE_SIZE) + block_y + 1e-4;
-        let tile = TilePos {
-            x: center_x.floor() as i32,
-            y: center_y.floor() as i32,
-        };
-        let chunk = ChunkPos {
-            x: tile.x.div_euclid(CHUNK_SIZE as i32) as u32,
-            y: tile.y.div_euclid(CHUNK_SIZE as i32) as u32,
-        };
-        let color = tints.get(&chunk).copied().unwrap_or([1.0; 4]);
-        colors.extend([color; 4]);
-    }
-    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
 }
 
 fn atlas_uv_coordinates(uv: [f32; 4]) -> [[f32; 2]; 4] {
@@ -2251,8 +2202,7 @@ fn cell_surface(
             );
         }
 
-        // Вид неоднородный. Читаем срезы `Full`-слоёв напрямую: `get` в
-        // цикле делал match и проверку границ на каждый тайл.
+        // Вид неоднородный. Читаем срезы `Full`-слоёв напрямую.
         let TerrainTiles::Full(kind_tiles) = &chunk.terrain else {
             unreachable!("terrain is Full after the uniform branch");
         };
@@ -2365,20 +2315,15 @@ fn cell_surface(
 
 /// Выбирает самый частый индекс тайла; при равенстве — меньший индекс.
 pub(crate) fn dominant_atlas_index(counts: &[u32]) -> Option<u8> {
-    let mut best: Option<(u8, u32)> = None;
+    let mut best_count = 0;
+    let mut best_index = None;
     for (index, &count) in counts.iter().enumerate() {
-        if count == 0 {
-            continue;
-        }
-        let better = match best {
-            None => true,
-            Some((_, best_count)) => count > best_count,
-        };
-        if better {
-            best = Some((index as u8, count));
+        if count > best_count {
+            best_count = count;
+            best_index = Some(index as u8);
         }
     }
-    best.map(|(index, _)| index)
+    best_index
 }
 
 /// Индекс тайла в атласе; `Empty` не рисуется.

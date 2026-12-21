@@ -8,6 +8,7 @@
 //! дёшево); рендер читает только видимые.
 
 use super::items::ItemStack;
+use super::render_index::RenderChunkIndex;
 use super::spatial::SpatialGrid;
 use super::world::{World, WorldPos};
 
@@ -80,6 +81,8 @@ pub struct ItemEntity {
 pub struct ItemEntities {
     pub items: Vec<ItemEntity>,
     next_id: u64,
+    /// Указатель чанк → дроп для рендера; создаётся только рендером.
+    pub(crate) render_index: Option<RenderChunkIndex>,
 }
 
 /// Переиспользуемые сетки едоков: люди подбирают дроп, голодные волки едят
@@ -164,14 +167,18 @@ impl ItemEntities {
         let salt = id;
         let dx = (unit_roll(seed, tick, salt) - 0.5) * 2.0 * SCATTER_TILES;
         let dy = (unit_roll(seed, tick, salt ^ 0x5EED_C0DE) - 0.5) * 2.0 * SCATTER_TILES;
+        let pos = WorldPos { x: pos.x + dx, y: pos.y + dy };
         self.items.push(ItemEntity {
             id,
-            pos: WorldPos { x: pos.x + dx, y: pos.y + dy },
+            pos,
             stack,
             spawn_tick: tick,
             pickup_after_tick: tick + pickup_delay,
             fly: None,
         });
+        if let Some(index) = self.render_index.as_mut() {
+            index.insert(id, pos);
+        }
         id
     }
 
@@ -200,19 +207,33 @@ impl ItemEntities {
             pickup_after_tick: tick + THROW_PICKUP_DELAY_TICKS,
             fly: Some(ItemFly { from, to, start_tick: tick, ticks }),
         });
+        if let Some(index) = self.render_index.as_mut() {
+            index.insert(id, from);
+        }
         id
     }
 
     /// Тик дропа без подбора: despawn по возрасту и полёт брошенных.
     /// Автоподбор выполняет `World::tick_item_entities` (ему нужны люди).
     pub fn tick(&mut self, tick: u64) {
+        let ItemEntities {
+            items,
+            render_index,
+            ..
+        } = self;
         // Возрастные предметы исчезают; порядок Vec сохраняется (детерминизм).
-        self.items
-            .retain(|entity| entity.spawn_tick + DESPAWN_TICKS > tick);
+        if let Some(index) = render_index.as_mut() {
+            for entity in items.iter() {
+                if entity.spawn_tick + DESPAWN_TICKS <= tick {
+                    index.remove(entity.id);
+                }
+            }
+        }
+        items.retain(|entity| entity.spawn_tick + DESPAWN_TICKS > tick);
 
         // Полёт брошенных предметов: позиция по квадратичному ease-out
         // (быстрый старт, замедление к цели), приземление — точная цель.
-        for entity in &mut self.items {
+        for entity in items.iter_mut() {
             let Some(fly) = entity.fly else {
                 continue;
             };
@@ -227,13 +248,28 @@ impl ItemEntities {
                 entity.pos = fly.to;
                 entity.fly = None;
             }
+            if let Some(index) = render_index.as_mut() {
+                index.update(entity.id, entity.pos);
+            }
         }
     }
 
-    /// Сущность по id (для рендера).
-    #[cfg(test)] // читается тестами/будущими системами
+    /// Убирает id из рендерного указателя перед `retain` после подбора.
+    pub(crate) fn remove_render_ids(&mut self, ids: &[u64]) {
+        let Some(index) = self.render_index.as_mut() else {
+            return;
+        };
+        for &id in ids {
+            index.remove(id);
+        }
+    }
+
+    /// Сущность по id. `items` отсортирован по возрастанию id.
     pub fn get(&self, id: u64) -> Option<&ItemEntity> {
-        self.items.iter().find(|entity| entity.id == id)
+        self.items
+            .binary_search_by_key(&id, |entity| entity.id)
+            .ok()
+            .map(|position| &self.items[position])
     }
 
     fn alloc_id(&mut self) -> u64 {
@@ -320,6 +356,7 @@ impl World {
             }
         }
         if !leftover_ids.is_empty() {
+            self.item_entities.remove_render_ids(&leftover_ids);
             self.item_entities
                 .items
                 .retain(|entity| !leftover_ids.contains(&entity.id));

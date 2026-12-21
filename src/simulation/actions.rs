@@ -238,6 +238,7 @@ pub fn step_direction(world: &mut World, actor: u64, dir: (f32, f32)) {
     {
         entity.pos = try_y;
     }
+    world.entities.refresh_render_index(actor);
 }
 
 /// Тик потребности голода управляемого существа: списывает сытость по
@@ -906,6 +907,7 @@ pub fn enter_hut(world: &mut World, actor: u64, pos: TilePos, stay_ticks: u64) -
     if let Some(mind) = entity.mind.as_mut() {
         mind.known_hut = Some(super::world::PackedTilePos::from_tile(pos));
     }
+    world.entities.refresh_render_index(actor);
     true
 }
 

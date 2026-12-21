@@ -85,7 +85,7 @@ fn world_size_clamped_and_snapped() {
 #[test]
 fn dirty_tiles_deduplicate_within_channel() {
     use crate::simulation::dirty::DirtyTiles;
-    use crate::simulation::world::TilePos;
+    use crate::simulation::world::{ChunkPos, TilePos};
 
     let mut dirty = DirtyTiles::default();
     let a = TilePos { x: 3, y: 4 };
@@ -93,9 +93,9 @@ fn dirty_tiles_deduplicate_within_channel() {
     dirty.terrain(a);
     dirty.decor(a);
     dirty.decor(a);
+    dirty.decor(TilePos { x: 15, y: 4 });
     assert_eq!(dirty.terrain, vec![a]);
-    assert_eq!(dirty.decor, vec![a]);
-    // Один и тот же тайл в разных каналах — не дубль (каналы независимы).
+    assert_eq!(dirty.decor, vec![ChunkPos { x: 0, y: 0 }]);
     assert_eq!(dirty.terrain.len() + dirty.decor.len(), 2);
     dirty.clear();
     assert!(dirty.is_empty());

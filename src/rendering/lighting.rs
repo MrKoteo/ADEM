@@ -29,15 +29,15 @@ pub(crate) const LIGHT_RADIUS_TILES: f32 = 5.0;
 
 /// Радиус света в мировых пикселях.
 const LIGHT_RADIUS_PX: f32 = LIGHT_RADIUS_TILES * WORLD_TILE_SIZE;
+const LIGHT_INV_RADIUS_SQ: f32 = 1.0 / (LIGHT_RADIUS_PX * LIGHT_RADIUS_PX);
 /// Радиус света факела в тайлах.
 const TORCH_LIGHT_RADIUS_TILES: f32 = 2.5;
 const TORCH_LIGHT_RADIUS_PX: f32 = TORCH_LIGHT_RADIUS_TILES * WORLD_TILE_SIZE;
-/// Сила света костра; shader нормализует силу к этому значению.
+const TORCH_LIGHT_INV_RADIUS_SQ: f32 = 1.0 / (TORCH_LIGHT_RADIUS_PX * TORCH_LIGHT_RADIUS_PX);
+/// Сила света костра; сила источника в CPU-буфере нормализуется к этому значению.
 const CAMPFIRE_LIGHT_STRENGTH: f32 = 5.0;
-/// Период обновления позиций факелов, секунд. Выбор предмета проверяется
-/// отдельно каждый кадр для захваченного существа, поэтому 10 Гц достаточно
-/// для фонового пересканирования NPC.
-const TORCH_POSITION_INTERVAL_SECS: f32 = 0.1;
+/// Период обновления позиций факелов, секунд. 25 Гц.
+const TORCH_POSITION_INTERVAL_SECS: f32 = 0.04;
 
 const DARKNESS_SHADER_PATH: &str = "shaders/darkness.wesl";
 
@@ -65,6 +65,15 @@ fn smoothstep(x: f32) -> f32 {
     x * x * (3.0 - 2.0 * x)
 }
 
+/// Текущее затемнение мира [0, 1]; 0 — максимальное дневное освещение.
+fn darkness_at(clock: &ClockRes) -> f32 {
+    let daylight = daylight_factor(
+        clock.0.time_of_day_fraction(),
+        moon::night_daylight(clock.0.tick),
+    );
+    (1.0 - daylight).clamp(0.0, 1.0)
+}
+
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
 pub(crate) struct DarknessMaterial {
     #[uniform(0)]
@@ -82,29 +91,25 @@ impl Material2d for DarknessMaterial {
     }
 }
 
-/// Реестр горящих костров мира (тайлы). Костров мало, а изменения
-/// объектов проходят через команды и оставляют dirty-тайлы — реестр
-/// сверяется по ним, без обхода мира каждый кадр. Факелы в руках — всех
-/// разумных существ, не только захваченного: динамический свет принадлежит
-/// людям, а не режиму управления.
+/// Реестр горящих костров мира (тайлы). Изменения объектов проходят 
+/// через команды и оставляют dirty-тайлы — реестр сверяется по ним.
 #[derive(Resource, Default)]
 pub(crate) struct CampfireLights {
     positions: HashSet<TilePos>,
     /// Позиции факелов в руках людей (мировые координаты).
     torch_positions: Vec<WorldPos>,
-    /// Переиспользуемый буфер пересканирования факелов.
-    torch_scratch: Vec<WorldPos>,
     /// Был ли факел в руке захваченного существа на прошлом кадре: смена
     /// слота форсирует пересканирование, не дожидаясь периода.
     controlled_torch: bool,
     torch_refresh_secs: f32,
-    /// Счётчик изменений реестра: оверлей тьмы по нему понимает, что набор
-    /// огней изменился, не сравнивая множества каждый кадр.
+    /// Нужен полный перескан при следующем активном обновлении: после дня
+    /// или выключенного в настройках освещения dirty-тайлы уже изъяты.
+    full_rescan_pending: bool,
+    /// Счётчик изменений реестра: оверлей тьмы по нему понимает, что набор огней изменился.
     version: u64,
 }
 
-/// Оверлей тьмы: одна Bevy-сущность с мешем и материалом, пересобираемая
-/// под видимую область.
+/// Одна Bevy-сущность с мешем и материалом, пересобираемая под видимую область.
 #[derive(Resource, Default)]
 pub(crate) struct DarknessOverlay {
     entity: Option<Entity>,
@@ -115,11 +120,16 @@ pub(crate) struct DarknessOverlay {
     last_view: Option<(Vec2, Vec2)>,
     /// Состояние, от которого зависит содержимое буфера огней.
     last_fires: Option<FiresKey>,
-    /// Последняя затемнённость, записанная в материал.
-    last_darkness: Option<f32>,
-    /// Переиспользуемый CPU-вектор для позиций огней.
-    fire_scratch: Vec<(Vec2, f32, f32)>,
+    /// Последние параметры, записанные в материал.
+    last_params: Option<Vec4>,
+    /// Переиспользуемый CPU-вектор в GPU-формате:
+    /// `[x, y, inverse_radius_squared, normalized_strength]`.
+    fire_scratch: Vec<[f32; 4]>,
 }
+
+/// Маркер сущности оверлея тьмы: отделяет её от камеры в запросах.
+#[derive(Component)]
+pub(crate) struct DarknessOverlayMarker;
 
 /// Ключ содержимого буфера огней: набор огней, камера и видимая область.
 #[derive(Clone, Copy, PartialEq)]
@@ -135,89 +145,139 @@ struct FiresKey {
 /// точечная сверка по изменённым тайлам обоих каналов (рельеф и декор:
 /// костёр — объект, но заодно проверяется и рельеф под ним). Запускается
 /// до `render_world`, который изымает dirty-тайлы.
-///
-/// Факелы в руках пересканируются не чаще `TORCH_POSITION_INTERVAL_SECS`:
-/// выбор предмета не оставляет события, а ходьба двигает огонь. Обычный
-/// проход по `EntityStore` дешевле, чем событийный канал на каждый слот.
 pub(crate) fn update_campfire_positions(
     time: Res<Time>,
     state: Res<GameState>,
+    settings: Res<Settings>,
+    clock: Res<ClockRes>,
     mut lights: ResMut<CampfireLights>,
 ) {
+    let Some(world) = state.world.as_ref() else {
+        if state.saving {
+            // Реестр огней сохраняется, пока мир временно в потоке сохранения.
+            return;
+        }
+        // Мир выгружен — освобождаем память реестра.
+        *lights = CampfireLights::default();
+        return;
+    };
+    // Днём (когда затемнение нулевое) и при выключенном освещении оверлей
+    // скрыт. Dirty-тайлы за это время изымает render_world, поэтому при
+    // следующем активном кадре нужен полный рескан.
+    if !settings.lighting || darkness_at(&clock) <= 0.0 {
+        lights.torch_refresh_secs = 0.0;
+        lights.full_rescan_pending = true;
+        return;
+    }
+    let full_rescan = lights.full_rescan_pending || state.pending_rerender;
+    lights.full_rescan_pending = false;
+    let mut changed = false;
+
     let controlled_torch = state
         .controlled_mind()
         .is_some_and(|mind| mind.selected_item() == Some(ItemKind::Torch));
-    let force = controlled_torch != lights.controlled_torch;
+    let force_torches = full_rescan || controlled_torch != lights.controlled_torch;
     lights.controlled_torch = controlled_torch;
     lights.torch_refresh_secs -= time.delta_secs();
-    if lights.torch_refresh_secs <= 0.0 || force {
+    if lights.torch_refresh_secs <= 0.0 || force_torches {
         lights.torch_refresh_secs = TORCH_POSITION_INTERVAL_SECS;
-        let mut torches = std::mem::take(&mut lights.torch_scratch);
-        torches.clear();
-        if let Some(world) = state.world.as_ref() {
-            for entity in world.entities.iter() {
-                // Факел освещает у всех людей с «умом»: у животных его нет.
-                if entity
-                    .mind
-                    .as_ref()
-                    .is_some_and(|mind| mind.selected_item() == Some(ItemKind::Torch))
-                {
-                    torches.push(entity.pos);
+        changed |= refresh_torches(world, &mut lights.torch_positions);
+    }
+
+    if full_rescan {
+        scan_campfires(world, &mut lights.positions);
+        // После смены мира/дня пересобираем буфер: позиции зависят и от высоты рельефа.
+        changed = true;
+    } else {
+        // Рельеф приходит тайлами: проверяем, не появился ли костёр на тайле.
+        for tile in state.dirty_tiles.terrain.iter() {
+            let has_fire = matches!(
+                world.object_at(*tile),
+                Some(obj) if matches!(obj.kind, ObjectKind::Building(BuildingKind::Campfire))
+            );
+            if has_fire {
+                lights.positions.insert(*tile);
+                // Рельеф изменился — могла измениться высота под костром.
+                changed = true;
+            } else if lights.positions.remove(tile) {
+                changed = true;
+            }
+            if lights.torch_positions.iter().any(|torch| torch.tile() == *tile) {
+                changed = true;
+            }
+        }
+        // Декор сгруппирован по чанкам: пересканируем объекты только этих
+        // чанков, а старые огни в них заменяем актуальным набором.
+        let chunk_side = CHUNK_SIZE as i32;
+        for &chunk_pos in &state.dirty_tiles.decor {
+            if chunk_pos.x >= world.chunks_per_side || chunk_pos.y >= world.chunks_per_side {
+                continue;
+            }
+            let before = lights.positions.len();
+            lights.positions.retain(|tile| {
+                let tile_chunk = ChunkPos {
+                    x: tile.x.div_euclid(chunk_side) as u32,
+                    y: tile.y.div_euclid(chunk_side) as u32,
+                };
+                tile_chunk != chunk_pos
+            });
+            if lights.positions.len() != before {
+                changed = true;
+            }
+            let chunk = world.chunk(chunk_pos);
+            for (&idx, obj) in &chunk.objects {
+                if matches!(obj.kind, ObjectKind::Building(BuildingKind::Campfire)) {
+                    let tile = TilePos {
+                        x: chunk_pos.x as i32 * chunk_side
+                            + (idx % CHUNK_SIZE as u8) as i32,
+                        y: chunk_pos.y as i32 * chunk_side
+                            + (idx / CHUNK_SIZE as u8) as i32,
+                    };
+                    changed |= lights.positions.insert(tile);
                 }
             }
         }
-        if torches != lights.torch_positions {
-            std::mem::swap(&mut lights.torch_positions, &mut torches);
-            lights.version += 1;
-        }
-        // Возвращаем буфер с сохранённой ёмкостью.
-        lights.torch_scratch = torches;
     }
 
-    let Some(world) = state.world.as_ref() else {
-        if state.saving {
-            // Реестр костров сохраняется, пока мир временно в потоке
-            // сохранения: иначе после возврата огни пропали бы до
-            // следующего полного пересканирования.
-            return;
-        }
-        if !lights.positions.is_empty() {
-            lights.positions.clear();
-            lights.version += 1;
-        }
-        return;
-    };
-    if state.pending_rerender {
-        let positions = scan_campfires(world);
-        // Не увеличивать версию, если рескан нашёл тот же набор костров
-        if positions != lights.positions {
-            lights.positions = positions;
-            lights.version += 1;
-        }
-        return;
-    }
-    let mut changed = false;
-    for tile in state
-        .dirty_tiles
-        .terrain
-        .iter()
-        .chain(state.dirty_tiles.decor.iter())
-    {
-        let has_fire = matches!(
-            world.object_at(*tile),
-            Some(obj) if matches!(obj.kind, ObjectKind::Building(BuildingKind::Campfire))
-        );
-        changed |= has_fire && lights.positions.insert(*tile)
-            || !has_fire && lights.positions.remove(tile);
-    }
     if changed {
         lights.version += 1;
     }
 }
 
+/// Пересканирует факелы в руках людей в один буфер и сообщает, изменился ли он.
+fn refresh_torches(world: &World, positions: &mut Vec<WorldPos>) -> bool {
+    let mut count = 0;
+    let mut changed = false;
+    for entity in world.entities.iter() {
+        let has_torch = entity
+            .mind
+            .as_ref()
+            .is_some_and(|mind| mind.selected_item() == Some(ItemKind::Torch));
+        if !has_torch {
+            continue;
+        }
+        let position = entity.pos;
+        if let Some(current) = positions.get_mut(count) {
+            if *current != position {
+                *current = position;
+                changed = true;
+            }
+        } else {
+            positions.push(position);
+            changed = true;
+        }
+        count += 1;
+    }
+    if positions.len() != count {
+        positions.truncate(count);
+        changed = true;
+    }
+    changed
+}
+
 /// Все костры мира. Порядок обхода не важен: результат — множество.
-fn scan_campfires(world: &World) -> HashSet<TilePos> {
-    let mut found = HashSet::new();
+fn scan_campfires(world: &World, found: &mut HashSet<TilePos>) {
+    found.clear();
     for cpy in 0..world.chunks_per_side {
         for cpx in 0..world.chunks_per_side {
             let chunk = world.chunk(ChunkPos { x: cpx, y: cpy });
@@ -231,7 +291,6 @@ fn scan_campfires(world: &World) -> HashSet<TilePos> {
             }
         }
     }
-    found
 }
 
 /// Пересобирает оверлей тьмы под видимую область и время суток. Запускается
@@ -244,46 +303,38 @@ pub(crate) fn update_darkness_overlay(
     clock: Res<ClockRes>,
     settings: Res<Settings>,
     lights: Res<CampfireLights>,
-    cameras: Query<(&Camera, &Transform, &Projection), With<Camera2d>>,
+    cameras: Query<
+        (&Camera, &Transform, &Projection),
+        (With<Camera2d>, Without<DarknessOverlayMarker>),
+    >,
+    mut overlay_entities: Query<(&mut Transform, &mut Visibility), With<DarknessOverlayMarker>>,
     mut overlay: ResMut<DarknessOverlay>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<DarknessMaterial>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
 ) {
-    if !settings.lighting {
-        if let Some(entity) = overlay.entity {
-            commands.entity(entity).insert(Visibility::Hidden);
-        }
-        // После включения оверлей собирается заново, даже если кадр совпадёт.
-        overlay.last_view = None;
-        overlay.last_fires = None;
-        return;
-    }
-
-    let daylight = daylight_factor(
-        clock.0.time_of_day_fraction(),
-        moon::night_daylight(clock.0.tick),
-    );
-    let darkness = (1.0 - daylight).clamp(0.0, 1.0);
-
     let Some(world) = state.world.as_ref() else {
         if state.saving {
+            if !settings.lighting {
+                hide_overlay(&overlay, &mut overlay_entities);
+            }
             return;
         }
         despawn_overlay(&mut commands, &mut overlay);
         return;
     };
+    if !settings.lighting {
+        hide_overlay(&overlay, &mut overlay_entities);
+        return;
+    }
+    let darkness = darkness_at(&clock);
     if darkness <= 0.0 {
-        if let Some(entity) = overlay.entity {
-            commands.entity(entity).insert(Visibility::Hidden);
-        }
-        // После скрытия оверлей собирается заново, даже если кадр совпадёт.
-        overlay.last_view = None;
-        overlay.last_fires = None;
+        hide_overlay(&overlay, &mut overlay_entities);
         return;
     }
 
-    // Видимая область с запасом на свет костров у края экрана.
+    // Видимая область: оверлей ровно покрывает экран (ширина и высота окна
+    // произвольные), огни отсекаются с запасом их радиуса от этой области.
     let Ok((camera, camera_transform, projection)) = cameras.single() else {
         return;
     };
@@ -294,22 +345,23 @@ pub(crate) fn update_darkness_overlay(
         return;
     };
     let half_size = viewport_size * (ortho.scale * 0.5);
-    let margin = Vec2::splat((LIGHT_RADIUS_TILES + 2.0) * WORLD_TILE_SIZE);
-    let view_min = -half_size - margin;
-    let view_max = half_size + margin;
+    let view_min = -half_size;
+    let view_max = half_size;
 
     // Меш оверлея зависит только от видимого прямоугольника. Камера может
     // двигаться каждый кадр — вершины при этом не меняются.
     if overlay.last_view != Some((view_min, view_max)) {
-        let handle = overlay
-            .mesh
-            .get_or_insert_with(|| meshes.add(Mesh::new(
+        let handle = overlay.mesh.get_or_insert_with(|| {
+            let mut mesh = Mesh::new(
                 PrimitiveTopology::TriangleList,
                 RenderAssetUsages::default(),
-            )))
-            .clone();
+            );
+            // Индексы не меняются: создаём их один раз.
+            mesh.insert_indices(Indices::U16(vec![0, 1, 2, 0, 2, 3]));
+            meshes.add(mesh)
+        });
         let mut mesh = meshes
-            .get_mut(&handle)
+            .get_mut(&*handle)
             .expect("darkness overlay mesh asset must exist");
         rebuild_darkness_mesh(&mut mesh, view_min, view_max);
         overlay.last_view = Some((view_min, view_max));
@@ -324,12 +376,10 @@ pub(crate) fn update_darkness_overlay(
         view_max,
     };
     if overlay.last_fires != Some(fires_key) {
-        // Кадр не изменился (стоячая камера, стабильная тьма, костры те же):
-        // собранный оверлей уже корректен и видим — ничего не трогаем.
         let world_to_camera = camera_transform.to_matrix().inverse();
 
-        // Центры костров в мировых пикселях; костры вне области с запасом
-        // света всё равно не дают вклада — отсекаем их до построения сетки.
+        // Центры огней в координатах камеры; огни дальше своего радиуса от
+        // видимой области не дают вклада — отсекаем их до построения сетки.
         // Сортировка по X: фрагментный шейдер ищёт окно огней бинарным
         // поиском, а не перебирает все огни на каждый пиксель экрана.
         {
@@ -342,17 +392,15 @@ pub(crate) fn update_darkness_overlay(
                 );
                 let position = world_to_camera.transform_point3(position).truncate();
 
-                if position.x >= view_min.x - LIGHT_RADIUS_PX
-                    && position.x <= view_max.x + LIGHT_RADIUS_PX
-                    && position.y >= view_min.y - LIGHT_RADIUS_PX
-                    && position.y <= view_max.y + LIGHT_RADIUS_PX
-                {
-                    fires.push((
-                        position,
-                        LIGHT_RADIUS_PX,
-                        CAMPFIRE_LIGHT_STRENGTH,
-                    ));
-                }
+                push_visible_light(
+                    fires,
+                    position,
+                    LIGHT_RADIUS_PX,
+                    LIGHT_INV_RADIUS_SQ,
+                    CAMPFIRE_LIGHT_STRENGTH,
+                    view_min,
+                    view_max,
+                );
             }
 
             for position in &lights.torch_positions {
@@ -360,75 +408,69 @@ pub(crate) fn update_darkness_overlay(
                 let position = world_to_camera
                     .transform_point3(camera_position)
                     .truncate();
-                if position.x >= view_min.x - TORCH_LIGHT_RADIUS_PX
-                    && position.x <= view_max.x + TORCH_LIGHT_RADIUS_PX
-                    && position.y >= view_min.y - TORCH_LIGHT_RADIUS_PX
-                    && position.y <= view_max.y + TORCH_LIGHT_RADIUS_PX
-                {
-                    fires.push((
-                        position,
-                        TORCH_LIGHT_RADIUS_PX,
-                        CAMPFIRE_LIGHT_STRENGTH,
-                    ));
-                }
+                push_visible_light(
+                    fires,
+                    position,
+                    TORCH_LIGHT_RADIUS_PX,
+                    TORCH_LIGHT_INV_RADIUS_SQ,
+                    CAMPFIRE_LIGHT_STRENGTH,
+                    view_min,
+                    view_max,
+                );
             }
-            fires.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
+            fires.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]));
         }
 
         if overlay.fire_positions.is_none() {
             overlay.fire_positions = Some(buffers.add(ShaderBuffer::from(vec![[0.0; 4]])));
         }
-        let fire_positions = overlay
-            .fire_positions
-            .as_ref()
-            .expect("fire position buffer was just initialized")
-            .clone();
-        let mut fire_buffer = buffers
-            .get_mut(&fire_positions)
-            .expect("darkness fire position buffer asset must exist");
-        fire_buffer.clear();
-        if overlay.fire_scratch.is_empty() {
-            // Storage buffers cannot be bound with zero bytes.
-            fire_buffer.extend([[0.0; 4]]);
-        } else {
-            fire_buffer.extend(
-            overlay
-                .fire_scratch
-                .iter()
-                .map(|(position, radius, strength)| {
-                    [position.x, position.y, *radius, *strength]
-                }),
-            );
+        let count = overlay.fire_scratch.len();
+        if count != 0 {
+            let handle = overlay
+                .fire_positions
+                .as_ref()
+                .expect("fire position buffer was just initialized");
+            let mut fire_buffer = buffers
+                .get_mut(handle)
+                .expect("darkness fire position buffer asset must exist");
+            fire_buffer.clear();
+            fire_buffer.extend(overlay.fire_scratch.iter().copied());
         }
-
         // Запоминать ключ после обновления буфера, иначе условие будет истинным на каждом кадре
         overlay.last_fires = Some(fires_key);
     }
 
-    // Материал создаётся один раз, затем меняются только параметры
-    // затемнения (плавно в течение суток).
-    if overlay.material.is_none() {
-        let fire_positions = overlay
-            .fire_positions
-            .as_ref()
-            .expect("fire position buffer exists after the first fire update")
-            .clone();
-        overlay.material = Some(materials.add(DarknessMaterial {
-            params: Vec4::new(darkness, LIGHT_RADIUS_PX, CAMPFIRE_LIGHT_STRENGTH, 0.0),
-            fire_positions,
-        }));
-        overlay.last_darkness = Some(darkness);
-    } else if overlay.last_darkness != Some(darkness) {
-        let handle = overlay
-            .material
-            .as_ref()
-            .expect("darkness material was just initialized")
-            .clone();
-        materials
-            .get_mut(&handle)
-            .expect("darkness material asset must exist")
-            .params = Vec4::new(darkness, LIGHT_RADIUS_PX, CAMPFIRE_LIGHT_STRENGTH, 0.0);
-        overlay.last_darkness = Some(darkness);
+    // Материал создаётся один раз, затем меняются только параметры:
+    // затемнение (плавно в течение суток) и число видимых огней.
+    let fire_count = overlay.fire_scratch.len();
+    let params = Vec4::new(darkness, LIGHT_RADIUS_PX, fire_count as f32, 0.0);
+    if overlay.last_params != Some(params) {
+        if let Some(handle) = overlay.material.as_ref() {
+            materials
+                .get_mut(handle)
+                .expect("darkness material asset must exist")
+                .params = params;
+        } else {
+            let fire_positions = overlay
+                .fire_positions
+                .as_ref()
+                .expect("fire position buffer exists after the first fire update")
+                .clone();
+            overlay.material = Some(materials.add(DarknessMaterial {
+                params,
+                fire_positions,
+            }));
+        }
+        overlay.last_params = Some(params);
+    }
+
+    let transform = *camera_transform;
+    if let Some(entity) = overlay.entity {
+        if let Ok((mut current_transform, mut visibility)) = overlay_entities.get_mut(entity) {
+            current_transform.set_if_neq(transform);
+            visibility.set_if_neq(Visibility::Visible);
+            return;
+        }
     }
 
     let mesh = overlay
@@ -441,36 +483,67 @@ pub(crate) fn update_darkness_overlay(
         .as_ref()
         .expect("darkness material was just initialized")
         .clone();
-    let transform = *camera_transform;
-    match overlay.entity {
-        Some(entity) => {
-            commands.entity(entity).insert((transform, Visibility::Visible));
-        }
-        None => {
-            let entity = commands
-                .spawn((
-                    Mesh2d(mesh),
-                    MeshMaterial2d(material),
-                    transform,
-                    Visibility::Visible,
-                ))
-                .id();
-            overlay.entity = Some(entity);
-        }
+    overlay.entity = Some(
+        commands
+            .spawn((
+                DarknessOverlayMarker,
+                Mesh2d(mesh),
+                MeshMaterial2d(material),
+                transform,
+                Visibility::Visible,
+            ))
+            .id(),
+    );
+}
+
+/// Скрывает оверлей, не сбрасывая собранные меш, материал и буфер огней.
+fn hide_overlay(
+    overlay: &DarknessOverlay,
+    entities: &mut Query<(&mut Transform, &mut Visibility), With<DarknessOverlayMarker>>,
+) {
+    let Some(entity) = overlay.entity else {
+        return;
+    };
+    if let Ok((_, mut visibility)) = entities.get_mut(entity) {
+        visibility.set_if_neq(Visibility::Hidden);
     }
 }
 
-/// Деспавнит оверлей (мир отсутствует).
+/// Деспавнит оверлей и освобождает его ресурсы (мир отсутствует).
 fn despawn_overlay(commands: &mut Commands, overlay: &mut DarknessOverlay) {
     if let Some(entity) = overlay.entity.take() {
         commands.entity(entity).despawn();
     }
-    overlay.last_view = None;
-    overlay.last_fires = None;
-    overlay.last_darkness = None;
+    *overlay = DarknessOverlay::default();
 }
 
-/// Четыре вершины и два треугольника покрывают видимую область с запасом.
+/// Отсекает огонь, не попадающий в видимую область с запасом радиуса, и
+/// кладёт его в GPU-формате: `[x, y, inverse_radius_squared, normalized_strength]`.
+fn push_visible_light(
+    fires: &mut Vec<[f32; 4]>,
+    position: Vec2,
+    radius: f32,
+    inv_radius_sq: f32,
+    strength: f32,
+    view_min: Vec2,
+    view_max: Vec2,
+) {
+    if position.x < view_min.x - radius
+        || position.x > view_max.x + radius
+        || position.y < view_min.y - radius
+        || position.y > view_max.y + radius
+    {
+        return;
+    }
+    fires.push([
+        position.x,
+        position.y,
+        inv_radius_sq,
+        strength / CAMPFIRE_LIGHT_STRENGTH,
+    ]);
+}
+
+/// Четыре вершины и два треугольника покрывают видимую область.
 /// Локальные UV передают шейдеру точные координаты камеры для расчёта света.
 fn rebuild_darkness_mesh(mesh: &mut Mesh, view_min: Vec2, view_max: Vec2) {
     let corners = [
@@ -487,8 +560,6 @@ fn rebuild_darkness_mesh(mesh: &mut Mesh, view_min: Vec2, view_max: Vec2) {
         .iter()
         .map(|point| [point.x, point.y])
         .collect::<Vec<_>>();
-
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-    mesh.insert_indices(Indices::U32(vec![0, 1, 2, 0, 2, 3]));
 }

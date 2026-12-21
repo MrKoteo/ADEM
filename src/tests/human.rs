@@ -792,7 +792,7 @@ fn commands_apply_fifo_and_report_dirty() {
     assert!(world.object_at(b).is_some());
     // Канал причины: рельеф и объект попадают в разные списки рендера.
     assert_eq!(dirty.terrain, vec![a]);
-    assert_eq!(dirty.decor, vec![b]);
+    assert_eq!(dirty.decor, vec![crate::simulation::ChunkPos { x: 0, y: 0 }]);
     assert!(queue.is_empty());
 }
 
@@ -833,9 +833,9 @@ fn command_drop_stack_finds_free_tile() {
         world.item_at(TilePos { x: 9, y: 9 }).map(|s| (s.kind, s.count)),
         Some((ItemKind::Rock, 3))
     );
-    // Оба изменённых тайла ушли в decor-канал рендера (предметы на земле).
-    assert!(dirty.decor.contains(&center));
-    assert!(dirty.decor.contains(&TilePos { x: 9, y: 9 }));
+    // Оба изменённых тайла лежат в одном чанке и схлопнулись в одну запись
+    // decor-канала рендера.
+    assert_eq!(dirty.decor, vec![crate::simulation::ChunkPos { x: 0, y: 0 }]);
 }
 
 /// Сброс стека не теряет предметы, когда всё вокруг занято чужими видами:

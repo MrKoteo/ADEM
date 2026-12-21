@@ -126,10 +126,10 @@ fn block_mesh_quad_count_matches_lod() {
     );
 }
 
-/// Стенки несут второй UV для контактной тени: низ 0, верх 1; верхние
-/// грани — 1 (тень выключена).
+/// UV_1.x хранит тип грани (0 — верх, 1 — стенка −X, 2 — стенка −Y),
+/// UV_1.y — контактную тень: низ 0, верх 1; у верхних граней 1.
 #[test]
-fn terrain_mesh_has_wall_gradient_uv() {
+fn terrain_mesh_has_face_type_and_wall_gradient_uv() {
     use bevy::mesh::{Mesh, VertexAttributeValues};
     use crate::simulation::{TilePos, World};
 
@@ -143,17 +143,17 @@ fn terrain_mesh_has_wall_gradient_uv() {
         _ => panic!("terrain mesh must have UV_1 for wall contact shadow"),
     };
     assert_eq!(uv_b.len(), mesh.count_vertices());
-    // Верхняя грань: 4 вершины с wall_t = 1.
+    // Верхняя грань: тип 0, wall_t = 1.
     for value in &uv_b[0..4] {
         assert_eq!(*value, [0.0, 1.0]);
     }
-    // Две стенки по 4 вершины: низ-низ-верх-верх.
-    for wall in 0..2 {
+    // Две стенки по 4 вершины: низ-низ-верх-верх; тип грани различает −X и −Y.
+    for (wall, face) in [1.0_f32, 2.0].into_iter().enumerate() {
         let base = 4 + wall * 4;
-        assert_eq!(uv_b[base], [0.0, 0.0]);
-        assert_eq!(uv_b[base + 1], [0.0, 0.0]);
-        assert_eq!(uv_b[base + 2], [0.0, 1.0]);
-        assert_eq!(uv_b[base + 3], [0.0, 1.0]);
+        assert_eq!(uv_b[base], [face, 0.0]);
+        assert_eq!(uv_b[base + 1], [face, 0.0]);
+        assert_eq!(uv_b[base + 2], [face, 1.0]);
+        assert_eq!(uv_b[base + 3], [face, 1.0]);
     }
 }
 
@@ -300,6 +300,11 @@ fn ground_cull_keeps_every_visible_point() {
     let up = transform.rotation * Vec3::Y;
     let half = viewport * (ortho.scale * 0.5);
     let mut checked = 0;
+    // Диапазон чанков для рендерного индекса обязан накрывать все точки,
+    // которые проходит `GroundCull`.
+    let chunks_per_side = 64;
+    let (min_cx, max_cx, min_cy, max_cy) = cull.chunk_range(chunks_per_side);
+    let chunk_span = crate::simulation::CHUNK_SIZE as f32 * crate::rendering::isometric::WORLD_TILE_SIZE;
     for gx in -200_i32..=200 {
         for gy in -200_i32..=200 {
             let ground = Vec2::new(target.x + gx as f32 * 20.0, target.y + gy as f32 * 20.0);
@@ -314,6 +319,18 @@ fn ground_cull_keeps_every_visible_point() {
                     cull.contains(ground),
                     "точка ({gx},{gy}) видна камере, но отсечена"
                 );
+            }
+            if cull.contains(ground) {
+                let cx = (ground.x / chunk_span).floor() as i32;
+                let cy = (ground.y / chunk_span).floor() as i32;
+                // Диапазон индекса обрезан по границам мира; точки за его
+                // пределами в индексе и не хранятся.
+                if (0..chunks_per_side).contains(&cx) && (0..chunks_per_side).contains(&cy) {
+                    assert!(
+                        (min_cx..=max_cx).contains(&cx) && (min_cy..=max_cy).contains(&cy),
+                        "чанк ({cx},{cy}) видимой точки вне диапазона индекса"
+                    );
+                }
             }
         }
     }

@@ -9,7 +9,8 @@
 
 use std::collections::HashSet;
 
-use super::world::TilePos;
+use super::chunk::CHUNK_SIZE;
+use super::world::{ChunkPos, TilePos};
 
 /// Изменённые тайлы с прошлого кадра, по каналам причин изменения.
 /// Наполняется применением команд и задачами растительности, изымается
@@ -23,13 +24,14 @@ use super::world::TilePos;
 pub struct DirtyTiles {
     /// Изменился рельеф (`set_terrain`): меш блока нужно пересобрать.
     pub terrain: Vec<TilePos>,
-    /// Изменился объект или предмет на земле (`set_object`/`set_item`):
-    /// достаточно обновить дочерние спрайты блока.
-    pub decor: Vec<TilePos>,
+    /// Изменились объекты/предметы в этих чанках: рендер обновляет декор
+    /// блока целиком, поэтому конкретный тайл здесь не нужен. До 256
+    /// изменённых тайлов одного чанка схлопываются в одну запись.
+    pub decor: Vec<ChunkPos>,
     /// Быстрый фильтр дублей канала рельефа (в `Vec` не попадает).
     terrain_seen: HashSet<TilePos>,
     /// Быстрый фильтр дублей канала декора.
-    decor_seen: HashSet<TilePos>,
+    decor_seen: HashSet<ChunkPos>,
 }
 
 impl DirtyTiles {
@@ -39,10 +41,17 @@ impl DirtyTiles {
             self.terrain.push(pos);
         }
     }
-    /// Отмечает тайл изменённым объектом/предметом (повтор — no-op).
+    /// Отмечает чанк с изменённым объектом/предметом (повтор — no-op).
     pub fn decor(&mut self, pos: TilePos) {
-        if self.decor_seen.insert(pos) {
-            self.decor.push(pos);
+        if pos.x < 0 || pos.y < 0 {
+            return;
+        }
+        let chunk = ChunkPos {
+            x: pos.x as u32 / CHUNK_SIZE as u32,
+            y: pos.y as u32 / CHUNK_SIZE as u32,
+        };
+        if self.decor_seen.insert(chunk) {
+            self.decor.push(chunk);
         }
     }
     /// Есть ли изменения любого канала. Пока читается только тестами.
@@ -50,12 +59,39 @@ impl DirtyTiles {
     pub fn is_empty(&self) -> bool {
         self.terrain.is_empty() && self.decor.is_empty()
     }
-    /// Очищает оба канала (перегенерация мира, загрузка сохранения).
+    /// Обычная покадровая очистка: ёмкости коллекций сохраняются для
+    /// переиспользования буферов.
     pub fn clear(&mut self) {
         self.terrain.clear();
         self.decor.clear();
         self.terrain_seen.clear();
         self.decor_seen.clear();
+    }
+
+    /// Полное освобождение при перегенерации/загрузке мира: новый мир может
+    /// иметь совсем другой масштаб изменений.
+    pub fn release(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Срезает аномально большие ёмкости после массового редактирования.
+    /// Вызывается после очистки: если после всплеска осталось больше порога,
+    /// буферы уменьшаются один раз до рабочего размера.
+    pub fn trim_excess(&mut self) {
+        const RETAIN_CAPACITY: usize = 8192;
+        const SHRINK_THRESHOLD: usize = 65_536;
+        if self.terrain.capacity() > SHRINK_THRESHOLD {
+            self.terrain.shrink_to(RETAIN_CAPACITY);
+        }
+        if self.decor.capacity() > SHRINK_THRESHOLD {
+            self.decor.shrink_to(RETAIN_CAPACITY);
+        }
+        if self.terrain_seen.capacity() > SHRINK_THRESHOLD {
+            self.terrain_seen.shrink_to(RETAIN_CAPACITY);
+        }
+        if self.decor_seen.capacity() > SHRINK_THRESHOLD {
+            self.decor_seen.shrink_to(RETAIN_CAPACITY);
+        }
     }
 
     /// Забирает не больше `max` тайлов канала рельефа, оставляя остальные

@@ -1,78 +1,83 @@
-use bevy::asset::RenderAssetUsages;
-use bevy::mesh::{Mesh, PrimitiveTopology, VertexAttributeValues};
-use bevy::platform::collections::HashMap;
+use bevy::asset::Assets;
+use bevy::prelude::Image;
 
-use crate::rendering::isometric::WORLD_TILE_SIZE;
-use crate::rendering::lenses::lens_color;
-use crate::rendering::terrain::{build_block_mesh, set_block_lens_colors, BlockPos};
-use crate::simulation::{ChunkPos, TilePos, TileType, World, WorldSize};
+use crate::rendering::lenses::{
+    LENS_BUILDING, LENS_SENTIENT, lens_texture_image, mark_dirty_building_chunks,
+    refresh_building_mask,
+};
+use crate::rendering::lenses::upload_lens_if_changed;
+use crate::simulation::{ChunkPos, World, WorldSize};
 
 #[test]
-fn lens_categories_combine_in_the_terrain_tint() {
-    let combined = lens_color(true, true);
-    let sentient_only = lens_color(true, false);
-    let building_only = lens_color(false, true);
+fn lens_mask_bits_combine_and_clear_independently() {
+    assert_eq!(LENS_SENTIENT, 1);
+    assert_eq!(LENS_BUILDING, 2);
+    assert_eq!(LENS_SENTIENT | LENS_BUILDING, 3);
 
-    for channel in 0..3 {
-        assert!(
-            combined[channel] >= sentient_only[channel].min(building_only[channel])
-                && combined[channel] <= sentient_only[channel].max(building_only[channel])
-        );
-    }
-    assert_eq!(combined[3], 1.0);
+    let mut mask = LENS_SENTIENT | LENS_BUILDING;
+    mask &= !LENS_SENTIENT;
+    assert_eq!(mask, LENS_BUILDING);
+    mask |= LENS_SENTIENT;
+    mask |= LENS_SENTIENT;
+    assert_eq!(mask, LENS_SENTIENT | LENS_BUILDING);
 }
 
 #[test]
-fn terrain_tints_follow_chunk_boundaries_without_changing_geometry() {
-    let boundary_x = 16.0 * WORLD_TILE_SIZE;
-    let positions = vec![
-        [15.0 * WORLD_TILE_SIZE, WORLD_TILE_SIZE, 0.0],
-        [boundary_x, WORLD_TILE_SIZE, 0.0],
-        [boundary_x, 2.0 * WORLD_TILE_SIZE, 0.0],
-        [15.0 * WORLD_TILE_SIZE, 2.0 * WORLD_TILE_SIZE, 0.0],
-        [boundary_x, WORLD_TILE_SIZE, 10.0],
-        [17.0 * WORLD_TILE_SIZE, WORLD_TILE_SIZE, 10.0],
-        [17.0 * WORLD_TILE_SIZE, 2.0 * WORLD_TILE_SIZE, 10.0],
-        [boundary_x, 2.0 * WORLD_TILE_SIZE, 10.0],
-    ];
-    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions.clone());
-    mesh.insert_indices(bevy::mesh::Indices::U32(vec![0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]));
-    let tints = HashMap::from([(ChunkPos { x: 0, y: 0 }, [0.4, 0.6, 0.8, 1.0])]);
-
-    set_block_lens_colors(&mut mesh, BlockPos { x: 0, y: 0 }, 16, &tints);
-
-    let actual_positions = mesh
-        .attribute(Mesh::ATTRIBUTE_POSITION)
-        .and_then(|attribute| attribute.as_float3())
-        .expect("terrain positions remain float3");
-    assert_eq!(actual_positions, positions);
-    let Some(VertexAttributeValues::Float32x4(colors)) =
-        mesh.attribute(Mesh::ATTRIBUTE_COLOR)
-    else {
-        panic!("terrain colors are float4");
-    };
-    assert_eq!(colors.len(), 8);
-    assert!(colors[..4].iter().all(|color| *color == [0.4, 0.6, 0.8, 1.0]));
-    assert!(colors[4..].iter().all(|color| *color == [1.0; 4]));
-}
-
-#[test]
-fn terrain_mesh_keeps_vertex_attributes_in_main_world_for_lens_updates() {
-    let mut world = World::new(WorldSize::new(256), 1);
-    for y in 0..16 {
-        for x in 0..16 {
-            world.set_terrain(TilePos { x, y }, TileType::Grass);
-        }
-    }
-    let tile_uv =
-        vec![[0.0, 0.0, 1.0, 1.0]; crate::simulation::tile::TileType::non_empty_count()];
-    let mesh = build_block_mesh(&world, BlockPos { x: 0, y: 0 }, 4, &tile_uv)
-        .expect("configured world has terrain");
-
-    assert!(
-        mesh.asset_usage
-            .contains(bevy::asset::RenderAssetUsages::MAIN_WORLD)
+fn dirty_building_chunks_are_deduplicated() {
+    let side = 4;
+    let mut mask = vec![0_u8; side * side];
+    mark_dirty_building_chunks(
+        &mut mask,
+        side,
+        &[
+            ChunkPos { x: 0, y: 0 },
+            ChunkPos { x: 0, y: 0 },
+            ChunkPos { x: 1, y: 1 },
+            ChunkPos { x: 64, y: 0 },
+        ],
     );
-    assert!(mesh.attribute(Mesh::ATTRIBUTE_COLOR).is_some());
+    assert_ne!(mask[0] & 0x80, 0, "чанк (0,0) отмечен");
+    assert_ne!(mask[1 * side + 1] & 0x80, 0, "чанк (1,1) отмечен");
+    for (index, bits) in mask.iter().enumerate() {
+        if index == 0 || index == 1 * side + 1 {
+            continue;
+        }
+        assert_eq!(*bits, 0, "лишний изменённый чанк {index}");
+    }
+}
+
+#[test]
+fn building_refresh_clears_service_bit_before_upload() {
+    let world = World::new(WorldSize::new(128), 1);
+    let side = world.chunks_per_side as usize;
+    let mut mask = vec![0_u8; side * side];
+    mark_dirty_building_chunks(&mut mask, side, &[ChunkPos { x: 1, y: 0 }]);
+    assert_ne!(mask[1] & 0x80, 0);
+
+    refresh_building_mask(&world, &mut mask, false);
+
+    assert_eq!(mask[1], 0, "служебный бит снят, зданий в пустом мире нет");
+    assert!(
+        mask.iter().all(|bits| bits & 0x80 == 0),
+        "служебный бит не должен остаться в маске"
+    );
+}
+
+#[test]
+fn lens_texture_uploads_only_when_mask_changes() {
+    let mut images = Assets::<Image>::default();
+    let handle = images.add(lens_texture_image(2, &[0; 4]));
+    let mut mask = [LENS_SENTIENT, 0, LENS_BUILDING, LENS_SENTIENT | LENS_BUILDING];
+
+    assert!(upload_lens_if_changed(&mut images, &handle, &mask));
+    assert_eq!(
+        images.get(&handle).and_then(|image| image.data.as_deref()),
+        Some(&mask[..])
+    );
+    assert!(
+        !upload_lens_if_changed(&mut images, &handle, &mask),
+        "совпадающая маска не должна помечать ассет изменённым"
+    );
+    mask[0] = 0;
+    assert!(upload_lens_if_changed(&mut images, &handle, &mask));
 }

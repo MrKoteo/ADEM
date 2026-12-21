@@ -1,23 +1,33 @@
 from pathlib import Path
 import time
 
-EXCLUDE = {"target", ".git", "items"}
+EXCLUDE = {"target", ".git", "assets/textures/items", "saves"}
 
-def show_tree(path: Path, prefix: str = "") -> None:
-    items = list(path.iterdir())
-    items.sort(key=lambda item: (not item.is_dir(), item.name))
+COMPACT_MODE = True
+AUTO_CLOSE = False
+
+_a = '  ' if COMPACT_MODE else  '    '
+_b = '│ ' if COMPACT_MODE else  '│   '
+_c = '└──' if COMPACT_MODE else '└───'
+_d = '├──' if COMPACT_MODE else '├───'
+
+def show_tree(path: Path, root: Path, prefix: str = "") -> None:
+    items = sorted(path.iterdir(), key=lambda item: (not item.is_dir(), item.name))
 
     for index, item in enumerate(items):
         last = index == len(items) - 1
-        branch = "└──" if last else "├──"
-        excluded = item.is_dir() and item.name in EXCLUDE
-        name = f"{item.name} ..." if excluded else item.name
+        branch = _c if last else _d
+        relative_path = item.relative_to(root).as_posix()
+        excluded = item.is_dir() and relative_path in EXCLUDE
 
-        print(f"{prefix}{branch}{name}")
+        print(f"{prefix}{branch}{item.name}")
 
-        if item.is_dir() and not excluded:
-            next_prefix = prefix + ("   " if last else "│ ")
-            show_tree(item, next_prefix)
+        child_prefix = prefix + (_a if last else _b)
+        if excluded:
+            print(f"{child_prefix}{_c} <...>")
+        elif item.is_dir():
+            show_tree(item, root, child_prefix)
 
-show_tree(Path.cwd())
-time.sleep(60)
+root = Path.cwd()
+show_tree(root, root)
+time.sleep(60) if AUTO_CLOSE else input()

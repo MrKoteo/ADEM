@@ -28,6 +28,7 @@ pub mod moon;
 mod noise;
 pub mod needs;
 pub mod objects;
+mod render_index;
 pub mod rng;
 pub mod save;
 pub mod scheduler;

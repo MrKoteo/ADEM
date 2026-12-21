@@ -198,7 +198,7 @@ pub(crate) fn request_world(
     // выбор редактора ссылаются на id прежнего мира — сбрасываются.
     state.world = None;
     state.set_controlled(None);
-    state.dirty_tiles.clear();
+    state.dirty_tiles.release();
 }
 
 /// Забирает готовый мир из фонового потока и устанавливает его в игру.
