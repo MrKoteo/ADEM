@@ -124,6 +124,37 @@ impl World {
         }
     }
 
+    /// Существа из чанков, пересекающих квадрат `center ± radius_tiles`.
+    /// Если рендерный индекс ещё не включён (headless/тесты), обходит всех
+    /// существ — безопасный, но медленный путь.
+    pub(crate) fn for_each_render_entity_near(
+        &self,
+        center: WorldPos,
+        radius_tiles: f32,
+        mut visit: impl FnMut(&SimEntity),
+    ) {
+        let Some(index) = self.entities.render_index.as_ref() else {
+            for entity in self.entities.iter() {
+                visit(entity);
+            }
+            return;
+        };
+        let min = chunk_key(WorldPos {
+            x: center.x - radius_tiles,
+            y: center.y - radius_tiles,
+        });
+        let max = chunk_key(WorldPos {
+            x: center.x + radius_tiles,
+            y: center.y + radius_tiles,
+        });
+        let entities = &self.entities;
+        index.for_each_in_chunks(min.0, max.0, min.1, max.1, |id| {
+            if let Some(entity) = entities.get(id) {
+                visit(entity);
+            }
+        });
+    }
+
     /// Существа из чанков прямоугольника (включительно). Если индекс ещё не
     /// включён, обходит всех существ — это безопасный, но медленный путь.
     pub(crate) fn for_each_render_entity_in_chunks(
@@ -206,6 +237,38 @@ mod tests {
         assert_eq!(ids_in(&world, 0, 0), vec![spawned]);
         assert!(world.entities.remove(id));
         assert!(ids_in(&world, 2, 0).is_empty());
+    }
+
+    #[test]
+    fn near_entity_query_uses_chunks_and_matches_fallback() {
+        let mut world = World::new(WorldSize::new(256), 1);
+        let left = world
+            .entities
+            .spawn(EntityKind::Wolf, WorldPos { x: 15.5, y: 16.0 });
+        let right = world
+            .entities
+            .spawn(EntityKind::Rabbit, WorldPos { x: 17.0, y: 16.0 });
+        let far = world
+            .entities
+            .spawn(EntityKind::Wolf, WorldPos { x: 50.0, y: 50.0 });
+        let center = WorldPos { x: 16.0, y: 16.0 };
+        let ids = |world: &World| {
+            let mut ids = Vec::new();
+            world.for_each_render_entity_near(center, 2.0, |entity| {
+                if entity.pos.dist_squared(center) <= 4.0 {
+                    ids.push(entity.id);
+                }
+            });
+            ids.sort_unstable();
+            ids
+        };
+        let before = ids(&world);
+        assert_eq!(before, vec![left, right]);
+        assert!(!before.contains(&far));
+
+        world.enable_render_indices();
+        let after = ids(&world);
+        assert_eq!(before, after);
     }
 
     #[test]

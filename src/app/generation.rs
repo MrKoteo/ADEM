@@ -56,6 +56,11 @@ pub(crate) struct GeneratedWorld {
 #[derive(Resource, Default)]
 pub(crate) struct WorldGeneration {
     job: Option<GenerationJob>,
+    pending: Option<PendingGeneration>,
+    /// Завершённые/отменённые потоки сохраняются до фактического окончания:
+    /// это не позволяет следующему запросу обогнать освобождение памяти
+    /// предыдущей генерацией.
+    retired: Vec<GenerationJob>,
     /// Запрошенные параметры (включая уже идущую генерацию): UI сравнивает
     /// с ними, чтобы не перезапускать поток на каждый Enter.
     pub(crate) requested: Option<GenerationParams>,
@@ -65,15 +70,22 @@ pub(crate) struct WorldGeneration {
     pub(crate) started: Option<Instant>,
 }
 
+#[derive(Clone, Copy)]
+struct PendingGeneration {
+    params: GenerationParams,
+    tick: u64,
+}
+
 struct GenerationJob {
     /// `std::sync::mpsc::Receiver` не `Sync`, а ресурс Bevy обязан быть
     /// `Send + Sync`: канал заворачивается в мьютекс (проверка раз в кадр).
     receiver: Mutex<Receiver<GeneratedWorld>>,
-    handle: JoinHandle<()>,
     cancel: Arc<AtomicBool>,
     /// Прогресс потока в промилле (0..=1000): `AtomicU32` читается без
     /// блокировок, писать в него может только поток генерации.
     progress: Arc<AtomicU32>,
+    params: GenerationParams,
+    handle: Option<JoinHandle<()>>,
 }
 
 impl WorldGeneration {
@@ -95,19 +107,66 @@ impl WorldGeneration {
     /// Отменяет активную генерацию (поток завершится на ближайшей проверке).
     /// Возвращает `true`, если было что отменять.
     pub(crate) fn cancel(&mut self) -> bool {
-        let had_job = match self.job.take() {
-            Some(job) => {
-                job.cancel.store(true, Ordering::Relaxed);
-                // JoinHandle отпускается: поток не нужен, а ждать его в
-                // UI-потоке нельзя (это и был бы фриз, от которого уходим).
-                true
-            }
-            None => false,
-        };
+        let had_job = !self.retired.is_empty();
+        if let Some(job) = self.job.take() {
+            job.cancel.store(true, Ordering::Relaxed);
+            self.retired.push(job);
+        }
+        for job in &self.retired {
+            job.cancel.store(true, Ordering::Relaxed);
+        }
+        self.pending = None;
         self.requested = None;
         self.progress = 0.0;
         self.started = None;
-        had_job
+        had_job || !self.retired.is_empty()
+    }
+}
+
+fn spawn_generation(params: GenerationParams, tick: u64) -> GenerationJob {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let progress = Arc::new(AtomicU32::new(0));
+    let thread_cancel = Arc::clone(&cancel);
+    let thread_progress = Arc::clone(&progress);
+    let (sender, receiver) = channel();
+    let size = params.size;
+    let seed = params.seed;
+    let handle = std::thread::Builder::new()
+        .name(format!("world-gen-{}x{}", size.tiles(), size.tiles()))
+        .spawn(move || {
+            let cancelled = || thread_cancel.load(Ordering::Relaxed);
+            let report = |fraction: f32| {
+                let permille = (fraction.clamp(0.0, 1.0) * 1000.0) as u32;
+                thread_progress.store(permille, Ordering::Relaxed);
+            };
+            let Some(world) = generate_world_cancellable(size, seed, &cancelled, &|fraction| {
+                report(fraction * WORLD_SHARE)
+            }) else {
+                return;
+            };
+            let mut scheduler = Scheduler::starting_at(tick);
+            if !vegetation::seed_all_cancellable(&world, &mut scheduler, tick, &cancelled, &|f| {
+                report(WORLD_SHARE + (1.0 - WORLD_SHARE) * f)
+            }) {
+                return;
+            }
+            scheduler.schedule_at(next_hour_tick(tick), TaskKind::TimeOfDayChanged);
+            scheduler.schedule_at(next_season_tick(tick), TaskKind::SeasonChanged);
+            report(1.0);
+            let _ = sender.send(GeneratedWorld {
+                world,
+                scheduler,
+                params,
+            });
+        })
+        .expect("world generation thread");
+
+    GenerationJob {
+        receiver: Mutex::new(receiver),
+        cancel,
+        progress,
+        params,
+        handle: Some(handle),
     }
 }
 
@@ -141,53 +200,28 @@ pub(crate) fn request_world(
     if generation.requested == Some(params) {
         return;
     }
-    generation.cancel();
-
-    let cancel = Arc::new(AtomicBool::new(false));
-    let progress = Arc::new(AtomicU32::new(0));
-    let thread_cancel = Arc::clone(&cancel);
-    let thread_progress = Arc::clone(&progress);
-    let (sender, receiver) = channel();
-    let handle = std::thread::Builder::new()
-        .name(format!("world-gen-{}x{}", size.tiles(), size.tiles()))
-        .spawn(move || {
-            let cancelled = || thread_cancel.load(Ordering::Relaxed);
-            let report = |fraction: f32| {
-                let permille = (fraction.clamp(0.0, 1.0) * 1000.0) as u32;
-                thread_progress.store(permille, Ordering::Relaxed);
-            };
-            let Some(world) = generate_world_cancellable(size, seed, &cancelled, &|fraction| {
-                report(fraction * WORLD_SHARE)
-            }) else {
-                return;
-            };
-            let mut scheduler = Scheduler::starting_at(tick);
-            if !vegetation::seed_all_cancellable(&world, &mut scheduler, tick, &cancelled, &|f| {
-                report(WORLD_SHARE + (1.0 - WORLD_SHARE) * f)
-            }) {
-                return;
-            }
-            // Календарь как в `seed_calendar`: следующий час/сезон от тика,
-            // на котором стартовала генерация (симуляция на это время стоит).
-            scheduler.schedule_at(next_hour_tick(tick), TaskKind::TimeOfDayChanged);
-            scheduler.schedule_at(next_season_tick(tick), TaskKind::SeasonChanged);
-            report(1.0);
-            // Приёмник мог быть выброшен (запрос отменили) — отправка тогда
-            // просто не удалась, поток завершается.
-            let _ = sender.send(GeneratedWorld {
-                world,
-                scheduler,
-                params,
-            });
-        })
-        .expect("world generation thread");
-
-    generation.job = Some(GenerationJob {
-        receiver: Mutex::new(receiver),
-        handle,
-        cancel,
-        progress,
-    });
+    if let Some(job) = generation.job.take() {
+        job.cancel.store(true, Ordering::Relaxed);
+        generation.retired.push(job);
+        generation.pending = Some(PendingGeneration { params, tick });
+        generation.requested = Some(params);
+        generation.progress = 0.0;
+        generation.started = None;
+        state.generating = true;
+        state.world = None;
+        state.set_controlled(None);
+        state.dirty_tiles.release();
+        return;
+    }
+    if !generation.retired.is_empty() {
+        generation.pending = Some(PendingGeneration { params, tick });
+        generation.requested = Some(params);
+        generation.progress = 0.0;
+        generation.started = None;
+        state.generating = true;
+        return;
+    }
+    generation.job = Some(spawn_generation(params, tick));
     generation.requested = Some(params);
     generation.progress = 0.0;
     generation.started = Some(Instant::now());
@@ -211,60 +245,98 @@ pub(crate) fn poll_world_generation(
     clock: Res<ClockRes>,
     mut times: ResMut<GenerationTimes>,
 ) {
-    let Some(job) = generation.job.take() else {
-        return;
-    };
-    generation.progress = job.progress.load(Ordering::Relaxed) as f32 / 1000.0;
-    let received = job
-        .receiver
-        .lock()
-        .expect("generation receiver mutex")
-        .try_recv();
-    match received {
-        Ok(generated) => {
-            let mut world = generated.world;
-            world.ambient_temperature_c = climate::ambient_temperature_c(clock.0.tick);
-            // Статичные карточки знаний и книга рецептов не входят в сейв.
-            world.load_static_data();
-            state.world = Some(world);
-            state.world_size = generated.params.size;
-            state.seed = generated.params.seed;
-            scheduler.0 = generated.scheduler;
-            // Аккумулятор старого мира не переносится: тики нового мира
-            // начинаются с текущего тика часов.
-            acc.seconds = 0.0;
-            state.mark_world_replaced();
-            generation.requested = None;
-            generation.progress = 1.0;
-            // Замер полного времени (рельеф + посев) — для оценки ETA
-            // следующих карт.
-            if let Some(started) = generation.started.take() {
-                times.record(
-                    generated.params.size.tiles(),
-                    started.elapsed().as_secs_f32(),
-                );
+    // Заводить следующие потоки можно только после фактического завершения
+    // всех отменённых потоков и их ручек.
+    generation.retired.retain_mut(|job| {
+        let finished = job
+            .handle
+            .as_ref()
+            .is_some_and(|handle| handle.is_finished());
+        if !finished {
+            return true;
+        }
+        if let Some(handle) = job.handle.take() {
+            let _ = handle.join();
+        }
+        // Ожидающийся мир отменённого job уничтожается здесь же.
+        let _ = job
+            .receiver
+            .lock()
+            .expect("generation receiver mutex")
+            .try_recv();
+        false
+    });
+
+    if let Some(job) = generation.job.take() {
+        let finished = job
+            .handle
+            .as_ref()
+            .is_some_and(|handle| handle.is_finished());
+        if !finished {
+            let progress = job.progress.load(Ordering::Relaxed) as f32 / 1000.0;
+            if generation.progress != progress {
+                generation.progress = progress;
+            }
+            generation.job = Some(job);
+        } else {
+            let params = job.params;
+            let cancelled = job.cancel.load(Ordering::Relaxed);
+            let mut job = job;
+            if let Some(handle) = job.handle.take() {
+                let _ = handle.join();
+            }
+            let received = job
+                .receiver
+                .lock()
+                .expect("generation receiver mutex")
+                .try_recv();
+            match received {
+                Ok(generated) if !cancelled
+                    && generation.pending.is_none() && generation.requested == Some(params) =>
+                {
+                    let mut world = generated.world;
+                    world.ambient_temperature_c = climate::ambient_temperature_c(clock.0.tick);
+                    world.load_static_data();
+                    state.world = Some(world);
+                    state.world_size = generated.params.size;
+                    state.seed = generated.params.seed;
+                    scheduler.0 = generated.scheduler;
+                    acc.seconds = 0.0;
+                    state.mark_world_replaced();
+                    generation.requested = None;
+                    generation.progress = 1.0;
+                    if let Some(started) = generation.started.take() {
+                        times.record(
+                            generated.params.size.tiles(),
+                            started.elapsed().as_secs_f32(),
+                        );
+                    }
+                }
+                Ok(_) => {}
+                Err(TryRecvError::Disconnected) => {
+                    if !cancelled {
+                        generation.requested = None;
+                        generation.progress = 0.0;
+                        generation.started = None;
+                        state.generating = false;
+                        warn!("Фоновая генерация завершилась без результата");
+                    }
+                }
+                Err(TryRecvError::Empty) => {
+                    warn!("Фоновая генерация завершилась до отправки результата");
+                }
             }
         }
-        Err(TryRecvError::Empty) => {
-            if job.handle.is_finished() {
-                // Поток завершился без результата: отмена снаружи уже
-                // сбросила бы job, значит это ошибка/паника генерации.
-                warn!("Фоновая генерация мира завершилась без результата");
-                generation.requested = None;
-                generation.progress = 0.0;
-                generation.started = None;
-                state.generating = false;
-            } else {
-                generation.job = Some(job);
-            }
-        }
-        Err(TryRecvError::Disconnected) => {
-            warn!("Фоновая генерация мира потеряла канал результата");
-            generation.requested = None;
-            generation.progress = 0.0;
-            generation.started = None;
-            state.generating = false;
-        }
+    }
+    if generation.job.is_none()
+        && generation.retired.is_empty()
+        && let Some(next) = generation.pending.take()
+    {
+        generation.job = Some(spawn_generation(next.params, next.tick));
+        generation.requested = Some(next.params);
+        generation.progress = 0.0;
+        generation.started = Some(Instant::now());
+        state.generating = true;
     }
 }
 

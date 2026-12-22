@@ -218,14 +218,14 @@ fn classify_and_write(
 
             // Прибрежный бонус каждой ячейки 2×2 этого чанка (8×8 ячеек).
             let mut coastal = [[0.0_f32; CELLS_PER_CHUNK]; CELLS_PER_CHUNK];
-            for by in 0..CELLS_PER_CHUNK {
+            for (by, row) in coastal.iter_mut().enumerate() {
                 let cell_y = cy * CELLS_PER_CHUNK + by;
                 let sample_y = (cell_y * CELL + CELL / 2).min(n as usize - 1);
-                for bx in 0..CELLS_PER_CHUNK {
+                for (bx, slot) in row.iter_mut().enumerate() {
                     let cell_x = cx * CELLS_PER_CHUNK + bx;
                     let sample_x = (cell_x * CELL + CELL / 2).min(n as usize - 1);
                     let distance = coast.land_distance(sample_y * width + sample_x) as f32;
-                    coastal[by][bx] = 0.18 * (1.0 - smoothstep(distance / 12.0));
+                    *slot = 0.18 * (1.0 - smoothstep(distance / 12.0));
                 }
             }
 

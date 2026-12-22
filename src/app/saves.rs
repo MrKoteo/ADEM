@@ -78,11 +78,9 @@ fn slot_path(slot: u8) -> PathBuf {
 /// None — слота нет или файл не читается (в списке он выглядит пустым).
 pub fn slot_info(slot: u8) -> Option<SaveHeader> {
     let mut file = fs::File::open(slot_path(slot)).ok()?;
-    // Заголовок — несколько десятков байт; читаем префикс с запасом.
-    let mut prefix = vec![0_u8; 256];
+    let mut prefix = [0_u8; 256];
     let len = file.read(&mut prefix).ok()?;
-    prefix.truncate(len);
-    save::read_header(&prefix).ok()
+    save::read_header(&prefix[..len]).ok()
 }
 
 pub struct SavesPlugin;
@@ -141,8 +139,9 @@ fn handle_save_request(
             .name("save-game".to_string())
             .spawn(move || {
                 let bytes = save::save_game(&world, &clock, &scheduler, crate::app::GAME_VERSION);
-                let path = slot_path(slot);
-                let result = fs::create_dir_all(saves_dir())
+                let dir = saves_dir();
+                let path = dir.join(format!("save_{slot}.adem"));
+                let result = fs::create_dir_all(&dir)
                     .and_then(|_| fs::write(&path, &bytes))
                     .map_err(|e| e.to_string());
                 let _ = sender.send((world, scheduler, slot, result));
@@ -203,17 +202,18 @@ fn poll_save_task(
     mut texts: Query<&mut Text, Without<SlotLabel>>,
     mut slot_labels: Query<(&SlotLabel, &mut Text)>,
 ) {
-    let Some(receiver) = tasks.save.take() else {
-        return;
+    let received = {
+        let Some(receiver) = tasks.save.as_ref() else {
+            return;
+        };
+        receiver
+            .lock()
+            .expect("save receiver mutex")
+            .try_recv()
     };
-    let received = receiver
-        .lock()
-        .expect("save receiver mutex")
-        .try_recv();
     match received {
         Ok((world, scheduler, slot, result)) => {
-            let mut world = world;
-            world.load_static_data();
+            tasks.save = None;
             state.world = Some(world);
             sched.0 = scheduler;
             state.saving = false;
@@ -236,13 +236,12 @@ fn poll_save_task(
                 }
             }
         }
-        Err(TryRecvError::Empty) => {
-            tasks.save = Some(receiver);
-        }
+        Err(TryRecvError::Empty) => {}
         Err(TryRecvError::Disconnected) => {
             // Поток завершился без результата (паника): мир потерян.
             // Пересоздаём его по текущим параметрам, чтобы игра не осталась
             // без мира; сообщаем об ошибке.
+            tasks.save = None;
             state.saving = false;
             warn!("Фоновое сохранение завершилось без результата");
             set_status_text(
@@ -278,15 +277,18 @@ fn poll_load_task(
     roots: Query<Entity, With<PauseMenuRoot>>,
     mut view: ResMut<PauseMenuView>,
 ) {
-    let Some(receiver) = tasks.load.take() else {
-        return;
+    let received = {
+        let Some(receiver) = tasks.load.as_ref() else {
+            return;
+        };
+        receiver
+            .lock()
+            .expect("load receiver mutex")
+            .try_recv()
     };
-    let received = receiver
-        .lock()
-        .expect("load receiver mutex")
-        .try_recv();
     match received {
         Ok((_slot, Ok(loaded))) => {
+            tasks.load = None;
             let size = loaded.world.size;
             let mut world = loaded.world;
             world.load_static_data();
@@ -304,6 +306,7 @@ fn poll_load_task(
             close_menu(&mut commands, &roots, &mut state, &mut view, &settings);
         }
         Ok((_slot, Err(message))) => {
+            tasks.load = None;
             state.loading = false;
             set_status_text(
                 &status,
@@ -311,10 +314,9 @@ fn poll_load_task(
                 &format!("Не удалось загрузить: {message}"),
             );
         }
-        Err(TryRecvError::Empty) => {
-            tasks.load = Some(receiver);
-        }
+        Err(TryRecvError::Empty) => {}
         Err(TryRecvError::Disconnected) => {
+            tasks.load = None;
             state.loading = false;
             set_status_text(&status, &mut texts, "Не удалось загрузить сохранение");
         }

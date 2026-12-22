@@ -74,18 +74,18 @@ impl Plugin for AdemPlugin {
                         .before(SimTick),
                     handle_global_keys,
                     tick_world.in_set(SimTick),
-                    // Ввод ставит команды в очередь — применение строго после.
-                    apply_commands
-                        .after(crate::app::input::world_click_input)
-                        .after(crate::app::input::editor_delete_input)
-                        .after(crate::app::input::editor_entity_drag),
+                    // Ввод ставит команды в очередь — применение строго после
+                    // всего набора систем ввода.
+                    apply_commands.after(crate::app::input::InputSystems),
                     track_window_state,
-                    auto_pause_on_focus_loss,
-                    apply_window_mode,
+                    auto_pause_on_focus_loss
+                        .after(track_window_state),
+                    toggle_borderless_f11,
+                    apply_window_mode
+                        .after(toggle_borderless_f11),
                     apply_present_mode,
                     apply_antialias,
                     apply_window_update_mode,
-                    toggle_borderless_f11,
                 ),
             )
             .add_systems(Last, save_settings_on_exit);
@@ -135,7 +135,7 @@ pub(crate) fn step_ticks(
         acc -= step;
         ticks += 1;
     }
-    if ticks == max_ticks {
+    if ticks == max_ticks && acc >= step {
         acc = 0.0;
     }
     (ticks, acc)
@@ -175,6 +175,10 @@ fn tick_world(
     if ticks == 0 {
         return;
     }
+    let started = std::time::Instant::now();
+
+    // Буфер переиспользуется между кадрами
+    fired.clear();
 
     // Захваченное существо могло погибнуть в мире (бой) или быть убрано
     // редактором — контроль теряется сразу.
@@ -187,10 +191,6 @@ fn tick_world(
     // Тут же подбирает воткнутые рядом копья (автоподбор по близости) и
     // тратит сытость. Здоровье, упавшее в ноль (голод, бой), — смерть:
     // лут инвентаря выпадает, управление возвращается наблюдателю.
-    //
-    // При включённом ИИ (кнопка «ИИ» в HUD) движение и голод ведёт
-    // симуляция: `step_direction`/`tick_hunger` не вызываются — иначе
-    // голод тикал бы дважды, а ввод рвал бы ИИ-цели.
     if state.mode == GameMode::Player
         && let Some(actor) = state.controlled
     {
@@ -200,8 +200,7 @@ fn tick_world(
             if !ai_driven {
                 for _ in 0..ticks {
                     crate::simulation::actions::step_direction(world, actor, input.dir);
-                    if !crate::simulation::actions::tick_hunger(world, actor, input.dir != (0.0, 0.0))
-                    {
+                    if !crate::simulation::actions::tick_hunger(world, actor, input.dir != (0.0, 0.0)) {
                         died = true;
                         break;
                     }
@@ -222,52 +221,37 @@ fn tick_world(
     // дописывают позиции изменённых тайлов (с каналом причины), рендер
     // «расходует» их за кадр.
     let mut dirty = std::mem::take(&mut state.dirty_tiles);
-    let started = std::time::Instant::now();
-    // Список исполненных задач переиспользуется между кадрами: ёмкость
-    // переживает кадр, аллокаций на ровном месте нет.
-    fired.clear();
+    let player_controlled = if state.controlled_ai {
+        None
+    } else {
+        state.controlled
+    };
+    let Some(world) = state.world.as_mut() else {
+        state.dirty_tiles = dirty;
+        return;
+    };
     for _ in 0..ticks {
         clock.0.tick_once();
         let tick = clock.0.tick;
         sched.0.run_tick(tick, |task| fired.push((tick, task)));
-        // Существа двигаются и принимают решения на каждом тике — так же,
-        // как захваченное существо: их поведение часть мира, а не рендера.
-        // Снаряды летят и бьют в том же тике. Захваченному ИИ и FSM не
-        // ведут — кроме случая, когда игрок включил ему автономность
-        // (кнопка «ИИ»): тогда существо живёт как обычное.
-        let player_controlled = if state.controlled_ai { None } else { state.controlled };
-        if let Some(world) = state.world.as_mut() {
-            world.tick_entities(tick, player_controlled);
-            // Рыбалка тикает только у захваченного существа под ручным
-            // управлением: автономные люди и ИИ-режим не рыбачат.
-            if let Some(actor) = player_controlled {
-                fishing::tick(world, actor, tick);
-            }
-            world.tick_projectiles(tick);
-            // Дроп-сущности: автоподбор людьми и исчезновение по возрасту.
-            world.tick_item_entities(tick);
-            // Новые «фоновые» изучения, поставленные ИИ на этом тике.
-            // Планировщик нельзя менять внутри run_tick, поэтому копим
-            // заявки в переиспользуемом буфере мира.
-            let requests = std::mem::take(&mut world.ai_scratch.study_requests);
-            for (due, entity, knowledge) in requests {
-                sched.0.schedule_at(due, TaskKind::Study { entity, knowledge });
-            }
+
+        world.tick_entities(tick, player_controlled);
+        if let Some(actor) = player_controlled {
+            fishing::tick(world, actor, tick);
+        }
+        world.tick_projectiles(tick);
+        world.tick_item_entities(tick);
+        for (due, entity, knowledge) in world.ai_scratch.study_requests.drain(..) {
+            sched.0.schedule_at(
+                due,
+                TaskKind::Study { entity, knowledge },
+            );
         }
     }
-
-    // Температура окружения — чистая функция от календаря (месяц + время
-    // суток, simulation/climate.rs): O(1) арифметики на кадр, планировщик
-    // не нужен. Значение одно на весь мир — локальный климат появится
-    // вместе с погодой.
-    if let Some(world) = state.world.as_mut() {
-        world.ambient_temperature_c = climate::ambient_temperature_c(clock.0.tick);
-    }
+    // Температура окружения.
+    world.ambient_temperature_c = climate::ambient_temperature_c(clock.0.tick);
 
     // Периодические календарные события перезапускаются на следующую границу.
-    // Час/сезон не могут сработать дважды за один кадр (максимум 8 тиков =
-    // 96 игровых секунд < часа), поэтому перезапуск по одному разу на каждое
-    // сработавшее событие корректен.
     // События растительности применяют правило и сами планируют продолжение.
     for (fired_tick, task) in &fired {
         match &task.kind {
@@ -280,62 +264,26 @@ fn tick_world(
             kind @ (TaskKind::GrassSpread { .. }
             | TaskKind::BushGrowth { .. }
             | TaskKind::WaterErosion { .. }) => {
-                let Some(world) = state.world.as_mut() else {
-                    continue;
-                };
                 vegetation::apply_task(kind, world, &mut sched.0, *fired_tick, &mut dirty);
             }
             TaskKind::CropGrowth { chunk, local_index } => {
-                let Some(world) = state.world.as_mut() else {
-                    continue;
-                };
                 crops::apply_growth(world, &mut sched.0, *fired_tick, &mut dirty, *chunk, *local_index);
             }
             TaskKind::FarmlandRevert { chunk, local_index } => {
-                let Some(world) = state.world.as_mut() else {
-                    continue;
-                };
-                crops::apply_farmland_revert(
-                    world,
-                    &mut sched.0,
-                    *fired_tick,
-                    &mut dirty,
-                    *chunk,
-                    *local_index,
-                );
+                crops::apply_farmland_revert(world, &mut sched.0, *fired_tick, &mut dirty, *chunk, *local_index);
             }
             TaskKind::StationTick { chunk, local_index } => {
-                let Some(world) = state.world.as_mut() else {
-                    continue;
-                };
-                containers::apply_station_tick(
-                    world,
-                    &mut sched.0,
-                    *fired_tick,
-                    &mut dirty,
-                    &book.0,
-                    *chunk,
-                    *local_index,
-                );
+                containers::apply_station_tick(world, &mut sched.0, *fired_tick, &mut dirty, &book.0, *chunk, *local_index);
             }
             TaskKind::Study { entity, knowledge } => {
-                let Some(world) = state.world.as_mut() else {
-                    continue;
-                };
                 world.complete_study(*entity, *knowledge);
             }
             _ => {}
         }
     }
-    if let Some(world) = state.world.as_mut() {
-        for pos in world.render_dirty.drain(..) {
-            dirty.decor(pos.unpack());
-        }
+    for pos in world.render_dirty.drain(..) {
+        dirty.decor(pos.unpack());
     }
-    state.dirty_tiles = dirty;
-
-    // Ёмкость списка сохраняется: задачи исполняются каждый кадр.
-    fired.clear();
 
     // Время тика для UI: среднее по исполненным тикам кадра, сглаженное по кадрам.
     let ms_per_tick = started.elapsed().as_secs_f32() * 1000.0 / ticks as f32;
@@ -362,32 +310,30 @@ pub(crate) fn apply_commands(
     if queue.0.is_empty() {
         return;
     }
-    // Мира нет (идёт генерация нового): команды применять некуда, а копить
-    // их нельзя — иначе клики по пустому экрану сработают на новой карте.
     if state.world.is_none() {
         queue.0.clear();
         return;
     }
-    let mut dirty = std::mem::take(&mut state.dirty_tiles);
     let actor = state.controlled;
-    if let Some(world) = state.world.as_mut() {
-        // Действия игрока (Player*) исполняет захваченное существо;
-        // в наблюдателе actor = None и они пропускаются.
-        queue.0.apply_all(
-            world,
-            actor,
-            &mut dirty,
-            &mut sched.0,
-            clock.0.tick,
-            &book.0,
-        );
+    let GameState {
+        world,
+        dirty_tiles,
+        ..
+    } = &mut *state;
+    let Some(world) = world.as_mut() else {
+        return;
+    };
+    queue.0.apply_all(
+        world,
+        actor,
+        dirty_tiles,
+        &mut sched.0,
+        clock.0.tick,
+        &book.0,
+    );
+    for pos in world.render_dirty.drain(..) {
+        dirty_tiles.decor(pos.unpack());
     }
-    if let Some(world) = state.world.as_mut() {
-        for pos in world.render_dirty.drain(..) {
-            dirty.decor(pos.unpack());
-        }
-    }
-    state.dirty_tiles = dirty;
 }
 
 /// Глобальные горячие клавиши: пауза — по бинду из настроек.
@@ -490,13 +436,13 @@ fn apply_antialias(
         Or<(With<WorldCamera>, With<OverlayCamera>)>,
     >,
 ) {
+    let (want_msaa, want_fxaa, want_smaa) = match settings.antialias {
+        AntiAlias::Off => (Msaa::Off, false, false),
+        AntiAlias::Fxaa => (Msaa::Off, true, false),
+        AntiAlias::Msaa => (Msaa::Sample4, false, false),
+        AntiAlias::Smaa => (Msaa::Off, false, true),
+    };
     for (entity, msaa, has_fxaa, has_smaa) in &cameras {
-        let (want_msaa, want_fxaa, want_smaa) = match settings.antialias {
-            AntiAlias::Off => (Msaa::Off, false, false),
-            AntiAlias::Fxaa => (Msaa::Off, true, false),
-            AntiAlias::Msaa => (Msaa::Sample4, false, false),
-            AntiAlias::Smaa => (Msaa::Off, false, true),
-        };
         if msaa != Some(&want_msaa) {
             commands.entity(entity).insert(want_msaa);
         }

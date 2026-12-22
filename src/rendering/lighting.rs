@@ -465,12 +465,10 @@ pub(crate) fn update_darkness_overlay(
     }
 
     let transform = *camera_transform;
-    if let Some(entity) = overlay.entity {
-        if let Ok((mut current_transform, mut visibility)) = overlay_entities.get_mut(entity) {
-            current_transform.set_if_neq(transform);
-            visibility.set_if_neq(Visibility::Visible);
-            return;
-        }
+    if let Some(entity) = overlay.entity && let Ok((mut current_transform, mut visibility)) = overlay_entities.get_mut(entity) {
+        current_transform.set_if_neq(transform);
+        visibility.set_if_neq(Visibility::Visible);
+        return;
     }
 
     let mesh = overlay

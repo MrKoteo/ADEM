@@ -268,7 +268,7 @@ pub(crate) fn update_sliders(
             // очередь при быстрой тяге).
             play_menu_sound(
                 &mut commands,
-                sounds.slider.clone(),
+                &sounds.slider,
                 &mut gate,
                 &time,
                 &settings,

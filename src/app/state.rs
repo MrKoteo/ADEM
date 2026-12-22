@@ -335,16 +335,14 @@ impl GameState {
 
     /// Захваченное существо (если существует в мире).
     pub fn controlled_entity(&self) -> Option<&SimEntity> {
-        self.world
-            .as_ref()
-            .and_then(|world| world.entities.get(self.controlled?))
+        let id = self.controlled?;
+        self.world.as_ref()?.entities.get(id)
     }
 
     /// Захваченное существо (мутабельно): UI меняет инвентарь напрямую.
     pub fn controlled_entity_mut(&mut self) -> Option<&mut SimEntity> {
-        self.world
-            .as_mut()
-            .and_then(|world| world.entities.get_mut(self.controlled?))
+        let id = self.controlled?;
+        self.world.as_mut()?.entities.get_mut(id)
     }
 
     /// Ум захваченного существа: инвентарь/голод. `None` — захвата нет или

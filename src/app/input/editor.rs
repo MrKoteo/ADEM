@@ -60,14 +60,16 @@ pub(crate) fn editor_delete_input(
     building: Res<BuildingInspectorUi>,
     mut drag_distance: Local<Option<f32>>,
 ) {
-    // Читаем движение всегда, до ранних выходов, иначе сообщения копятся.
-    let motion_delta: f32 = motion.read().map(|event| event.delta.length()).sum();
+    // Движение вычитываем всегда (иначе сообщения копятся), но длину
+    // считаем только пока отслеживаем возможное перетаскивание.
     if state.mode != GameMode::Observer {
+        motion.clear();
         *drag_distance = None;
         return;
     }
     // Пока идёт перетаскивание в окне, ПКМ отменяет его, а не удаляет объект.
     if inspector.is_dragging() || building.is_dragging() {
+        motion.clear();
         *drag_distance = None;
         return;
     }
@@ -85,9 +87,19 @@ pub(crate) fn editor_delete_input(
     // Дрожание руки при клике не должно отменять удаление: порог в
     // несколько пикселей отделяет клик от осознанного панорамирования.
     const CLICK_DRAG_THRESHOLD: f32 = 4.0;
+    let tracking = drag_distance.is_some() || mouse.just_pressed(MouseButton::Right);
+    let motion_delta: f32 = if tracking {
+        motion.read().map(|event| event.delta.length()).sum()
+    } else {
+        motion.clear();
+        0.0
+    };
     if mouse.just_pressed(MouseButton::Right) {
         *drag_distance = Some(motion_delta);
-    } else if let Some(distance) = drag_distance.as_mut() {
+    } else if let Some(distance) = drag_distance.as_mut()
+        && *distance <= CLICK_DRAG_THRESHOLD
+    {
+        // Выше порога число уже не важно — не копим его бесконечно.
         *distance += motion_delta;
     }
 
@@ -158,37 +170,54 @@ pub(crate) fn editor_entity_drag(
     mut drag_distance: Local<f32>,
 ) {
     const CLICK_DRAG_THRESHOLD: f32 = 4.0;
-    let motion_delta: f32 = motion.read().map(|event| event.delta.length()).sum();
 
     // Потеря фокуса окна: отпускание кнопки могло не дойти до игры
     // (например, кнопку отпустили в другом окне), поэтому перетаскивание
     // завершаем сразу, не дожидаясь следующего нажатия.
     if state.mode != GameMode::Observer || !focus.focused {
+        motion.clear();
         *dragged = None;
-        selection.hovered = None;
+        if selection.hovered.is_some() {
+            selection.hovered = None;
+        }
         return;
     }
 
     let Ok(window) = windows.single() else {
+        motion.clear();
         *dragged = None;
         return;
     };
     // Атлас ещё не собран (первые кадры после загрузки): пикинг по
     // альфа-границам невозможен, подсветку снимаем.
     let Some(atlases) = atlases.as_deref() else {
-        selection.hovered = None;
+        motion.clear();
+        if selection.hovered.is_some() {
+            selection.hovered = None;
+        }
         return;
     };
 
     // Наведение: существо под курсором (не над UI) подсвечивается белым
     // контуром. Пересчёт только в наблюдателе — в игре выделения нет.
-    selection.hovered = if cursor_over_ui(window, &blockers) {
+    let over_ui = cursor_over_ui(window, &blockers);
+    let hovered = if over_ui {
         None
     } else {
         state
             .world
             .as_ref()
             .and_then(|world| entity_at(world, window, &cameras, atlases, &visuals))
+    };
+    if selection.hovered != hovered {
+        selection.hovered = hovered;
+    }
+    // Движение вычитываем всегда, но длину считаем только при зажатой СКМ.
+    let motion_delta: f32 = if mouse.pressed(MouseButton::Middle) {
+        motion.read().map(|event| event.delta.length()).sum()
+    } else {
+        motion.clear();
+        0.0
     };
 
     // Нажатие СКМ: существо — перетаскивание/инспектор существа,
@@ -197,7 +226,7 @@ pub(crate) fn editor_entity_drag(
     if mouse.just_pressed(MouseButton::Middle) {
         *dragged = None;
         *drag_distance = 0.0;
-        if cursor_over_ui(window, &blockers) {
+        if over_ui {
             return;
         }
         let Some(world) = state.world.as_ref() else {
@@ -207,7 +236,8 @@ pub(crate) fn editor_entity_drag(
             selection.selected = None;
             return;
         };
-        if let Some(id) = entity_at(world, window, &cameras, atlases, &visuals) {
+        // hovered уже посчитан выше в этом же кадре — повторный пикинг не нужен.
+        if let Some(id) = hovered {
             // Существо: клик/СМК-перетаскивание; окно инспектора открывается
             // на отпускании без движения, инспектор постройки не закрываем.
             *dragged = Some(id);
@@ -226,7 +256,7 @@ pub(crate) fn editor_entity_drag(
     }
     // Дрожание руки при клике не должно открывать инспектор вместо
     // перетаскивания: порог тот же, что у удаления ПКМ.
-    if mouse.pressed(MouseButton::Middle) {
+    if mouse.pressed(MouseButton::Middle) && *drag_distance <= CLICK_DRAG_THRESHOLD {
         *drag_distance += motion_delta;
     }
 
@@ -251,7 +281,7 @@ pub(crate) fn editor_entity_drag(
     // Перенос начинается только когда зажатие переросло клик, во избежание "телепортации" сущности на позицию курсора.
     if *drag_distance > CLICK_DRAG_THRESHOLD
         && mouse.pressed(MouseButton::Middle)
-        && !cursor_over_ui(window, &blockers)
+        && !over_ui
         && let Some(world) = state.world.as_ref()
         && let Some(point) = cursor_world_pos(window, &cameras, world)
     {

@@ -167,6 +167,7 @@ impl WindowModeSetting {
 /// ESC и F11 — системные (меню/назад и режим окна), не перебиндиваются.
 /// F1 (режим игрока) — тоже системная, по решению автора проекта.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(usize)]
 pub enum ControlAction {
     /// Пауза симуляции (по умолчанию Space).
     Pause,
@@ -255,36 +256,45 @@ impl ControlAction {
     }
 }
 
-/// Привязки клавиш. Хранятся строками: у `KeyCode` в нашей сборке bevy
-/// нет serde, а строки в settings.json читаются глазами прямо в файле.
+/// Формат привязок клавиш в settings.json.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
-pub struct Controls {
+struct StoredControls {
     #[serde(default = "d_key_pause")]
-    pub pause: String,
+    pause: String,
     #[serde(default = "d_key_tech")]
-    pub tech_menu: String,
+    tech_menu: String,
     #[serde(default = "d_key_social")]
-    pub social_menu: String,
+    social_menu: String,
     #[serde(default = "d_key_creative")]
-    pub creative_menu: String,
+    creative_menu: String,
     #[serde(default = "d_key_inventory")]
-    pub inventory: String,
+    inventory: String,
     #[serde(default = "d_key_editor_back")]
-    pub editor_back: String,
+    editor_back: String,
     #[serde(default = "d_key_construction")]
-    pub construction: String,
+    construction: String,
     #[serde(default = "d_key_move_up")]
-    pub move_up: String,
+    move_up: String,
     #[serde(default = "d_key_move_down")]
-    pub move_down: String,
+    move_down: String,
     #[serde(default = "d_key_move_left")]
-    pub move_left: String,
+    move_left: String,
     #[serde(default = "d_key_move_right")]
-    pub move_right: String,
+    move_right: String,
     #[serde(default = "d_key_drop_item")]
-    pub drop_item: String,
+    drop_item: String,
     #[serde(default = "d_key_throw_item")]
-    pub throw_item: String,
+    throw_item: String,
+}
+
+const ACTION_COUNT: usize = 13;
+
+/// Рабочее представление привязок клавиш. Внешний формат остаётся строковым
+/// для совместимости с settings.json.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(from = "StoredControls", into = "StoredControls")]
+pub struct Controls {
+    keys: [KeyCode; ACTION_COUNT],
 }
 
 fn d_key_pause() -> String {
@@ -330,61 +340,70 @@ fn d_key_throw_item() -> String {
 impl Default for Controls {
     fn default() -> Self {
         Self {
-            pause: d_key_pause(),
-            tech_menu: d_key_tech(),
-            social_menu: d_key_social(),
-            creative_menu: d_key_creative(),
-            inventory: d_key_inventory(),
-            editor_back: d_key_editor_back(),
-            construction: d_key_construction(),
-            move_up: d_key_move_up(),
-            move_down: d_key_move_down(),
-            move_left: d_key_move_left(),
-            move_right: d_key_move_right(),
-            drop_item: d_key_drop_item(),
-            throw_item: d_key_throw_item(),
+            keys: ControlAction::ALL.map(ControlAction::default_key),
         }
     }
 }
 
 impl Controls {
-    /// Клавиша действия с откатом на дефолт при битом имени:
-    /// повреждённый settings.json не должен отбирать управление.
+    /// Клавиша действия.
     pub fn key(&self, action: ControlAction) -> KeyCode {
-        let name = match action {
-            ControlAction::Pause => &self.pause,
-            ControlAction::TechMenu => &self.tech_menu,
-            ControlAction::SocialMenu => &self.social_menu,
-            ControlAction::CreativeMenu => &self.creative_menu,
-            ControlAction::Inventory => &self.inventory,
-            ControlAction::EditorBack => &self.editor_back,
-            ControlAction::ConstructionMenu => &self.construction,
-            ControlAction::MoveUp => &self.move_up,
-            ControlAction::MoveDown => &self.move_down,
-            ControlAction::MoveLeft => &self.move_left,
-            ControlAction::MoveRight => &self.move_right,
-            ControlAction::DropItem => &self.drop_item,
-            ControlAction::ThrowItem => &self.throw_item,
-        };
-        parse_keycode(name).unwrap_or_else(|| action.default_key())
+        self.keys[action as usize]
     }
     /// Назначает действию новую клавишу.
     pub fn set(&mut self, action: ControlAction, code: KeyCode) {
-        let name = keycode_name(code).to_string();
-        match action {
-            ControlAction::Pause => self.pause = name,
-            ControlAction::TechMenu => self.tech_menu = name,
-            ControlAction::SocialMenu => self.social_menu = name,
-            ControlAction::CreativeMenu => self.creative_menu = name,
-            ControlAction::Inventory => self.inventory = name,
-            ControlAction::EditorBack => self.editor_back = name,
-            ControlAction::ConstructionMenu => self.construction = name,
-            ControlAction::MoveUp => self.move_up = name,
-            ControlAction::MoveDown => self.move_down = name,
-            ControlAction::MoveLeft => self.move_left = name,
-            ControlAction::MoveRight => self.move_right = name,
-            ControlAction::DropItem => self.drop_item = name,
-            ControlAction::ThrowItem => self.throw_item = name,
+        self.keys[action as usize] = if BINDABLE_KEYS.iter().any(|(known, _)| *known == code) {
+            code
+        } else {
+            action.default_key()
+        };
+    }
+}
+
+impl From<StoredControls> for Controls {
+    fn from(raw: StoredControls) -> Self {
+        let mut controls = Self::default();
+        let bindings = [
+            (ControlAction::Pause, raw.pause),
+            (ControlAction::TechMenu, raw.tech_menu),
+            (ControlAction::SocialMenu, raw.social_menu),
+            (ControlAction::CreativeMenu, raw.creative_menu),
+            (ControlAction::Inventory, raw.inventory),
+            (ControlAction::EditorBack, raw.editor_back),
+            (ControlAction::ConstructionMenu, raw.construction),
+            (ControlAction::ThrowItem, raw.throw_item),
+            (ControlAction::MoveUp, raw.move_up),
+            (ControlAction::MoveDown, raw.move_down),
+            (ControlAction::MoveLeft, raw.move_left),
+            (ControlAction::MoveRight, raw.move_right),
+            (ControlAction::DropItem, raw.drop_item),
+        ];
+        for (action, name) in bindings {
+            if let Some(code) = parse_keycode(&name) {
+                controls.set(action, code);
+            }
+        }
+        controls
+    }
+}
+
+impl From<Controls> for StoredControls {
+    fn from(controls: Controls) -> Self {
+        let name = |action| keycode_name(controls.key(action)).to_owned();
+        Self {
+            pause: name(ControlAction::Pause),
+            tech_menu: name(ControlAction::TechMenu),
+            social_menu: name(ControlAction::SocialMenu),
+            creative_menu: name(ControlAction::CreativeMenu),
+            inventory: name(ControlAction::Inventory),
+            editor_back: name(ControlAction::EditorBack),
+            construction: name(ControlAction::ConstructionMenu),
+            move_up: name(ControlAction::MoveUp),
+            move_down: name(ControlAction::MoveDown),
+            move_left: name(ControlAction::MoveLeft),
+            move_right: name(ControlAction::MoveRight),
+            drop_item: name(ControlAction::DropItem),
+            throw_item: name(ControlAction::ThrowItem),
         }
     }
 }
@@ -503,13 +522,16 @@ pub fn parse_keycode(name: &str) -> Option<KeyCode> {
     {
         return Some(*code);
     }
-    match name.to_ascii_lowercase().as_str() {
-        "arrowup" => Some(KeyCode::ArrowUp),
-        "arrowdown" => Some(KeyCode::ArrowDown),
-        "arrowleft" => Some(KeyCode::ArrowLeft),
-        "arrowright" => Some(KeyCode::ArrowRight),
-        _ => None,
-    }
+    const ARROW_ALIASES: &[(KeyCode, &str); 4] = &[
+        (KeyCode::ArrowUp, "ArrowUp"),
+        (KeyCode::ArrowDown, "ArrowDown"),
+        (KeyCode::ArrowLeft, "ArrowLeft"),
+        (KeyCode::ArrowRight, "ArrowRight"),
+    ];
+    ARROW_ALIASES
+        .iter()
+        .find(|(_, known)| known.eq_ignore_ascii_case(name))
+        .map(|&(code, _)| code)
 }
 
 fn default_volume() -> f32 {
@@ -631,11 +653,6 @@ impl Settings {
         self.volume_effect = clamp01(self.volume_effect, default_effect());
         self.volume_creature = clamp01(self.volume_creature, default_creature());
         self.volume_ui = clamp01(self.volume_ui, default_ui());
-        // Битые имена клавиш откатываются по одной, остальное живёт.
-        for action in ControlAction::ALL {
-            let key = self.controls.key(action);
-            self.controls.set(action, key);
-        }
     }
 
     /// Итоговая громкость шины: общая * частная.
@@ -671,3 +688,43 @@ fn clamp01(value: f32, fallback: f32) -> f32 {
 }
 
 // Старый settings.json без новых полей должен грузиться: у всех добавленных полей есть serde-дефолт.
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn control_action_indices_match_all_order() {
+        for (index, action) in ControlAction::ALL.into_iter().enumerate() {
+            assert_eq!(action as usize, index);
+        }
+    }
+    #[test]
+    fn controls_roundtrip() {
+        let mut controls = Controls::default();
+        controls.set(ControlAction::MoveUp, KeyCode::ArrowUp);
+
+        let json = serde_json::to_string(&controls).unwrap();
+        let loaded: Controls = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(controls, loaded);
+    }
+    #[test]
+    fn invalid_stored_control_falls_back_to_default() {
+        let mut json = serde_json::to_value(Controls::default()).unwrap();
+        json["move_up"] = serde_json::Value::String("not a key".to_string());
+
+        let controls: Controls = serde_json::from_value(json).unwrap();
+        assert_eq!(
+            controls.key(ControlAction::MoveUp),
+            ControlAction::MoveUp.default_key()
+        );
+    }
+    #[test]
+    fn arrow_aliases_parse_without_heap_allocating() {
+        assert_eq!(parse_keycode("ArrowUp"), Some(KeyCode::ArrowUp));
+        assert_eq!(parse_keycode("arrowdown"), Some(KeyCode::ArrowDown));
+        assert_eq!(parse_keycode("ARROWLEFT"), Some(KeyCode::ArrowLeft));
+        assert_eq!(parse_keycode("arrowright"), Some(KeyCode::ArrowRight));
+    }
+}

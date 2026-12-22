@@ -48,3 +48,41 @@ fn same_params_do_not_restart_generation() {
     assert!(!state.generating);
     assert!(generation.requested.is_none());
 }
+
+#[test]
+fn repeated_requests_replace_pending_params() {
+    let mut state = GameState::default();
+    let mut generation = WorldGeneration::default();
+
+    request_world(
+        &mut state,
+        &mut generation,
+        WorldSize::new(256),
+        1,
+        10,
+    );
+    request_world(
+        &mut state,
+        &mut generation,
+        WorldSize::new(512),
+        2,
+        20,
+    );
+    request_world(
+        &mut state,
+        &mut generation,
+        WorldSize::new(1024),
+        3,
+        30,
+    );
+
+    assert_eq!(
+        generation.pending.map(|pending| pending.params),
+        Some(crate::app::generation::GenerationParams {
+            size: WorldSize::new(1024),
+            seed: 3,
+        })
+    );
+    assert_eq!(generation.requested.map(|params| params.seed), Some(3));
+    generation.cancel();
+}

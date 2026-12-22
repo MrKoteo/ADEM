@@ -495,7 +495,7 @@ fn menu_click_sound(
     }
     play_menu_sound(
         &mut commands,
-        sounds.click.clone(),
+        &sounds.click,
         &mut gate,
         &time,
         &settings,
@@ -535,7 +535,7 @@ fn menu_select_sound(
     }
     play_menu_sound(
         &mut commands,
-        sounds.select.clone(),
+        &sounds.select,
         &mut gate,
         &time,
         &settings,

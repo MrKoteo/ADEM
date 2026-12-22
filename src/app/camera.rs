@@ -52,14 +52,54 @@ impl CameraTarget {
         self.following_player = false;
     }
 
-    fn camera_transform(&self, distance: f32) -> Transform {
-        let horizontal = CAMERA_PITCH.cos();
-        let offset = Vec3::new(
-            CAMERA_YAW.cos() * horizontal,
-            CAMERA_YAW.sin() * horizontal,
-            CAMERA_PITCH.sin(),
-        ) * distance;
-        Transform::from_translation(self.target + offset).looking_at(self.target, Vec3::Z)
+    fn stop_following(&mut self) {
+        self.following_player = false;
+        self.height_velocity = 0.0;
+    }
+
+    fn camera_transform(
+        &self,
+        distance: f32,
+        orientation: &CameraOrientation,
+    ) -> Transform {
+        Transform {
+            translation: self.target + orientation.direction * distance,
+            rotation: orientation.rotation,
+            ..default()
+        }
+    }
+}
+
+#[derive(Resource)]
+pub(crate) struct CameraOrientation {
+    direction: Vec3,
+    rotation: Quat,
+    /// Горизонтальные оси камеры на плоскости земли (для панорамирования).
+    ground_right: Vec3,
+    ground_up: Vec3,
+}
+
+impl Default for CameraOrientation {
+    fn default() -> Self {
+        let (sin_yaw, cos_yaw) = CAMERA_YAW.sin_cos();
+        let (sin_pitch, cos_pitch) = CAMERA_PITCH.sin_cos();
+        let direction = Vec3::new(
+            cos_yaw * cos_pitch,
+            sin_yaw * cos_pitch,
+            sin_pitch,
+        );
+        let rotation = Transform::from_translation(direction)
+            .looking_at(Vec3::ZERO, Vec3::Z)
+            .rotation;
+        let ground_right = (rotation * Vec3::X).with_z(0.0).normalize_or_zero();
+        let ground_up = (rotation * Vec3::Y).with_z(0.0).normalize_or_zero();
+
+        Self {
+            direction,
+            rotation,
+            ground_right,
+            ground_up,
+        }
     }
 }
 
@@ -74,6 +114,7 @@ pub struct CameraPlugin;
 impl Plugin for CameraPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(CameraTarget::new(256))
+            .init_resource::<CameraOrientation>()
             .add_systems(Startup, spawn_camera)
             .add_systems(
                 Update,
@@ -100,10 +141,11 @@ fn spawn_camera(
     mut commands: Commands,
     state: Res<GameState>,
     mut camera_target: ResMut<CameraTarget>,
+    orientation: Res<CameraOrientation>,
 ) {
     *camera_target = CameraTarget::new(state.world_size.tiles());
     let distance = state.world_size.tiles() as f32 * WORLD_TILE_SIZE * 2.0;
-    let transform = camera_target.camera_transform(distance);
+    let transform = camera_target.camera_transform(distance, &orientation);
     let far = distance * 3.0;
     let projection = OrthographicProjection {
         scale: DEFAULT_SCALE, near: 0.1, far,
@@ -157,27 +199,29 @@ fn zoom_system(
     inventory: Res<InventoryUi>,
     station: Res<StationUi>,
 ) {
-    // Колесо читается всегда, чтобы необработанное событие не догоняло
-    // зум на следующем кадре, когда модификатор уже нажат.
+    if wheel.is_empty() {
+        return;
+    }
+    if modal_menu_open(&state) || inventory.open || station.open
+        || (state.mode == GameMode::Player && !zoom_modifier_pressed(&keys))
+    {
+        wheel.clear();
+        return;
+    }
     let delta: f32 = wheel.read().map(|event| event.y).sum();
-    if modal_menu_open(&state) {
-        return;
-    }
-    // Пока открыто окно инвентаря или станции, Shift/Ctrl принадлежат GUI.
-    if inventory.open || station.open {
-        return;
-    }
-    // В режиме игрока колесо без модификатора листает слоты хотбара
-    // (`hotbar::handle_hotbar_wheel`); зум — только с Shift/Ctrl.
-    if state.mode == GameMode::Player && !zoom_modifier_pressed(&keys) {
-        return;
-    }
     if delta.abs() < f32::EPSILON {
         return;
     }
     for mut projection in &mut query {
+        let Projection::Orthographic(ortho) = &*projection else {
+            continue;
+        };
+        let next_scale = (ortho.scale * (1.0 - delta * ZOOM_STEP)).clamp(ZOOM_MIN, ZOOM_MAX);
+        if next_scale == ortho.scale {
+            continue;
+        }
         if let Projection::Orthographic(ortho) = &mut *projection {
-            ortho.scale = (ortho.scale * (1.0 - delta * ZOOM_STEP)).clamp(ZOOM_MIN, ZOOM_MAX);
+            ortho.scale = next_scale;
         }
     }
 }
@@ -190,7 +234,8 @@ fn editor_move_system(
     capture: Res<BindingCapture>,
     focus: Res<InputFocus>,
     text_inputs: Query<(), With<TextInput>>,
-    cameras: Query<(&Camera, &Transform, &Projection), With<WorldCamera>>,
+    cameras: Query<(&Camera, &Projection), With<WorldCamera>>,
+    orientation: Res<CameraOrientation>,
     mut camera_target: ResMut<CameraTarget>,
 ) {
     if state.mode != GameMode::Observer || modal_menu_open(&state) {
@@ -203,10 +248,9 @@ fn editor_move_system(
     if dx == 0.0 && dy == 0.0 {
         return;
     }
-    let Ok((camera, transform, projection)) = cameras.single() else {
+    let Ok((camera, projection)) = cameras.single() else {
         return;
     };
-    let (right, up) = camera_ground_axes(transform);
     let scale = match projection {
         Projection::Orthographic(ortho) => ortho.scale,
         _ => DEFAULT_SCALE,
@@ -218,35 +262,35 @@ fn editor_move_system(
     if viewport_height <= 0.0 {
         return;
     }
-    camera_target.target +=
-        (right * dx + up * dy) * (CAMERA_SPEED_SCREEN_FRACTION * viewport_height * time.delta_secs());
+    camera_target.target += (orientation.ground_right * dx + orientation.ground_up * dy)
+        * (CAMERA_SPEED_SCREEN_FRACTION * viewport_height * time.delta_secs());
 }
 
 fn pan_system(
     mut motion: MessageReader<MouseMotion>,
     buttons: Res<ButtonInput<MouseButton>>,
     state: Res<GameState>,
-    cameras: Query<(&Transform, &Projection), With<WorldCamera>>,
+    cameras: Query<&Projection, With<WorldCamera>>,
+    orientation: Res<CameraOrientation>,
     mut camera_target: ResMut<CameraTarget>,
 ) {
-    if modal_menu_open(&state) || state.mode == GameMode::Player || !buttons.pressed(MouseButton::Right)
-    {
-        for _ in motion.read() {}
+    if modal_menu_open(&state) || state.mode == GameMode::Player || !buttons.pressed(MouseButton::Right) {
+        motion.clear();
         return;
     }
     let delta: Vec2 = motion.read().map(|event| event.delta).sum();
     if delta == Vec2::ZERO {
         return;
     }
-    let Ok((transform, projection)) = cameras.single() else {
+    let Ok(projection) = cameras.single() else {
         return;
     };
     let scale = match projection {
         Projection::Orthographic(ortho) => ortho.scale,
         _ => 1.0,
     };
-    let (right, up) = camera_ground_axes(transform);
-    camera_target.target += right * (-delta.x * scale) + up * (delta.y * scale);
+    camera_target.target += orientation.ground_right * (-delta.x * scale)
+        + orientation.ground_up * (delta.y * scale);
 }
 
 /// Один раз центрирует камеру на мире после перегенерации/загрузки:
@@ -279,6 +323,7 @@ fn center_camera_key(
     mut camera_target: ResMut<CameraTarget>,
 ) {
     if !keys.just_pressed(KeyCode::KeyL)
+        || state.mode != GameMode::Observer
         || capture.0.is_some()
         || text_input_focused(&focus, &text_inputs)
         || modal_menu_open(&state)
@@ -301,22 +346,21 @@ fn center_height(state: &GameState) -> f32 {
         .unwrap_or(0.0)
 }
 
-fn follow_player(    state: Res<GameState>,
+fn follow_player(
+    state: Res<GameState>,
     acc: Res<TickAccumulator>,
     time: Res<Time>,
     mut camera_target: ResMut<CameraTarget>,
 ) {
-    let Some(entity) = state
-        .controlled_entity()
-        .filter(|_| state.mode == GameMode::Player)
-    else {
-        camera_target.following_player = false;
-        camera_target.height_velocity = 0.0;
-        return;
+    let target = if state.mode == GameMode::Player {
+        state.world.as_ref().zip(state.controlled_entity())
+    } else {
+        None
     };
-    let Some(world) = state.world.as_ref() else {
-        camera_target.following_player = false;
-        camera_target.height_velocity = 0.0;
+    let Some((world, entity)) = target else {
+        if camera_target.following_player || camera_target.height_velocity != 0.0 {
+            camera_target.stop_following();
+        }
         return;
     };
     let player_position = world_position(world, {
@@ -327,6 +371,9 @@ fn follow_player(    state: Res<GameState>,
         camera_target.target = player_position;
         camera_target.height_velocity = 0.0;
         camera_target.following_player = true;
+        return;
+    }
+    if camera_target.target == player_position && camera_target.height_velocity == 0.0 {
         return;
     }
 
@@ -348,6 +395,9 @@ fn critically_damped_step(
     delta_secs: f32,
     omega: f32,
 ) -> (f32, f32) {
+    if position == target && velocity == 0.0 {
+        return (target, 0.0);
+    }
     let delta_secs = delta_secs.max(0.0);
     let offset = position - target;
     let decay = (-omega * delta_secs).exp();
@@ -371,6 +421,7 @@ fn critically_damped_step(
 pub(crate) fn update_camera_transforms(
     state: Res<GameState>,
     camera_target: Res<CameraTarget>,
+    orientation: Res<CameraOrientation>,
     mut world_camera: Query<
         (&mut Transform, &mut Projection),
         (With<WorldCamera>, Without<OverlayCamera>),
@@ -381,12 +432,12 @@ pub(crate) fn update_camera_transforms(
     >,
 ) {
     let distance = state.world_size.tiles() as f32 * WORLD_TILE_SIZE * 2.0;
-    let transform = camera_target.camera_transform(distance);
+    let transform = camera_target.camera_transform(distance, &orientation);
     let Ok((mut world_transform, mut world_projection)) = world_camera.single_mut() else {
         return;
     };
-    *world_transform = transform;
-    let Projection::Orthographic(world_ortho) = &mut *world_projection else {
+    world_transform.set_if_neq(transform);
+    let Projection::Orthographic(world_ortho) = &*world_projection else {
         return;
     };
     // Дальняя плоскость должна следовать за размером мира: far, назначенный
@@ -395,20 +446,19 @@ pub(crate) fn update_camera_transforms(
     // depth-буфера не страдает: для ортопроекции она равномерна и даже на
     // мире 16384² составляет ~0.1 юнита.
     let want_far = distance * 3.0;
-    if (world_ortho.far - want_far).abs() > f32::EPSILON {
+    if (world_ortho.far - want_far).abs() > f32::EPSILON
+        && let Projection::Orthographic(world_ortho) = &mut *world_projection
+    {
         world_ortho.far = want_far;
     }
+    let world_projection_changed = world_projection.is_changed();
     let Ok((mut overlay_transform, mut overlay_projection)) = overlay_camera.single_mut() else {
         return;
     };
-    *overlay_transform = transform;
-    *overlay_projection = world_projection.clone();
-}
-
-fn camera_ground_axes(transform: &Transform) -> (Vec3, Vec3) {
-    let right = (transform.rotation * Vec3::X).with_z(0.0).normalize_or_zero();
-    let up = (transform.rotation * Vec3::Y).with_z(0.0).normalize_or_zero();
-    (right, up)
+    overlay_transform.set_if_neq(transform);
+    if world_projection_changed || overlay_projection.is_added() {
+        *overlay_projection = world_projection.clone();
+    }
 }
 
 #[cfg(test)]

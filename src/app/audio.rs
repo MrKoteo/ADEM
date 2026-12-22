@@ -59,7 +59,7 @@ const BIOME_MIN_DEN: u32 = 5;
 const BIOME_SAMPLE_INTERVAL: f32 = 0.25;
 /// Сколько новый трек должен продержаться, прежде чем переключиться:
 /// защита от дребезга на границе биомов.
-const SWITCH_DEBOUNCE_SECS: f32 = 1.0;
+const SWITCH_DEBOUNCE_SECS: f64 = 1.0;
 /// Длительность кроссфейда между треками, секунд.
 const CROSSFADE_SECS: f32 = 1.5;
 
@@ -89,7 +89,7 @@ pub struct AmbientController {
     fading: Option<AmbientVoice>,
     /// Кандидат на смену и время (elapsed, сек), когда он появился.
     candidate: Option<AmbientTrack>,
-    candidate_since: f32,
+    candidate_since: f64,
     /// Таймер пробы биома: 5×5 тайлов не сканируем каждый кадр.
     sample_timer: Timer,
 }
@@ -132,8 +132,9 @@ pub fn ambient_system(
     camera: Res<CameraTarget>,
     mut ambient: ResMut<AmbientController>,
     mut sinks: Query<&mut AudioSink>,
+    mut last_amplitude: Local<Option<f32>>,
 ) {
-    let now = time.elapsed_secs();
+    let now = time.elapsed_secs_f64();
 
     if ambient.sample_timer.tick(time.delta()).just_finished() {
         let target = state.world.as_ref().and_then(|world| {
@@ -179,7 +180,9 @@ pub fn ambient_system(
 
     // Громкость пишем только когда она меняется: после спавна, во время
     // кроссфейда или при сдвиге ползунка.
-    if settings.is_changed() {
+    let amplitude = settings.amplitude_for(SoundBus::Ambient);
+    if *last_amplitude != Some(amplitude) {
+        *last_amplitude = Some(amplitude);
         if let Some(active) = ambient.active.as_mut() {
             active.volume_dirty = true;
         }
@@ -187,7 +190,7 @@ pub fn ambient_system(
             fading.volume_dirty = true;
         }
     }
-    let base = volume_for(&settings, SoundBus::Ambient);
+    let base = Volume::Linear(amplitude);
     if let Some(active) = ambient.active.as_mut() {
         apply_voice_volume(active, &mut sinks, base);
     }
@@ -207,12 +210,9 @@ fn switch_ambient(
     if let Some(old_fading) = ambient.fading.take() {
         commands.entity(old_fading.entity).despawn();
     }
-    if let Some(active) = ambient.active.take() {
-        ambient.fading = Some(AmbientVoice {
-            gain: active.gain,
-            volume_dirty: true,
-            ..active
-        });
+    if let Some(mut active) = ambient.active.take() {
+        active.volume_dirty = true;
+        ambient.fading = Some(active);
     }
     let Some(track) = target else {
         return;
@@ -276,8 +276,9 @@ pub(crate) fn sample_biome(world: &World, center: TilePos) -> Option<AmbientBiom
 }
 
 /// Правило биома по счётчикам пробы: побеждает только заметно
-/// преобладающий биом (не меньше 2/5 тайлов). Ничья и размытая граница —
-/// `None`, тогда звук держится прежним (или молчит).
+/// преобладающий биом (не меньше 2/5 тайлов).
+/// Ничья и недостаточная доля биома возвращают `None`.
+/// После debounce контроллер плавно переходит к тишине.
 pub(crate) fn classify_biome(
     mountains: u32,
     forest: u32,
@@ -304,15 +305,30 @@ pub(crate) fn classify_biome(
 pub fn apply_volumes(
     settings: Res<Settings>,
     mut sinks: Query<(&mut AudioSink, &Bus), With<AudioPlayer>>,
+    mut previous: Local<Option<[f32; 3]>>,
 ) {
     if !settings.is_changed() {
         return;
     }
+    let volumes = [
+        settings.amplitude_for(SoundBus::Effect),
+        settings.amplitude_for(SoundBus::Creature),
+        settings.amplitude_for(SoundBus::Ui),
+    ];
+    let old = *previous;
+    if old == Some(volumes) { return; }
+    *previous = Some(volumes);
     for (mut sink, bus) in &mut sinks {
-        if bus.0 == SoundBus::Ambient {
+        let index = match bus.0 {
+            SoundBus::Effect => 0,
+            SoundBus::Creature => 1,
+            SoundBus::Ui => 2,
+            SoundBus::Ambient => continue,
+        };
+        if old.is_some_and(|old| old[index] == volumes[index]) {
             continue;
         }
-        sink.set_volume(volume_for(&settings, bus.0));
+        sink.set_volume(Volume::Linear(volumes[index]));
     }
 }
 
@@ -355,12 +371,12 @@ pub fn load_ui_sounds(mut commands: Commands, asset_server: Res<AssetServer>) {
 /// кулдаун по длине типового сэмпла даёт тот же эффект.
 #[derive(Resource, Debug, Clone, Default)]
 pub struct SoundGate {
-    menu_ready_at: f32,
+    menu_ready_at: f64,
 }
 
 /// Кулдаун меню: частые события (тяга слайдера, ховер) режутся,
 /// редкие клики проходят всегда (кулдаун короче интервала кликов).
-pub const MENU_SOUND_COOLDOWN: f32 = 0.075;
+pub const MENU_SOUND_COOLDOWN: f64 = 0.075;
 
 /// Короткий звук интерфейса без гейта (клик по кнопке).
 pub fn play_ui_sound(
@@ -381,17 +397,21 @@ pub fn play_ui_sound(
 /// Звук меню с гейтом: вернул true — сыграло, false — заблокировано.
 pub fn play_menu_sound(
     commands: &mut Commands,
-    handle: Handle<AudioSource>,
+    handle: &Handle<AudioSource>,
     gate: &mut SoundGate,
     time: &Time,
     settings: &Settings,
 ) -> bool {
-    let now = time.elapsed_secs();
+    let now = time.elapsed_secs_f64();
     if now < gate.menu_ready_at {
         return false;
     }
     gate.menu_ready_at = now + MENU_SOUND_COOLDOWN;
-    play_ui_sound(commands, handle, settings);
+    play_ui_sound(
+        commands,
+        handle.clone(),
+        settings,
+    );
     true
 }
 
@@ -409,13 +429,9 @@ pub fn hover_just_entered(
     hovered_now: &[Entity],
     prev_hovered: &mut std::collections::HashSet<Entity>,
 ) -> bool {
-    let mut entered = false;
-    for e in hovered_now {
-        if !prev_hovered.contains(e) {
-            entered = true;
-            break;
-        }
-    }
+    let entered = hovered_now
+        .iter()
+        .any(|entity| !prev_hovered.contains(entity));
     prev_hovered.clear();
     prev_hovered.extend(hovered_now.iter().copied());
     entered

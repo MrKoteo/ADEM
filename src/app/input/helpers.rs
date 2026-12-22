@@ -71,31 +71,46 @@ pub(crate) fn entity_at(
     let Ok((camera, camera_transform)) = cameras.single() else {
         return None;
     };
-    // Курсор в тайловых координатах.
-    let cursor_px = cursor_world_pos(window, cameras, world)?;
-    let cursor_tiles = crate::simulation::world::WorldPos {
-        x: cursor_px.x / TILE_SIZE,
-        y: cursor_px.y / TILE_SIZE,
-    };
     let camera_global = GlobalTransform::from(*camera_transform);
     let camera_up = camera_transform.rotation * Vec3::Y;
     let camera_right = camera_transform.rotation * Vec3::X;
+    // Курсор в тайловых координатах: точка пересечения луча с рельефом.
+    let anchor = ground_position_from_viewport(camera, &camera_global, cursor, world)?;
+    let cursor_tiles = crate::simulation::world::WorldPos {
+        x: anchor.x / WORLD_TILE_SIZE,
+        y: anchor.y / WORLD_TILE_SIZE,
+    };
+    // Камера ортографическая, поэтому перевод мира в экран аффинный:
+    // экранный базис считается один раз, а не тремя проекциями на существо.
+    let anchor_screen = camera.world_to_viewport(&camera_global, anchor).ok()?;
+    let screen_right = camera
+        .world_to_viewport(&camera_global, anchor + camera_right)
+        .ok()?
+        - anchor_screen;
+    let screen_up = camera
+        .world_to_viewport(&camera_global, anchor + camera_up)
+        .ok()?
+        - anchor_screen;
+    let right_per_world = screen_right.length();
+    let up_per_world = screen_up.length();
+    let radius_sq = ENTITY_PICK_RADIUS_TILES * ENTITY_PICK_RADIUS_TILES;
     let mut nearest: Option<(u64, f32)> = None;
 
-    for entity in world.entities.iter() {
+    world.for_each_render_entity_near(cursor_tiles, ENTITY_PICK_RADIUS_TILES, |entity| {
+        // Радиус выделения: только существа рядом с курсором. Проверка
+        // дешевле обращения к шалашам, поэтому идёт первой.
+        if entity.pos.dist_squared(cursor_tiles) > radius_sq {
+            return;
+        }
         // Существо в шалаше визуально скрыто — курсором не выделяется.
         if entity.is_inside_hut(world) {
-            continue;
-        }
-        // Радиус выделения: только существа рядом с курсором.
-        if entity.pos.dist_squared(cursor_tiles) > ENTITY_PICK_RADIUS_TILES * ENTITY_PICK_RADIUS_TILES {
-            continue;
+            return;
         }
         // Границы ещё не отсканированы (текстура не догрузилась) — существо
         // пропускается до ближайшего кадра: спрайт к этому моменту тоже
         // ещё не отрисован.
         let Some(bounds) = visuals.bounds(atlases.entity(entity)) else {
-            continue;
+            return;
         };
         let size = entity_sprite_size(entity.kind);
         let half_width = size.x * (bounds.right - bounds.left) * 0.5;
@@ -113,27 +128,23 @@ pub(crate) fn entity_at(
         let center = ground
             + camera_right * (flip * size.x * (alpha_center_x - 0.5))
             + camera_up * (size.y * (bounds.bottom - alpha_center_y));
-        let Ok(center_screen) = camera.world_to_viewport(&camera_global, center) else {
-            continue;
-        };
-        let Ok(right_screen) = camera.world_to_viewport(&camera_global, center + camera_right * half_width)
-        else {
-            continue;
-        };
-        let Ok(up_screen) = camera.world_to_viewport(&camera_global, center + camera_up * half_height)
-        else {
-            continue;
-        };
-        let screen_half_width = (right_screen - center_screen).length();
-        let screen_half_height = (up_screen - center_screen).length();
+        let relative = center - anchor;
+        let center_screen = anchor_screen
+            + screen_right * relative.dot(camera_right)
+            + screen_up * relative.dot(camera_up);
+        let screen_half_width = right_per_world * half_width;
+        let screen_half_height = up_per_world * half_height;
         let delta = cursor - center_screen;
         if delta.x.abs() > screen_half_width || delta.y.abs() > screen_half_height {
-            continue;
+            return;
         }
         let distance = delta.length_squared();
-        if nearest.is_none_or(|(_, best)| distance < best) {
+        let better = nearest.is_none_or(|(best_id, best)| {
+            distance < best || (distance == best && entity.id < best_id)
+        });
+        if better {
             nearest = Some((entity.id, distance));
         }
-    }
+    });
     nearest.map(|(id, _)| id)
 }

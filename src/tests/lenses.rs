@@ -37,9 +37,9 @@ fn dirty_building_chunks_are_deduplicated() {
         ],
     );
     assert_ne!(mask[0] & 0x80, 0, "чанк (0,0) отмечен");
-    assert_ne!(mask[1 * side + 1] & 0x80, 0, "чанк (1,1) отмечен");
+    assert_ne!(mask[side + 1] & 0x80, 0, "чанк (1,1) отмечен");
     for (index, bits) in mask.iter().enumerate() {
-        if index == 0 || index == 1 * side + 1 {
+        if index == 0 || index == side + 1 {
             continue;
         }
         assert_eq!(*bits, 0, "лишний изменённый чанк {index}");

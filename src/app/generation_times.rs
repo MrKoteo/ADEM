@@ -36,9 +36,8 @@ struct Sample {
 #[derive(Resource, Default)]
 pub struct GenerationTimes {
     samples: Vec<Sample>,
-    /// Куда писать при выходе; пусто у таблицы, созданной не из файла
-    /// (тесты, `Default`).
     path: PathBuf,
+    dirty: bool,
 }
 
 impl GenerationTimes {
@@ -52,9 +51,14 @@ impl GenerationTimes {
         let mut times = Self {
             samples: samples
                 .into_iter()
-                .filter(|sample| sample.side > 0 && sample.secs.is_finite() && sample.secs > 0.0)
+                .filter(|sample| {
+                    sample.side > 0
+                        && sample.secs.is_finite()
+                        && sample.secs > 0.0
+                })
                 .collect(),
             path: path.to_path_buf(),
+            dirty: false,
         };
         if times.samples.len() > MAX_SAMPLES {
             let drop = times.samples.len() - MAX_SAMPLES;
@@ -79,6 +83,7 @@ impl GenerationTimes {
             self.samples.remove(0);
         }
         self.samples.push(Sample { side, secs });
+        self.dirty = true;
     }
 
     /// Ожидаемое время генерации карты `side`, секунды. `None` — замеров
@@ -110,7 +115,7 @@ impl GenerationTimes {
 impl Drop for GenerationTimes {
     /// Запись на диск только при выходе: ресурс уничтожается вместе с App.
     fn drop(&mut self) {
-        if !self.path.as_os_str().is_empty() {
+        if self.dirty && !self.path.as_os_str().is_empty() {
             self.save(&self.path);
         }
     }

@@ -34,10 +34,29 @@ const SPEAR_THROW_HOLD_SECS: f32 = 0.5;
 /// в очередь команд).
 const INTERACT_REPEAT_SECS: f32 = 0.5;
 
-/// Состояние удержания ЛКМ в режиме игрока: время до следующей добычи.
+/// Состояние удержания кнопки в режиме игрока: время до следующей добычи.
 #[derive(Default)]
 pub(crate) struct HarvestHold {
     cooldown: f32,
+}
+
+impl HarvestHold {
+    fn reset(&mut self) {
+        self.cooldown = 0.0;
+    }
+    /// Запускает кулдаун после первого действия (нажатия).
+    fn start(&mut self) {
+        self.cooldown = INTERACT_REPEAT_SECS;
+    }
+    /// Тикает кулдаун; `true` — пора повторять действие.
+    fn ready_after(&mut self, delta_secs: f32) -> bool {
+        self.cooldown -= delta_secs;
+        if self.cooldown > 0.0 {
+            return false;
+        }
+        self.cooldown = INTERACT_REPEAT_SECS - (-self.cooldown).rem_euclid(INTERACT_REPEAT_SECS);
+        true
+    }
 }
 
 /// F1 — захват существа под курсором / отпускание.
@@ -124,12 +143,18 @@ pub(crate) fn player_move_input(
     focus: Res<InputFocus>,
     text_inputs: Query<(), With<TextInput>>,
 ) {
-    let dir = if text_input_focused(&focus, &text_inputs) || state.active_menu.is_some() {
+    let dir = if state.mode != GameMode::Player
+        || text_input_focused(&focus, &text_inputs)
+        || state.active_menu.is_some()
+    {
         (0.0, 0.0)
     } else {
         player_grid_dir(move_dir(&keys, &settings))
     };
-    input.dir = dir;
+    // Ресурс — состояние направления: пишем только при изменении.
+    if input.dir != dir {
+        input.dir = dir;
+    }
 }
 
 /// ЛКМ по карте.
@@ -165,14 +190,14 @@ pub(crate) fn world_click_input(
 ) {
     // Перетаскивание в окне инспектора не должно ставить тайлы и бить мир.
     if inspector.is_dragging() {
-        *hold = HarvestHold::default();
+        hold.reset();
         *drag = None;
         *spear_hold = None;
         return;
     }
     // Наблюдатель: инструменты «бога».
     if state.mode == GameMode::Observer {
-        *hold = HarvestHold::default();
+        hold.reset();
         if !mouse.pressed(MouseButton::Left) {
             *drag = None;
             return;
@@ -232,11 +257,11 @@ pub(crate) fn world_click_input(
     // внеочередную добычу по устаревшему кулдауну.
     if state.paused {
         *spear_hold = None;
-        *hold = HarvestHold::default();
+        hold.reset();
         return;
     }
     let Some(world) = state.world.as_ref() else {
-        *hold = HarvestHold::default();
+        hold.reset();
         return;
     };
     let Ok(window) = windows.single() else {
@@ -253,53 +278,62 @@ pub(crate) fn world_click_input(
     let attack_ready = p.mind.as_ref().map_or(u64::MAX, |m| m.attack_ready_tick);
     let held = p.mind.as_ref().and_then(|m| m.selected_item());
     let (actor_pos_x, actor_pos_y) = (p.pos.x, p.pos.y);
-    let Some(tile) = cursor_world_tile(window, &cameras, Some(world)) else {
-        return;
-    };
+    let pressed = mouse.pressed(MouseButton::Left);
+    let just_pressed = mouse.just_pressed(MouseButton::Left);
+    let just_released = mouse.just_released(MouseButton::Left);
+
     // Неразумное захваченное существо: ЛКМ — видовое действие по курсору
     // с автоповтором зажатия. Волк кусает (`PlayerBite`), кролик ест
     // траву (`PlayerGraze`). Ломать постройки и добывать они не умеют,
     // поэтому ветки ниже (ломание, лук, копьё, добыча) им недоступны.
     if !p.kind.is_sentient() {
+        if !pressed {
+            hold.reset();
+            return;
+        }
+        let Some(tile) = cursor_world_tile(window, &cameras, Some(world)) else {
+            return;
+        };
         let action = |tile: TilePos| match p.kind {
             EntityKind::Rabbit => Command::PlayerGraze { pos: tile },
             _ => Command::PlayerBite { pos: tile },
         };
-        if !mouse.pressed(MouseButton::Left) {
-            *hold = HarvestHold::default();
+        if just_pressed {
+            queue.0.push(action(tile));
+            hold.start();
             return;
         }
-        if mouse.just_pressed(MouseButton::Left) {
+        if hold.ready_after(time.delta_secs()) {
             queue.0.push(action(tile));
-            hold.cooldown = INTERACT_REPEAT_SECS;
-            return;
-        }
-        hold.cooldown -= time.delta_secs();
-        if hold.cooldown <= 0.0 {
-            queue.0.push(action(tile));
-            hold.cooldown =
-                INTERACT_REPEAT_SECS - (-hold.cooldown).rem_euclid(INTERACT_REPEAT_SECS);
         }
         return;
     }
-    let aim = cursor_world_pos(window, &cameras, world).unwrap_or_default();
-    let origin = Vec2::new(actor_pos_x * TILE_SIZE, actor_pos_y * TILE_SIZE);
 
     // Удочка: заброс — ПКМ (`player_pickup_input`). ЛКМ с удочкой ничего
     // не делает: не бьёт, не ломает постройки и не добывает, поэтому
     // ветка стоит до ломания построек и ударов.
     if held.and_then(|item| item.tool_class()) == Some(ToolClass::FishingRod) {
-        *hold = HarvestHold::default();
+        hold.reset();
         *spear_hold = None;
         return;
     }
+    // Без нажатия и отпускания ЛКМ в режиме игрока делать нечего.
+    if !pressed && !just_released {
+        hold.reset();
+        *spear_hold = None;
+        return;
+    }
+    let Some(tile) = cursor_world_tile(window, &cameras, Some(world)) else {
+        return;
+    };
+    let origin = Vec2::new(actor_pos_x * TILE_SIZE, actor_pos_y * TILE_SIZE);
 
     // Постройка под курсором — зажатие ЛКМ ломает её (любым предметом):
     // команда уходит каждый кадр зажатия, тики непрерывности и разрушение
     // считает симуляция. Обычная добыча и удары оружием на тайле постройки
     // недоступны — ЛКМ занята ломанием.
     if world.object_at(tile).is_some_and(|obj| obj.kind.is_building()) {
-        if mouse.pressed(MouseButton::Left) {
+        if pressed {
             queue.0.push(Command::PlayerBreakBuilding { pos: tile });
         }
         return;
@@ -309,8 +343,9 @@ pub(crate) fn world_click_input(
     // Эффект показывается только при реальном выстреле: на кулдауне
     // симуляция команду отклонит, и текстура лука не должна появляться.
     if held == Some(ItemKind::Bow) {
-        if mouse.just_pressed(MouseButton::Left) && clock.0.tick >= attack_ready {
+        if just_pressed && clock.0.tick >= attack_ready {
             queue.0.push(Command::PlayerShootBow { target: tile });
+            let aim = cursor_world_pos(window, &cameras, world).unwrap_or_default();
             fx.write(WeaponFx { kind: WeaponFxKind::Bow, origin, aim });
         }
         return;
@@ -319,15 +354,15 @@ pub(crate) fn world_click_input(
     // Копьё: короткое нажатие — укол (мимо существ — обычная добыча),
     // удержание дольше `SPEAR_THROW_HOLD_SECS` — бросок на отпускание.
     if held == Some(ItemKind::SpearPrimal) {
-        if mouse.just_pressed(MouseButton::Left) {
+        if just_pressed {
             *spear_hold = Some(0.0);
         }
         if let Some(secs) = spear_hold.as_mut()
-            && mouse.pressed(MouseButton::Left)
+            && pressed
         {
             *secs += time.delta_secs();
         }
-        if mouse.just_released(MouseButton::Left) && let Some(secs) = spear_hold.take() {
+        if just_released && let Some(secs) = spear_hold.take() {
             if secs < SPEAR_THROW_HOLD_SECS {
                 // Укол: анимация выпада только когда кулдаун прошлой атаки
                 // вышел (иначе симуляция удар отклонит, а текстура была бы
@@ -340,6 +375,7 @@ pub(crate) fn world_click_input(
                     .map(|stats| stats.cooldown_ticks)
                     .unwrap_or(10);
                 if clock.0.tick >= attack_ready && clock.0.tick >= *thrust_fx_ready_tick {
+                    let aim = cursor_world_pos(window, &cameras, world).unwrap_or_default();
                     fx.write(WeaponFx { kind: WeaponFxKind::Thrust, origin, aim });
                     *thrust_fx_ready_tick = clock.0.tick + spear_cooldown;
                 }
@@ -348,7 +384,7 @@ pub(crate) fn world_click_input(
                 queue.0.push(Command::PlayerThrowSpear { target: tile });
             }
         }
-        if !mouse.pressed(MouseButton::Left) {
+        if !pressed {
             *spear_hold = None;
         }
         return;
@@ -357,28 +393,26 @@ pub(crate) fn world_click_input(
     // Остальные предметы и рука: удар/добыча. Первое действие выполняется
     // сразу, последующие — строго с интервалом по реальному времени, даже
     // если курсор перемещается между тайлами.
-    if !mouse.pressed(MouseButton::Left) {
-        *hold = HarvestHold::default();
+    if !pressed {
+        hold.reset();
         return;
     }
-    if mouse.just_pressed(MouseButton::Left) {
+    if just_pressed {
         // След взмаха — только у лезвий (нож; меч появится позже): рука
         // и инструменты без анимации, бой при этом считается всегда.
         // Анимация только когда кулдаун прошлой атаки вышел — как у лука
         // и копья, чтобы визуал не убегал вперёд реального урона.
         if held == Some(ItemKind::KnifePrimal) && clock.0.tick >= attack_ready {
+            let aim = cursor_world_pos(window, &cameras, world).unwrap_or_default();
             fx.write(WeaponFx { kind: WeaponFxKind::Blade, origin, aim });
         }
         queue.0.push(Command::PlayerInteract { pos: tile });
-        hold.cooldown = INTERACT_REPEAT_SECS;
+        hold.start();
         return;
     }
 
-    hold.cooldown -= time.delta_secs();
-    if hold.cooldown <= 0.0 {
+    if hold.ready_after(time.delta_secs()) {
         queue.0.push(Command::PlayerInteract { pos: tile });
-        hold.cooldown =
-            INTERACT_REPEAT_SECS - (-hold.cooldown).rem_euclid(INTERACT_REPEAT_SECS);
     }
 }
 
@@ -452,9 +486,6 @@ pub(crate) fn player_throw_input(
     if !keys.just_pressed(settings.controls.key(ControlAction::ThrowItem)) {
         return;
     }
-    if state.controlled.is_none() || state.world.is_none() {
-        return;
-    }
     let Ok(window) = windows.single() else {
         return;
     };
@@ -465,12 +496,7 @@ pub(crate) fn player_throw_input(
         return;
     };
     // Shift/Ctrl + бросок — вылетает весь слот (до стака), без — один предмет.
-    let whole_slot = keys.any_pressed([
-        KeyCode::ShiftLeft,
-        KeyCode::ShiftRight,
-        KeyCode::ControlLeft,
-        KeyCode::ControlRight,
-    ]);
+    let whole_slot = crate::app::camera::zoom_modifier_pressed(&keys);
     if whole_slot
         && let Some(m) = state.controlled_mind()
     {
@@ -506,18 +532,23 @@ pub(crate) fn player_pickup_input(
     blockers: Query<(&ComputedNode, &UiGlobalTransform, &Visibility), With<BlocksWorldInput>>,
 ) {
     if state.mode != GameMode::Player || state.paused {
-        *hold = HarvestHold::default();
+        hold.reset();
         return;
     }
     if crate::ui::construction::ConstructionUi::building_selected(&construction) {
-        *hold = HarvestHold::default();
+        hold.reset();
+        return;
+    }
+    // Без зажатой ПКМ действий нет: не тратим кадр на окно, UI и луч.
+    if !mouse.pressed(MouseButton::Right) {
+        hold.reset();
         return;
     }
     let Ok(window) = windows.single() else {
         return;
     };
     if cursor_over_ui(window, &blockers) {
-        *hold = HarvestHold::default();
+        hold.reset();
         return;
     }
     // Еда в руке — ПКМ ест по нажатию (зажатие без повторов: кулдаун
@@ -526,12 +557,18 @@ pub(crate) fn player_pickup_input(
     // а не съедается: проверка как в `rmb_action`/`Player::sow`.
     let held_stack = state.controlled_mind().and_then(|m| m.selected_stack());
     let held = held_stack.map(|stack| stack.kind);
+    let just_pressed = mouse.just_pressed(MouseButton::Right);
+    let is_rod = held.is_some_and(|kind| kind.tool_class() == Some(ToolClass::FishingRod));
+    let is_seed = held_stack
+        .is_some_and(|stack| CropKind::from_seed_item(stack.kind, stack.tag).is_some());
+    // Удочке и семенам тайл нужен каждый кадр удержания; остальным — только в момент действия.
+    let tile = (is_rod || is_seed)
+        .then(|| cursor_world_tile(window, &cameras, state.world.as_ref()))
+        .flatten();
 
-    // Удочка: ПКМ — заброс, подсечка или сматывание. Клик не ест и не
-    // подбирает, поэтому ветка перехватывает ПКМ раньше еды и станций.
-    if held.is_some_and(|kind| kind.tool_class() == Some(ToolClass::FishingRod)) {
-        let target = cursor_world_tile(window, &cameras, state.world.as_ref());
-        let over_hut = match (state.controlled, target, state.world.as_ref()) {
+    // Удочка: ПКМ — заброс, подсечка или сматывание.
+    if is_rod {
+        let over_hut = match (state.controlled, tile, state.world.as_ref()) {
             (Some(actor), Some(tile), Some(world)) => {
                 world
                     .object_at(tile)
@@ -541,67 +578,60 @@ pub(crate) fn player_pickup_input(
             _ => false,
         };
         if !over_hut {
-            if mouse.just_pressed(MouseButton::Right) && let Some(target) = target {
+            if just_pressed && let Some(target) = tile {
                 queue.0.push(Command::PlayerUseRod { target });
             }
-            *hold = HarvestHold::default();
+            hold.reset();
             return;
         }
     }
-    let sow_ready = match (held_stack, state.world.as_ref()) {
-        (Some(stack), Some(world)) => {
-            CropKind::from_seed_item(stack.kind, stack.tag).is_some()
-                && cursor_world_tile(window, &cameras, Some(world)).is_some_and(|tile| {
-                    world.terrain_kind(tile) == TileType::Farmland
-                        && world.object_at(tile).is_none()
-                        && world.crop_at(tile).is_none()
-                        && world.item_at(tile).is_none()
-                })
-        }
-        _ => false,
-    };
+    let sow_ready = is_seed
+        && match state.world.as_ref() {
+            Some(world) => tile.is_some_and(|tile| {
+                world.terrain_kind(tile) == TileType::Farmland
+                    && world.object_at(tile).is_none()
+                    && world.crop_at(tile).is_none()
+                    && world.item_at(tile).is_none()
+            }),
+            None => false,
+        };
     if !sow_ready && held.is_some_and(|kind| kind.food_value() > 0.0) {
-        if mouse.just_pressed(MouseButton::Right) {
+        if just_pressed {
             queue.0.push(Command::PlayerEat);
         }
-        *hold = HarvestHold::default();
+        hold.reset();
         return;
     }
 
     // Зажатие ПКМ — как ЛКМ-добыча: действие по нажатию и повтором.
-    if !mouse.pressed(MouseButton::Right) {
-        *hold = HarvestHold::default();
-        return;
-    }
-    if mouse.just_pressed(MouseButton::Right) {
+    // Тайл под курсором для удочки/семян уже посчитан выше и переиспользуется.
+    if just_pressed {
+        let tile = tile.or_else(|| cursor_world_tile(window, &cameras, state.world.as_ref()));
         rmb_action(
             &mut queue,
             &state,
-            &windows,
-            &cameras,
+            tile,
             &mut station,
             &mut commands,
             &font,
             &station_roots,
             true,
         );
-        hold.cooldown = INTERACT_REPEAT_SECS;
+        hold.start();
         return;
     }
-    hold.cooldown -= time.delta_secs();
-    if hold.cooldown <= 0.0 {
+    if hold.ready_after(time.delta_secs()) {
+        let tile = tile.or_else(|| cursor_world_tile(window, &cameras, state.world.as_ref()));
         rmb_action(
             &mut queue,
             &state,
-            &windows,
-            &cameras,
+            tile,
             &mut station,
             &mut commands,
             &font,
             &station_roots,
             false,
         );
-        hold.cooldown = INTERACT_REPEAT_SECS - (-hold.cooldown).rem_euclid(INTERACT_REPEAT_SECS);
     }
 }
 
@@ -611,8 +641,7 @@ pub(crate) fn player_pickup_input(
 fn rmb_action(
     queue: &mut CommandQueueRes,
     state: &GameState,
-    windows: &Query<&Window>,
-    cameras: &Query<(&Camera, &Transform), With<Camera2d>>,
+    tile: Option<TilePos>,
     station: &mut crate::ui::stations::StationUi,
     commands: &mut Commands,
     font: &UiFont,
@@ -622,35 +651,31 @@ fn rmb_action(
     let Some(actor) = state.controlled else {
         return;
     };
-    let held_stack = state.controlled_mind().and_then(|m| m.selected_stack());
+    let mind = state.controlled_mind();
+    let has_mind = mind.is_some();
+    let held_stack = mind.and_then(|m| m.selected_stack());
     let Some(world) = state.world.as_ref() else {
         return;
     };
-    let Ok(window) = windows.single() else {
+    let Some(tile) = tile else {
         return;
     };
-    let Some(tile) = cursor_world_tile(window, cameras, Some(world)) else {
-        return;
-    };
+    let object = world.object_at(tile);
     // Станция под курсором — открыть её GUI (приоритет над всем остальным),
     // только если она в радиусе взаимодействия с тайлами. Неразумным
     // (волк, кролик) рабочие станции недоступны: GUI и инвентаря у них нет.
-    if state.controlled_mind().is_some() && let Some(kind) = world
-        .object_at(tile)
-        .map(|obj| obj.kind)
-        .filter(|kind| kind.is_station())
-        .filter(|_| actions::reachable(world, actor, tile))
+    if has_mind
+        && let Some(kind) = object
+            .map(|obj| obj.kind)
+            .filter(|kind| kind.is_station())
+            .filter(|_| actions::reachable(world, actor, tile))
     {
         crate::ui::stations::toggle_station(commands, station, station_roots, font, tile, kind);
         return;
     }
     // Шалаш — вход/выход по нажатию (не по зажатию). Повторный клик по
     // тому же шалашу выводит наружу; движение тоже снимает `Lying`.
-    if state.controlled_mind().is_some()
-        && world
-            .object_at(tile)
-            .is_some_and(|obj| obj.kind == ObjectKind::Building(BuildingKind::Hut))
-    {
+    if has_mind && object.is_some_and(|obj| obj.kind == ObjectKind::Building(BuildingKind::Hut)) {
         if allow_hut && actions::reachable(world, actor, tile) {
             queue.0.push(Command::PlayerUseHut { pos: tile });
         }
@@ -659,7 +684,7 @@ fn rmb_action(
     // Сажаемый предмет в руке и пашня без объекта — посев.
     if held_stack.is_some_and(|stack| CropKind::from_seed_item(stack.kind, stack.tag).is_some())
         && world.terrain_kind(tile) == TileType::Farmland
-        && world.object_at(tile).is_none()
+        && object.is_none()
         && world.crop_at(tile).is_none()
         && world.item_at(tile).is_none()
     {
@@ -668,13 +693,13 @@ fn rmb_action(
     }
     if world.item_at(tile).is_some() {
         queue.0.push(Command::PlayerPickupItem { pos: tile });
-    } else if world.object_at(tile).is_some_and(|obj| obj.fruit_yield().is_some()) {
+    } else if object.is_some_and(|obj| obj.fruit_yield().is_some()) {
         // ПКМ по яблоне или вишнёвому кусту — собрать плоды.
         queue.0.push(Command::PlayerHarvestFruit { pos: tile });
     } else if held_stack.is_some_and(|stack| stack.kind.tool_class() == Some(ToolClass::Hoe))
         && world.terrain_kind(tile) == TileType::Farmland
         && world.crop_at(tile).is_none()
-        && world.object_at(tile).is_none()
+        && object.is_none()
     {
         // ПКМ мотыгой по пустой пашне — вернуть землю.
         queue.0.push(Command::PlayerUnplow { pos: tile });

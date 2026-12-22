@@ -86,6 +86,11 @@ fn player_grid_dir(screen_dir: (f32, f32)) -> (f32, f32) {
     (screen_x + screen_y, screen_y - screen_x)
 }
 
+/// Набор всех систем ввода, пишущих состояние/команды. Применение команд
+/// (`plugin::apply_commands`) идёт строго после него.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct InputSystems;
+
 pub struct InputPlugin;
 
 impl Plugin for InputPlugin {
@@ -104,6 +109,8 @@ impl Plugin for InputPlugin {
                     editor_entity_drag,
                     player_throw_input,
                 )
+                    .chain()
+                    .in_set(InputSystems)
                     .after(crate::app::camera::update_camera_transforms),
             );
     }
