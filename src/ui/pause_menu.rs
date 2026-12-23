@@ -20,7 +20,7 @@ use bevy::ui_widgets::{Activate, Button, TextInput};
 use crate::app::audio::{SoundGate, UiSounds, hover_just_entered, play_menu_sound};
 use crate::app::saves::{LoadGameRequest, SAVE_SLOTS, SaveGameRequest, slot_info};
 use crate::app::settings::{Settings, settings_path};
-use crate::app::state::{GameState, MenuKind};
+use crate::app::state::{GameState, MenuKind, WindowFocusState};
 use crate::simulation::save::SaveHeader;
 use crate::simulation::GameClock;
 use crate::ui::UiFont;
@@ -481,6 +481,7 @@ fn menu_click_sound(
     sounds: Res<UiSounds>,
     mut gate: ResMut<SoundGate>,
     settings: Res<Settings>,
+    focus: Res<WindowFocusState>,
     menu: Query<(), With<MenuButton>>,
     binds: Query<(), With<BindButton>>,
     bars: Query<(), With<SliderBar>>,
@@ -499,6 +500,7 @@ fn menu_click_sound(
         &mut gate,
         &time,
         &settings,
+        &focus,
     );
 }
 
@@ -515,6 +517,7 @@ fn menu_select_sound(
     sounds: Res<UiSounds>,
     mut gate: ResMut<SoundGate>,
     settings: Res<Settings>,
+    focus: Res<WindowFocusState>,
     buttons: Query<
         (Entity, &Hovered),
         Or<(
@@ -539,6 +542,7 @@ fn menu_select_sound(
         &mut gate,
         &time,
         &settings,
+        &focus,
     );
 }
 

@@ -6,9 +6,10 @@
 use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
 
+use crate::app::camera::CameraTarget;
 use crate::app::state::{ClockRes, GameState, SchedulerRes, TickTiming};
 use crate::rendering::RenderMetrics;
-use crate::simulation::{TilePos, moon};
+use crate::simulation::moon;
 use crate::ui::{style, text_input_focused};
 use crate::ui::UiFont;
 
@@ -81,6 +82,7 @@ fn update_fps(
     clock: Res<ClockRes>,
     timing: Res<TickTiming>,
     state: Res<GameState>,
+    camera: Res<CameraTarget>,
     sched: Res<SchedulerRes>,
     keys: Res<ButtonInput<KeyCode>>,
     focus: Res<InputFocus>,
@@ -105,26 +107,16 @@ fn update_fps(
         fps.frames = 0;
 
         let clock = &clock.0;
-        // Температура в месте игрока: локальная карта (широта + высота)
-        // плюс глобальный сезонный ambient. В наблюдателе — центр мира.
+        // Температура в тайле под центром камеры: локальная карта
+        // (широта + высота) плюс глобальный сезонный ambient.
         let temperature = state
             .world
             .as_ref()
-            .map(|world| {
-                let tile = state
-                    .controlled_entity()
-                    .map(|entity| TilePos {
-                        x: entity.pos.x.floor() as i32,
-                        y: entity.pos.y.floor() as i32,
-                    })
-                    .unwrap_or_else(|| {
-                        let side = world.size.tiles() as i32;
-                        TilePos {
-                            x: side / 2,
-                            y: side / 2,
-                        }
-                    });
-                format!("{:.1} °C", world.local_temperature_c(tile))
+            .and_then(|world| {
+                let tile = camera.tile();
+                world
+                    .contains_tile(tile)
+                    .then(|| format!("{:.1} °C", world.local_temperature_c(tile)))
             })
             .unwrap_or_else(|| "--".to_string());
 

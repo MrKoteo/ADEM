@@ -23,8 +23,8 @@ use bevy::prelude::*;
 use crate::simulation::commands::SlotAddress;
 use crate::simulation::items::{ItemStack, SlotArea, SlotRef};
 use crate::simulation::TilePos;
-use crate::ui::cursor_over_node;
 use crate::ui::window::WindowDrag;
+use crate::ui::{BlocksWorldInput, cursor_over_node};
 
 pub use building::BuildingInspectorUi;
 pub(crate) use building::inspectable;
@@ -247,6 +247,17 @@ impl InspectorUi {
             self.cancel_drag();
         }
     }
+}
+
+/// Курсор над видимым блокирующим UI мира (панели, окна и т.п.).
+pub(crate) fn over_visible_blocker(
+    window: &Window,
+    blockers: &Query<(&ComputedNode, &UiGlobalTransform, &Visibility), With<BlocksWorldInput>>,
+    cursor: Vec2,
+) -> bool {
+    blockers.iter().any(|(computed, transform, visibility)| {
+        *visibility != Visibility::Hidden && cursor_over_node(window, computed, transform, cursor)
+    })
 }
 
 /// Стек в слоте существа (только чтение).

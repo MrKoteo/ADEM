@@ -2,6 +2,8 @@
 //! в виджете до Enter; Escape откатывает ввод, без фокуса поле показывает
 //! применённое значение. Применение перегенерирует мир целиком.
 
+use std::fmt::Write as _;
+
 use bevy::input_focus::InputFocus;
 use bevy::input_focus::tab_navigation::TabIndex;
 use bevy::prelude::*;
@@ -31,6 +33,25 @@ pub(crate) struct WorldSeedLabel;
 /// Ссылка на текст подписи размера мира (показывает применённое значение).
 #[derive(Component)]
 pub(crate) struct WorldSizeLabel;
+
+/// Десятичный текст применённого значения поля: пересобирается только при
+/// смене значения, поэтому сравнение с содержимым поля не аллоцирует.
+#[derive(Default)]
+pub(super) struct CommittedText {
+    value: Option<u64>,
+    text: String,
+}
+
+impl CommittedText {
+    fn get(&mut self, value: u64) -> &str {
+        if self.value != Some(value) {
+            self.value = Some(value);
+            self.text.clear();
+            let _ = write!(&mut self.text, "{value}");
+        }
+        &self.text
+    }
+}
 
 /// Спавнит столбец полей «Мир» и «Сид» (вызывает `spawn_bottom_panel`).
 pub(crate) fn spawn_world_fields(
@@ -134,28 +155,39 @@ pub(crate) fn handle_world_size_input(
     focus: Res<InputFocus>,
     mut inputs: Query<(Entity, &mut EditableText), With<WorldSizeInput>>,
     mut size_label: Query<&mut Text, With<WorldSizeLabel>>,
+    mut label_key: Local<Option<(WorldSize, Option<WorldSize>)>>,
+    mut label_text: Local<String>,
+    mut committed: Local<CommittedText>,
 ) {
     // Подпись отражает применённый размер; во время генерации добавляется
     // индикатор, чтобы было видно, что запрос ещё строится в фоне.
-    if state.is_changed() || generation.is_changed() {
-        let mut want = format!("Мир: {}", state.world_size.label());
-        if let Some(request) = generation.requested {
-            want.push_str(&format!(" → {} (генерация…)", request.size.label()));
+    let requested = generation.requested;
+    let key = (state.world_size, requested.map(|request| request.size));
+    if *label_key != Some(key) {
+        *label_key = Some(key);
+        let text = &mut *label_text;
+        text.clear();
+        let side = state.world_size.tiles();
+        let _ = write!(text, "Мир: {side}×{side}");
+        if let Some(request) = requested {
+            let side = request.size.tiles();
+            let _ = write!(text, " → {side}×{side} (генерация…)");
         }
         for t in &mut size_label {
-            crate::ui::set_text_if_neq(t, &want);
+            crate::ui::set_text_if_neq(t, text);
         }
     }
 
-    let Ok((entity, mut editable)) = inputs.single_mut() else {
+    let Ok((entity, editable)) = inputs.single_mut() else {
         return;
     };
+    let committed = committed.get(state.world_size.tiles().into());
     handle_world_field(
         &keys,
         &focus,
         entity,
-        &mut editable,
-        state.world_size.tiles(),
+        editable,
+        committed,
         |text| text.parse::<u32>().ok(),
         |side| {
             let size = WorldSize::new(side);
@@ -180,26 +212,35 @@ pub(crate) fn handle_world_seed_input(
     focus: Res<InputFocus>,
     mut inputs: Query<(Entity, &mut EditableText), With<WorldSeedInput>>,
     mut seed_label: Query<&mut Text, With<WorldSeedLabel>>,
+    mut label_key: Local<Option<(u64, Option<u64>)>>,
+    mut label_text: Local<String>,
+    mut committed: Local<CommittedText>,
 ) {
-    if state.is_changed() || generation.is_changed() {
-        let mut want = format!("Сид: {}", state.seed);
-        if let Some(request) = generation.requested {
-            want.push_str(&format!(" → {}", request.seed));
+    let requested = generation.requested;
+    let key = (state.seed, requested.map(|request| request.seed));
+    if *label_key != Some(key) {
+        *label_key = Some(key);
+        let text = &mut *label_text;
+        text.clear();
+        let _ = write!(text, "Сид: {}", state.seed);
+        if let Some(request) = requested {
+            let _ = write!(text, " → {}", request.seed);
         }
         for t in &mut seed_label {
-            crate::ui::set_text_if_neq(t, &want);
+            crate::ui::set_text_if_neq(t, text);
         }
     }
 
-    let Ok((entity, mut editable)) = inputs.single_mut() else {
+    let Ok((entity, editable)) = inputs.single_mut() else {
         return;
     };
+    let committed = committed.get(state.seed);
     handle_world_field(
         &keys,
         &focus,
         entity,
-        &mut editable,
-        state.seed,
+        editable,
+        committed,
         |text| text.parse::<u64>().ok(),
         |seed| {
             let size = generation.pending_params(&state).size;
@@ -213,37 +254,38 @@ pub(crate) fn handle_world_seed_input(
 /// виджете до Enter, Escape откатывает, без фокуса поле показывает
 /// применённое значение. Разные у полей только тип значения (`parse`) и
 /// `apply`, который применяет его и возвращает новый текст для поля.
+///
+/// `EditableText` берётся как `Mut`, чтобы чтение буфера и сравнение без
+/// сброса не помечали компонент изменённым каждый кадр.
 fn handle_world_field<T>(
     keys: &ButtonInput<KeyCode>,
     focus: &InputFocus,
     entity: Entity,
-    editable: &mut EditableText,
-    committed: T,
+    mut editable: Mut<'_, EditableText>,
+    committed: &str,
     parse: fn(&str) -> Option<T>,
     apply: impl FnOnce(T) -> String,
-) where
-    T: ToString,
-{
-    let committed = committed.to_string();
+) {
     if focus.get() != Some(entity) {
         // Отменённый/неприменённый ввод не сохраняем.
-        if editable.value().to_string() != committed {
-            reset_editable(editable, &committed);
+        if editable.value() != committed {
+            reset_editable(&mut editable, committed);
         }
         return;
     }
 
     if keys.just_pressed(KeyCode::Enter) {
-        match parse(editable.value().to_string().trim()) {
+        let value = editable.value().to_string();
+        match parse(value.trim()) {
             // Пустое поле или превышение разрядности откатывает ввод.
             Some(value) => {
                 let applied = apply(value);
-                reset_editable(editable, &applied);
+                reset_editable(&mut editable, &applied);
             }
-            None => reset_editable(editable, &committed),
+            None => reset_editable(&mut editable, committed),
         }
     } else if keys.just_pressed(KeyCode::Escape) {
-        reset_editable(editable, &committed);
+        reset_editable(&mut editable, committed);
     }
 }
 

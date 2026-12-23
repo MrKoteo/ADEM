@@ -34,21 +34,22 @@ const PLACEABLE_TILES: [TileType; 19] = [
     TileType::Cobblestone,
 ];
 
-/// Кнопки инструментов категории, по порядку в сетке. Постройки —
-/// только в категории Buildings, объекты — в Objects.
-fn tools_of(category: ToolCategory) -> Vec<Tool> {
+/// Кисти высот в порядке кнопок категории Height.
+const HEIGHT_TOOLS: [HeightTool; 3] = [
+    HeightTool::Raise,
+    HeightTool::Lower,
+    HeightTool::Smooth,
+];
+
+/// Инструмент категории по индексу в сетке. Постройки — только в категории
+/// Buildings, объекты — в Objects.
+fn tool_at(category: ToolCategory, index: usize) -> Option<Tool> {
     match category {
-        ToolCategory::Tiles => PLACEABLE_TILES.iter().map(|t| Tool::Tile(*t)).collect(),
-        ToolCategory::Objects => ObjectKind::ALL.iter().copied().map(Tool::Object).collect(),
-        ToolCategory::Buildings => {
-            BuildingKind::ALL.iter().copied().map(Tool::Building).collect()
-        }
-        ToolCategory::Entities => EntityKind::ALL.iter().map(|k| Tool::Entity(*k)).collect(),
-        ToolCategory::Height => vec![
-            Tool::Height(HeightTool::Raise),
-            Tool::Height(HeightTool::Lower),
-            Tool::Height(HeightTool::Smooth),
-        ],
+        ToolCategory::Tiles => PLACEABLE_TILES.get(index).copied().map(Tool::Tile),
+        ToolCategory::Objects => ObjectKind::ALL.get(index).copied().map(Tool::Object),
+        ToolCategory::Buildings => BuildingKind::ALL.get(index).copied().map(Tool::Building),
+        ToolCategory::Entities => EntityKind::ALL.get(index).copied().map(Tool::Entity),
+        ToolCategory::Height => HEIGHT_TOOLS.get(index).copied().map(Tool::Height),
     }
 }
 
@@ -62,7 +63,7 @@ fn height_tool_label(tool: HeightTool) -> &'static str {
 }
 
 /// Иконка кнопки категории в базовом виде панели.
-fn category_icon(category: ToolCategory, icons: &UiIcons) -> Handle<Image> {
+fn category_icon(category: ToolCategory, icons: &UiIcons) -> &Handle<Image> {
     match category {
         ToolCategory::Tiles => icons.tile(TileType::Grass),
         ToolCategory::Objects => icons.object(ObjectKind::Tree),
@@ -70,7 +71,6 @@ fn category_icon(category: ToolCategory, icons: &UiIcons) -> Handle<Image> {
         ToolCategory::Entities => icons.entity(EntityKind::Wolf),
         ToolCategory::Height => icons.tile(TileType::Mountain),
     }
-    .clone()
 }
 
 // --- Названия для тултипов ---
@@ -156,84 +156,92 @@ pub(crate) fn panel_action_tooltip(action: &PanelAction) -> Option<&'static str>
 // --- Содержимое кнопок ---
 
 /// Базовые кнопки: пауза, скорость, тайлы, объекты, существа.
-pub(crate) fn base_items(state: &GameState, icons: &UiIcons) -> Vec<PanelItem> {
+pub(crate) fn base_items<'a>(
+    state: &GameState,
+    icons: &'a UiIcons,
+) -> impl Iterator<Item = PanelItem<'a>> + 'a {
     let pause_icon = if state.paused {
-        icons.play().clone()
+        icons.play()
     } else {
-        icons.pause().clone()
+        icons.pause()
     };
-    let mut items = vec![
-        PanelItem {
-            action: PanelAction::TogglePause,
-            content: ButtonContent::Pause(pause_icon),
-        },
-        // Кнопка скорости показывает текущее значение, подменю — все.
-        PanelItem {
-            action: PanelAction::OpenMenu(PanelMenu::Speed),
-            content: ButtonContent::Text(state.speed.label()),
-        },
-    ];
-    for category in ToolCategory::ALL {
-        items.push(PanelItem {
-            action: PanelAction::OpenMenu(PanelMenu::Tools(category)),
-            content: ButtonContent::Icon(category_icon(category, icons)),
-        });
-    }
+    let speed_label = state.speed.label();
+    let pause = std::iter::once(PanelItem {
+        action: PanelAction::TogglePause,
+        content: ButtonContent::Pause(pause_icon),
+    });
+    // Кнопка скорости показывает текущее значение, подменю — все.
+    let speed = std::iter::once(PanelItem {
+        action: PanelAction::OpenMenu(PanelMenu::Speed),
+        content: ButtonContent::Text(speed_label),
+    });
+    let categories = ToolCategory::ALL.into_iter().map(move |category| PanelItem {
+        action: PanelAction::OpenMenu(PanelMenu::Tools(category)),
+        content: ButtonContent::Icon(category_icon(category, icons)),
+    });
     // Линзы карты: отдельное подменю переключателей (не инструменты —
     // клик по карте ничего не ставит).
-    items.push(PanelItem {
+    let lenses = std::iter::once(PanelItem {
         action: PanelAction::OpenMenu(PanelMenu::Lenses),
-        content: ButtonContent::Icon(icons.entity(EntityKind::Human).clone()),
+        content: ButtonContent::Icon(icons.entity(EntityKind::Human)),
     });
-    items
+    pause.chain(speed).chain(categories).chain(lenses)
+}
+
+/// Элемент открытого подменю по индексу в порядке кнопок.
+fn menu_item_at(menu: PanelMenu, index: usize, icons: &UiIcons) -> Option<PanelItem<'_>> {
+    match menu {
+        PanelMenu::Speed => {
+            let speed = *SimSpeed::all().get(index)?;
+            Some(PanelItem {
+                action: PanelAction::SetSpeed(speed),
+                content: ButtonContent::Text(speed.label()),
+            })
+        }
+        PanelMenu::Tools(category) => {
+            let tool = tool_at(category, index)?;
+            let content = match tool {
+                Tool::Tile(kind) => ButtonContent::Icon(icons.tile(kind)),
+                Tool::Object(kind) => ButtonContent::Icon(icons.object(kind)),
+                Tool::Building(kind) => {
+                    ButtonContent::Icon(icons.object(ObjectKind::Building(kind)))
+                }
+                Tool::Entity(kind) => ButtonContent::Icon(icons.entity(kind)),
+                Tool::Height(height_tool) => {
+                    ButtonContent::Text(height_tool_label(height_tool))
+                }
+            };
+            Some(PanelItem {
+                action: PanelAction::SelectTool(tool),
+                content,
+            })
+        }
+        PanelMenu::Lenses => {
+            let (kind, handle) = match index {
+                0 => (LensKind::Sentients, icons.entity(EntityKind::Human)),
+                1 => (
+                    LensKind::Buildings,
+                    icons.object(ObjectKind::Building(BuildingKind::Campfire)),
+                ),
+                _ => return None,
+            };
+            Some(PanelItem {
+                action: PanelAction::ToggleLens(kind),
+                content: ButtonContent::Icon(handle),
+            })
+        }
+    }
 }
 
 /// Элементы открытого подменю в порядке кнопок.
-pub(crate) fn menu_items(menu: PanelMenu, icons: &UiIcons) -> Vec<PanelItem> {
-    match menu {
-        PanelMenu::Speed => SimSpeed::all()
-            .iter()
-            .map(|speed| PanelItem {
-                action: PanelAction::SetSpeed(*speed),
-                content: ButtonContent::Text(speed.label()),
-            })
-            .collect(),
-        PanelMenu::Tools(category) => tools_of(category)
-            .into_iter()
-            .map(|tool| {
-                let content = match tool {
-                    Tool::Height(height_tool) => {
-                        ButtonContent::Text(height_tool_label(height_tool))
-                    }
-                    _ => ButtonContent::Icon(
-                        match tool {
-                            Tool::Tile(kind) => icons.tile(kind),
-                            Tool::Object(kind) => icons.object(kind),
-                            Tool::Building(kind) => icons.object(ObjectKind::Building(kind)),
-                            Tool::Entity(kind) => icons.entity(kind),
-                            Tool::Height(_) => unreachable!(),
-                        }
-                        .clone(),
-                    ),
-                };
-                PanelItem {
-                    action: PanelAction::SelectTool(tool),
-                    content,
-                }
-            })
-            .collect(),
-        PanelMenu::Lenses => [
-            (LensKind::Sentients, icons.entity(EntityKind::Human).clone()),
-            (
-                LensKind::Buildings,
-                icons.object(ObjectKind::Building(BuildingKind::Campfire)).clone(),
-            ),
-        ]
-        .into_iter()
-        .map(|(kind, icon)| PanelItem {
-            action: PanelAction::ToggleLens(kind),
-            content: ButtonContent::Icon(icon),
-        })
-        .collect(),
-    }
+pub(crate) fn menu_items<'a>(
+    menu: PanelMenu,
+    icons: &'a UiIcons,
+) -> impl Iterator<Item = PanelItem<'a>> + 'a {
+    let mut index = 0;
+    std::iter::from_fn(move || {
+        let item = menu_item_at(menu, index, icons)?;
+        index += 1;
+        Some(item)
+    })
 }

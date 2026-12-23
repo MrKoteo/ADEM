@@ -17,6 +17,7 @@ use bevy::ui_widgets::Button;
 
 use crate::app::audio::{SoundGate, UiSounds, play_menu_sound};
 use crate::app::settings::{ControlAction, Settings, SoundBus, keycode_name};
+use crate::app::state::WindowFocusState;
 use crate::ui::style;
 use crate::ui::pause_menu::{MenuAction, MenuFonts, PauseMenuRoot, PauseMenuView, action_button, rebuild_menu};
 
@@ -80,16 +81,18 @@ pub(crate) struct SliderLabel(pub VolumeSlider);
 pub enum VolumeSlider {
     Master,
     Bus(SoundBus),
+    Unfocused,
 }
 
 impl VolumeSlider {
     /// Все слайдеры в порядке меню «Звуки».
-    pub const ALL: [VolumeSlider; 5] = [
+    pub const ALL: [VolumeSlider; 6] = [
         VolumeSlider::Master,
         VolumeSlider::Bus(SoundBus::Ambient),
         VolumeSlider::Bus(SoundBus::Effect),
         VolumeSlider::Bus(SoundBus::Creature),
         VolumeSlider::Bus(SoundBus::Ui),
+        VolumeSlider::Unfocused,
     ];
 
     /// Название в меню.
@@ -97,6 +100,7 @@ impl VolumeSlider {
         match self {
             VolumeSlider::Master => "Общая громкость",
             VolumeSlider::Bus(bus) => bus.label(),
+            VolumeSlider::Unfocused => "Громкость неактивного окна",
         }
     }
 
@@ -108,6 +112,7 @@ impl VolumeSlider {
             VolumeSlider::Bus(SoundBus::Effect) => s.volume_effect,
             VolumeSlider::Bus(SoundBus::Creature) => s.volume_creature,
             VolumeSlider::Bus(SoundBus::Ui) => s.volume_ui,
+            VolumeSlider::Unfocused => s.volume_unfocused,
         }
     }
 
@@ -119,6 +124,7 @@ impl VolumeSlider {
             VolumeSlider::Bus(SoundBus::Effect) => s.volume_effect = value,
             VolumeSlider::Bus(SoundBus::Creature) => s.volume_creature = value,
             VolumeSlider::Bus(SoundBus::Ui) => s.volume_ui = value,
+            VolumeSlider::Unfocused => s.volume_unfocused = value,
         }
     }
 
@@ -237,6 +243,7 @@ pub(crate) fn update_sliders(
     sounds: Res<UiSounds>,
     mut gate: ResMut<SoundGate>,
     mut settings: ResMut<Settings>,
+    focus: Res<WindowFocusState>,
     bars: Query<(Entity, Has<Pressed>, &ComputedNode, &UiGlobalTransform, &SliderBar)>,
     mut texts: Query<&mut Text>,
     labels: Query<(Entity, &SliderLabel)>,
@@ -272,6 +279,7 @@ pub(crate) fn update_sliders(
                 &mut gate,
                 &time,
                 &settings,
+                &focus,
             );
         }
     }

@@ -150,18 +150,18 @@ pub(crate) struct FitDone;
 // --- Описание кнопки ---
 
 /// Кнопка панели: действие и то, что рисуется внутри.
-struct PanelItem {
+struct PanelItem<'a> {
     action: PanelAction,
-    content: ButtonContent,
+    content: ButtonContent<'a>,
 }
 
 /// Содержимое кнопки. Подписи короткие: в подменю не больше двух-трёх
 /// символов (скорость, «назад»), остальное — иконки.
-enum ButtonContent {
+enum ButtonContent<'a> {
     /// Иконка тайла, объекта или существа.
-    Icon(Handle<Image>),
+    Icon(&'a Handle<Image>),
     /// Иконка паузы: play/pause по состоянию мира.
-    Pause(Handle<Image>),
+    Pause(&'a Handle<Image>),
     /// Короткая подпись (скорость, «назад»).
     Text(&'static str),
 }
@@ -255,7 +255,7 @@ fn rebuild_panel_buttons(
     commands.entity(host).despawn_children();
     commands.entity(host).with_children(|parent| {
         match menu.open {
-            None => spawn_item_columns(parent, &base_items(&state, &icons), &font),
+            None => spawn_item_columns(parent, base_items(&state, &icons), &font),
             Some(menu) => {
                 // «Назад» — отдельный столбец на всю высоту панели.
                 parent.spawn(column_node()).with_children(|col| {
@@ -263,29 +263,36 @@ fn rebuild_panel_buttons(
                         action: PanelAction::Back,
                         content: ButtonContent::Text("<"),
                     };
-                    spawn_item(col, &item, &font);
+                    spawn_item(col, item, &font);
                 });
-                spawn_item_columns(parent, &menu_items(menu, &icons), &font);
+                spawn_item_columns(parent, menu_items(menu, &icons), &font);
             }
         }
     });
 }
 
 /// Раскладывает кнопки по столбцам сверху вниз: 1.1, 2.1, 1.2, 2.2, …
-fn spawn_item_columns(parent: &mut ChildSpawnerCommands, items: &[PanelItem], font: &UiFont) {
-    for column in items.chunks(ROWS) {
-        parent
-            .spawn(column_node())
-            .with_children(|col| {
-                for item in column {
-                    spawn_item(col, item, font);
-                }
-            });
+fn spawn_item_columns<'a>(
+    parent: &mut ChildSpawnerCommands,
+    items: impl IntoIterator<Item = PanelItem<'a>>,
+    font: &UiFont,
+) {
+    let mut items = items.into_iter();
+    while let Some(first) = items.next() {
+        parent.spawn(column_node()).with_children(|col| {
+            spawn_item(col, first, font);
+            for _ in 1..ROWS {
+                let Some(item) = items.next() else {
+                    break;
+                };
+                spawn_item(col, item, font);
+            }
+        });
     }
 }
 
 /// Одна квадратная кнопка. «Назад» занимает оба ряда по высоте.
-fn spawn_item(col: &mut ChildSpawnerCommands, item: &PanelItem, font: &UiFont) {
+fn spawn_item(col: &mut ChildSpawnerCommands, item: PanelItem, font: &UiFont) {
     let tall = item.action == PanelAction::Back;
     let height = if tall {
         BUTTON_SIZE * ROWS as f32 + BUTTON_GAP
@@ -308,18 +315,23 @@ fn spawn_item(col: &mut ChildSpawnerCommands, item: &PanelItem, font: &UiFont) {
         item.action,
         ActivateOnPress,
     ))
-    .with_children(|b| match &item.content {
+    .with_children(|b| match item.content {
         ButtonContent::Icon(handle) => {
-            b.spawn(icon_node(handle)).insert(FitIcon { box_px: ICON_BOX });
+            let (image_node, node) = icon_node(handle);
+            b.spawn((image_node, node, FitIcon { box_px: ICON_BOX }));
         }
         ButtonContent::Pause(handle) => {
-            b.spawn(icon_node(handle))
-                .insert(PauseIcon)
-                .insert(FitIcon { box_px: ICON_BOX });
+            let (image_node, node) = icon_node(handle);
+            b.spawn((
+                image_node,
+                node,
+                PauseIcon,
+                FitIcon { box_px: ICON_BOX },
+            ));
         }
         ButtonContent::Text(text) => {
             b.spawn((
-                Text::new(*text),
+                Text::new(text),
                 TextFont {
                     font: font.0.clone().into(),
                     font_size: if tall { 30.0 } else { 18.0 }.into(),
@@ -372,21 +384,23 @@ fn editor_back_input(
     focus: Res<InputFocus>,
     text_inputs: Query<(), With<TextInput>>,
 ) {
-    if capture.0.is_some() || text_input_focused(&focus, &text_inputs) {
+    if menu.open.is_none() {
         return;
     }
     // Модальное меню (пауза, технологии) перекрывает редактор.
-    if state.active_menu.is_some() {
-        return;
-    }
-    if menu.open.is_none() {
+    if state.active_menu.is_some() || capture.0.is_some() {
         return;
     }
     if !keys.just_pressed(settings.controls.key(ControlAction::EditorBack)) {
         return;
     }
+    if text_input_focused(&focus, &text_inputs) {
+        return;
+    }
     menu.open = None;
-    state.selected_tool = None;
+    if state.selected_tool.is_some() {
+        state.selected_tool = None;
+    }
 }
 
 /// Обрабатывает активацию кнопок (клик мышью или Enter/Space).
@@ -481,7 +495,12 @@ fn update_pause_icon(
     state: Res<GameState>,
     icons: Res<UiIcons>,
     mut pause_icons: Query<&mut ImageNode, With<PauseIcon>>,
+    mut last_paused: Local<Option<bool>>,
 ) {
+    if *last_paused == Some(state.paused) {
+        return;
+    }
+    *last_paused = Some(state.paused);
     let want = if state.paused { icons.play() } else { icons.pause() };
     for mut image in &mut pause_icons {
         if image.image != *want {
@@ -513,16 +532,23 @@ fn fit_icons(
     }
 }
 
-/// Скрывает нижнюю панель редактора в режиме игрока.
+/// Скрывает нижнюю панель редактора в режиме игрока. Компоненты правятся
+/// только при смене режима, чтобы не помечать Node и Pickable изменёнными
+/// каждый кадр.
 fn toggle_bottom_panel_visibility(
     state: Res<GameState>,
     mut panels: Query<(&mut Node, &mut Pickable), With<BottomPanelRoot>>,
+    mut last_mode: Local<Option<GameMode>>,
 ) {
+    if *last_mode == Some(state.mode) {
+        return;
+    }
+    *last_mode = Some(state.mode);
+    let hidden = state.mode == GameMode::Player;
     for (mut node, mut pickable) in &mut panels {
-        if state.mode == GameMode::Player {
+        if hidden {
             node.display = Display::None;
-            pickable.should_block_lower = false;
-            pickable.is_hoverable = false;
+            *pickable = Pickable::IGNORE;
         } else {
             node.display = Display::Flex;
             *pickable = Pickable::default();
@@ -536,13 +562,13 @@ fn clear_panel_pressed(
     state: Res<GameState>,
     mut commands: Commands,
     pressed: Query<Entity, (With<PanelAction>, With<Pressed>)>,
+    mut last_mode: Local<Option<GameMode>>,
 ) {
-    if !state.is_changed() {
+    if *last_mode == Some(state.mode) {
         return;
     }
-    if state.mode == GameMode::Observer {
-        for entity in &pressed {
-            commands.entity(entity).remove::<Pressed>();
-        }
+    *last_mode = Some(state.mode);
+    for entity in &pressed {
+        commands.entity(entity).remove::<Pressed>();
     }
 }

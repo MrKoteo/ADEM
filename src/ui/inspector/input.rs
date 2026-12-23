@@ -19,7 +19,7 @@ use super::layout::InspectorRoleButton;
 use super::{
     BuildingInspectorRoot, BuildingInspectorSlot, BuildingInspectorUi, InspectorDrag,
     InspectorItemTarget, InspectorRoot, InspectorSlot, InspectorUi, ItemDrag,
-    hovered_inspector_target, stack_at, top_window_at,
+    hovered_inspector_target, over_visible_blocker, stack_at, top_window_at,
 };
 
 /// Обрабатывает перемещение окна, смену активного окна и перетаскивание
@@ -297,12 +297,3 @@ fn finish_item_drag(
     }
 }
 
-fn over_visible_blocker(
-    window: &Window,
-    blockers: &Query<(&ComputedNode, &UiGlobalTransform, &Visibility), With<BlocksWorldInput>>,
-    cursor: Vec2,
-) -> bool {
-    blockers.iter().any(|(computed, transform, visibility)| {
-        *visibility != Visibility::Hidden && cursor_over_node(window, computed, transform, cursor)
-    })
-}

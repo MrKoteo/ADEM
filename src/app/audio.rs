@@ -4,8 +4,9 @@
 //! Особенность bevy: изменения в `PlaybackSettings` НЕ влияют на уже
 //! играющий звук. Громкость по ходу воспроизведения меняется только
 //! через `AudioSink`, который Bevy добавляет на сущность, когда звук
-//! начинает играть. Поэтому ползунки применяются системой `apply_volumes`
-//! ко всем играющим источникам, а свежие получают громкость при спавне.
+//! начинает играть. Поэтому ползунки и громкость неактивного окна
+//! применяются системой `apply_volumes` ко всем играющим источникам, а
+//! свежие получают громкость при спавне.
 //! Эмбиентом владеет `ambient_system`: у него своя громкость с кроссфейдом,
 //! поэтому общие системы громкости шину окружения не трогают.
 
@@ -13,11 +14,17 @@ use bevy::audio::{AudioPlayer, AudioSink, AudioSinkPlayback, PlaybackMode, Volum
 use bevy::prelude::*;
 
 use crate::app::camera::CameraTarget;
-use crate::app::settings::{Settings, SoundBus, volume_for};
-use crate::app::state::{ClockRes, GameState};
-use crate::rendering::isometric::WORLD_TILE_SIZE;
+use crate::app::settings::{Settings, SoundBus, volume_for_focus};
+use crate::app::state::{ClockRes, GameState, WindowFocusState};
+use crate::rendering::TerrainRender;
 use crate::simulation::time::is_deep_night;
 use crate::simulation::{TilePos, TileType, World};
+
+/// Активно ли окно: вне фокуса и в свёрнутом/перекрытом окне звук
+/// приглушается общим множителем «Громкость неактивного окна».
+fn window_active(focus: &WindowFocusState) -> bool {
+    focus.focused && !focus.occluded
+}
 
 /// Какая шина у играющего звука.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,7 +84,7 @@ struct AmbientVoice {
 /// Контроллер биомного эмбиента: горы — ветер, лес — день/ночь.
 ///
 /// Трек выбирается по камере: проба 5×5 тайлов вокруг её центра, затем
-/// дебаунс и кроссфейд. Вне гор и леса — тишина.
+/// дебаунс и кроссфейд. Вне гор и леса и на LOD > 0 — тишина.
 #[derive(Resource)]
 pub struct AmbientController {
     mountains: Handle<AudioSource>,
@@ -122,7 +129,8 @@ pub fn setup_ambient(mut commands: Commands, asset_server: Res<AssetServer>) {
 }
 
 /// Ведёт биомный эмбиент: выбирает трек по камере, дебаунсит смену и
-/// плавно переводит громкость между старым и новым голосом.
+/// плавно переводит громкость между старым и новым голосом. На крупных
+/// LOD камера логически далеко от мира — биомный эмбиент выключен.
 pub fn ambient_system(
     time: Res<Time>,
     mut commands: Commands,
@@ -130,21 +138,31 @@ pub fn ambient_system(
     state: Res<GameState>,
     clock: Res<ClockRes>,
     camera: Res<CameraTarget>,
+    focus: Res<WindowFocusState>,
+    terrain: Res<TerrainRender>,
     mut ambient: ResMut<AmbientController>,
     mut sinks: Query<&mut AudioSink>,
     mut last_amplitude: Local<Option<f32>>,
 ) {
     let now = time.elapsed_secs_f64();
+    let sampled = ambient.sample_timer.tick(time.delta()).just_finished();
 
-    if ambient.sample_timer.tick(time.delta()).just_finished() {
+    if terrain.lod > 0 {
+        // Не сканируем мир и не запускаем новые треки: активный голос
+        // уходит в обычное затухание кроссфейда.
+        if ambient.candidate.is_some() {
+            ambient.candidate = None;
+            ambient.candidate_since = now;
+        }
+        if ambient.active.is_some() {
+            switch_ambient(&mut ambient, &mut commands, None);
+        }
+    } else if sampled {
         let target = state.world.as_ref().and_then(|world| {
-            let center = TilePos {
-                x: (camera.target.x / WORLD_TILE_SIZE).floor() as i32,
-                y: (camera.target.y / WORLD_TILE_SIZE).floor() as i32,
-            };
-            let biome = sample_biome(world, center)?;
-            // Выключенное освещение — вечный день, как и в рендере.
-            let night = settings.lighting && is_deep_night(clock.0.time_of_day_fraction() * 24.0);
+            let biome = sample_biome(world, camera.tile())?;
+            // Время суток для эмбиента считается по часам мира, независимо
+            // от визуального освещения.
+            let night = is_deep_night(clock.0.time_of_day_fraction() * 24.0);
             Some(biome.track(night))
         });
 
@@ -179,8 +197,8 @@ pub fn ambient_system(
     }
 
     // Громкость пишем только когда она меняется: после спавна, во время
-    // кроссфейда или при сдвиге ползунка.
-    let amplitude = settings.amplitude_for(SoundBus::Ambient);
+    // кроссфейда или при сдвиге ползунка/смене фокуса окна.
+    let amplitude = settings.amplitude_for_focus(SoundBus::Ambient, window_active(&focus));
     if *last_amplitude != Some(amplitude) {
         *last_amplitude = Some(amplitude);
         if let Some(active) = ambient.active.as_mut() {
@@ -304,19 +322,23 @@ pub(crate) fn classify_biome(
 /// у неё громкость складывается с кроссфейдом.
 pub fn apply_volumes(
     settings: Res<Settings>,
+    focus: Res<WindowFocusState>,
     mut sinks: Query<(&mut AudioSink, &Bus), With<AudioPlayer>>,
     mut previous: Local<Option<[f32; 3]>>,
 ) {
-    if !settings.is_changed() {
+    if !settings.is_changed() && !focus.is_changed() {
         return;
     }
+    let active = window_active(&focus);
     let volumes = [
-        settings.amplitude_for(SoundBus::Effect),
-        settings.amplitude_for(SoundBus::Creature),
-        settings.amplitude_for(SoundBus::Ui),
+        settings.amplitude_for_focus(SoundBus::Effect, active),
+        settings.amplitude_for_focus(SoundBus::Creature, active),
+        settings.amplitude_for_focus(SoundBus::Ui, active),
     ];
     let old = *previous;
-    if old == Some(volumes) { return; }
+    if old == Some(volumes) {
+        return;
+    }
     *previous = Some(volumes);
     for (mut sink, bus) in &mut sinks {
         let index = match bus.0 {
@@ -338,12 +360,14 @@ pub fn apply_volumes(
 pub fn set_initial_volume(
     mut players: Query<(&mut PlaybackSettings, &Bus), Added<AudioPlayer>>,
     settings: Res<Settings>,
+    focus: Res<WindowFocusState>,
 ) {
+    let active = window_active(&focus);
     for (mut playback, bus) in &mut players {
         if bus.0 == SoundBus::Ambient {
             continue;
         }
-        playback.volume = volume_for(&settings, bus.0);
+        playback.volume = volume_for_focus(&settings, bus.0, active);
     }
 }
 
@@ -383,11 +407,12 @@ pub fn play_ui_sound(
     commands: &mut Commands,
     handle: Handle<AudioSource>,
     settings: &Settings,
+    focus: &WindowFocusState,
 ) {
     commands.spawn((
         AudioPlayer::new(handle),
         PlaybackSettings {
-            volume: volume_for(settings, SoundBus::Ui),
+            volume: volume_for_focus(settings, SoundBus::Ui, window_active(focus)),
             ..PlaybackSettings::DESPAWN
         },
         Bus(SoundBus::Ui),
@@ -401,6 +426,7 @@ pub fn play_menu_sound(
     gate: &mut SoundGate,
     time: &Time,
     settings: &Settings,
+    focus: &WindowFocusState,
 ) -> bool {
     let now = time.elapsed_secs_f64();
     if now < gate.menu_ready_at {
@@ -411,6 +437,7 @@ pub fn play_menu_sound(
         commands,
         handle.clone(),
         settings,
+        focus,
     );
     true
 }

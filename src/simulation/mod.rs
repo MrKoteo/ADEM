@@ -20,6 +20,7 @@ pub mod fishing;
 pub mod generation;
 pub mod heightmap;
 pub mod hunger;
+pub mod hut;
 pub mod item_entity;
 pub mod items;
 pub mod knowledge;

@@ -101,6 +101,17 @@ pub(super) fn initial_inspector_position(
     total: usize,
 ) -> Vec2 {
     let size = Vec2::new(INSPECTOR_WIDTH, INSPECTOR_ESTIMATED_HEIGHT);
+    initial_window_position(cursor, size, viewport, index, total)
+}
+
+/// Начальная позиция нового плавающего окна рядом с курсором (или каскадом, если окно открыто без курсора).
+pub(super) fn initial_window_position(
+    cursor: Option<Vec2>,
+    size: Vec2,
+    viewport: Vec2,
+    index: usize,
+    total: usize,
+) -> Vec2 {
     match cursor {
         Some(cursor) => {
             let base = initial_position(cursor, size, viewport);

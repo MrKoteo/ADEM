@@ -571,6 +571,10 @@ pub struct Settings {
     /// Громкость интерфейса.
     #[serde(default = "default_ui")]
     pub volume_ui: f32,
+    /// Громкость звука, когда окно неактивно: 0 — полное приглушение,
+    /// 1 — без приглушения. Множитель ко всем шинам.
+    #[serde(default = "default_volume")]
+    pub volume_unfocused: f32,
 
     /// Ограничитель частоты кадров (категория «Графика»).
     #[serde(default)]
@@ -603,6 +607,7 @@ impl Default for Settings {
             volume_effect: default_effect(),
             volume_creature: default_creature(),
             volume_ui: default_ui(),
+            volume_unfocused: default_volume(),
             fps_limit: FpsLimit::default(),
             window_mode: WindowModeSetting::default(),
             antialias: AntiAlias::default(),
@@ -653,6 +658,7 @@ impl Settings {
         self.volume_effect = clamp01(self.volume_effect, default_effect());
         self.volume_creature = clamp01(self.volume_creature, default_creature());
         self.volume_ui = clamp01(self.volume_ui, default_ui());
+        self.volume_unfocused = clamp01(self.volume_unfocused, default_volume());
     }
 
     /// Итоговая громкость шины: общая * частная.
@@ -672,11 +678,25 @@ impl Settings {
     pub fn amplitude_for(&self, bus: SoundBus) -> f32 {
         self.bus_volume(bus).powi(2)
     }
+
+    /// Множитель громкости по состоянию окна: в фокусе звук не приглушается,
+    /// вне фокуса действует значение ползунка «Громкость неактивного окна».
+    pub fn focus_gain(&self, active: bool) -> f32 {
+        if active { 1.0 } else { self.volume_unfocused }
+    }
+
+    /// Амплитуда для bevy с учётом неактивного окна (то же возведение в
+    /// квадрат, что и в `amplitude_for`).
+    pub fn amplitude_for_focus(&self, bus: SoundBus, active: bool) -> f32 {
+        let gain = self.focus_gain(active);
+        self.amplitude_for(bus) * gain * gain
+    }
 }
 
-/// Громкость для bevy: с учётом возведения в квадрат (см. amplitude_for).
-pub fn volume_for(settings: &Settings, bus: SoundBus) -> Volume {
-    Volume::Linear(settings.amplitude_for(bus))
+/// Громкость для bevy: с учётом неактивного окна и возведения в квадрат
+/// (см. `amplitude_for_focus`).
+pub fn volume_for_focus(settings: &Settings, bus: SoundBus, active: bool) -> Volume {
+    Volume::Linear(settings.amplitude_for_focus(bus, active))
 }
 
 fn clamp01(value: f32, fallback: f32) -> f32 {

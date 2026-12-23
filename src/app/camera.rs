@@ -57,6 +57,14 @@ impl CameraTarget {
         self.height_velocity = 0.0;
     }
 
+    /// Тайл под центром камеры.
+    pub(crate) fn tile(&self) -> crate::simulation::TilePos {
+        crate::simulation::TilePos {
+            x: (self.target.x / WORLD_TILE_SIZE).floor() as i32,
+            y: (self.target.y / WORLD_TILE_SIZE).floor() as i32,
+        }
+    }
+
     fn camera_transform(
         &self,
         distance: f32,

@@ -92,7 +92,7 @@ pub(crate) fn toggle_player_mode(
             // продолжило бы путь к устаревшей точке (цель осталась с
             // момента захвата, а существо ушло далеко).
             if let Some(entity) = state.controlled_entity_mut() {
-                reset_fsm_motion(entity);
+                entity.reset_fsm_motion();
             }
             state.set_controlled(None);
         }
@@ -117,19 +117,10 @@ pub(crate) fn toggle_player_mode(
             // спрайт анимировал бы FSM-путь, которым существо больше не
             // идёт, а захваченный лежащим оставался бы лежащим до ввода.
             if let Some(entity) = state.controlled_entity_mut() {
-                reset_fsm_motion(entity);
+                entity.reset_fsm_motion();
             }
         }
     }
-}
-
-/// Сброс движения FSM в стояние: цель приравнивается к позиции, счётчики
-/// обнуляются. Общая точка захвата/отпускания существа (F1).
-fn reset_fsm_motion(entity: &mut crate::simulation::SimEntity) {
-    entity.state = crate::simulation::EntityState::Standing;
-    entity.state_ticks = 0;
-    entity.target = entity.pos;
-    entity.stuck_ticks = 0;
 }
 
 /// Бинды движения — направление игрока. Пока фокус в текстовом поле

@@ -158,6 +158,7 @@ fn tick_world(
     mut timing: ResMut<TickTiming>,
     book: Res<CraftBookRes>,
     mut fired: Local<Vec<(u64, Task)>>,
+    mut last_ai_driven: Local<bool>,
 ) {
     // На паузе тики не генерируются и аккумулятор не растёт:
     // стоит и захваченное существо — оно часть мира. Пока идёт фоновая
@@ -197,6 +198,9 @@ fn tick_world(
         let ai_driven = state.controlled_ai;
         let mut died = false;
         if let Some(world) = state.world.as_mut() {
+            if ai_driven != *last_ai_driven  && let Some(entity) = world.entities.get_mut(actor) {
+                entity.reset_fsm_motion();
+            }
             if !ai_driven {
                 for _ in 0..ticks {
                     crate::simulation::actions::step_direction(world, actor, input.dir);
@@ -216,6 +220,7 @@ fn tick_world(
             state.set_controlled(None);
         }
     }
+    *last_ai_driven = state.mode == GameMode::Player && state.controlled.is_some() && state.controlled_ai;
 
     // Dirty-флаги изымаются до мутации мира: события растительности
     // дописывают позиции изменённых тайлов (с каналом причины), рендер
