@@ -13,9 +13,12 @@ use crate::simulation::objects::{ObjectKind, WorldObject};
 use crate::simulation::world::WorldPos;
 use crate::simulation::TILE_SIZE;
 use crate::ui::bottom_panel::{PanelMenu, PanelMenuState};
+use crate::ui::creative::CreativeUi;
 use crate::ui::inspector::{BuildingInspectorUi, InspectorUi, inspectable};
+use crate::ui::inventory::InventoryUi;
+use crate::ui::stations::StationUi;
 use crate::ui::window::ui_cursor;
-use crate::ui::{BlocksWorldInput, cursor_over_ui};
+use crate::ui::{BlocksWorldInput, UiDragBlockers, cursor_over_ui};
 
 use super::helpers::{cursor_world_pos, cursor_world_tile, entity_at};
 
@@ -56,8 +59,7 @@ pub(crate) fn editor_delete_input(
     blockers: Query<(&ComputedNode, &UiGlobalTransform, &Visibility), With<BlocksWorldInput>>,
     atlases: Option<Res<TextureAtlases>>,
     visuals: Res<EntitySpriteVisuals>,
-    inspector: Res<InspectorUi>,
-    building: Res<BuildingInspectorUi>,
+    ui_drag: UiDragBlockers,
     mut drag_distance: Local<Option<f32>>,
 ) {
     // Движение вычитываем всегда (иначе сообщения копятся), но длину
@@ -67,8 +69,8 @@ pub(crate) fn editor_delete_input(
         *drag_distance = None;
         return;
     }
-    // Пока идёт перетаскивание в окне, ПКМ отменяет его, а не удаляет объект.
-    if inspector.is_dragging() || building.is_dragging() {
+    // Пока идёт перетаскивание в UI, ПКМ отменяет его, а не удаляет объект.
+    if ui_drag.is_dragging() {
         motion.clear();
         *drag_distance = None;
         return;
@@ -156,14 +158,20 @@ pub(crate) fn editor_entity_drag(
     focus: Res<WindowFocusState>,
     state: Res<GameState>,
     mut selection: ResMut<EditorSelection>,
-    mut building: ResMut<BuildingInspectorUi>,
-    mut inspector: ResMut<InspectorUi>,
     ui_scale: Res<UiScale>,
     mut queue: ResMut<CommandQueueRes>,
     cameras: Query<(&Camera, &Transform), With<Camera2d>>,
     blockers: Query<(&ComputedNode, &UiGlobalTransform, &Visibility), With<BlocksWorldInput>>,
     atlases: Option<Res<TextureAtlases>>,
     visuals: Res<EntitySpriteVisuals>,
+    // UI-ресурсы и инспекторы одним кортежем: у систем Bevy предел параметров.
+    (mut building, mut inspector, inventory, station, creative): (
+        ResMut<BuildingInspectorUi>,
+        ResMut<InspectorUi>,
+        Res<InventoryUi>,
+        Res<StationUi>,
+        Res<CreativeUi>,
+    ),
     mut dragged: Local<Option<u64>>,
     // Накопленное движение мыши с момента нажатия СКМ: клик без
     // перетаскивания (порог в пикселях) открывает окно-инспектор.
@@ -174,7 +182,14 @@ pub(crate) fn editor_entity_drag(
     // Потеря фокуса окна: отпускание кнопки могло не дойти до игры
     // (например, кнопку отпустили в другом окне), поэтому перетаскивание
     // завершаем сразу, не дожидаясь следующего нажатия.
-    if state.mode != GameMode::Observer || !focus.focused {
+    if state.mode != GameMode::Observer
+        || !focus.focused
+        || inspector.is_dragging()
+        || building.is_dragging()
+        || inventory.drag.is_some()
+        || station.drag.is_some()
+        || creative.is_dragging()
+    {
         motion.clear();
         *dragged = None;
         if selection.hovered.is_some() {

@@ -6,6 +6,7 @@ use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::ui_widgets::Button;
 
+use crate::app::localization::Localization;
 use crate::simulation::crafts::GRID_SLOTS;
 use crate::simulation::items::{ARMOR_LAYOUT, SlotArea, SlotRef};
 use crate::simulation::ItemStack;
@@ -27,13 +28,13 @@ use super::{
 pub(crate) struct SlotCount;
 
 impl SlotArea {
-    /// Заголовок секции (мусорка спавнится без заголовка).
-    fn title(self) -> &'static str {
+    /// Ключ заголовка секции.
+    fn title_key(self) -> &'static str {
         match self {
-            SlotArea::Misc => "Предметы",
-            SlotArea::Armor => "Броня",
-            SlotArea::Clothes => "Одежда",
-            SlotArea::Bauble => "Косметика",
+            SlotArea::Misc => "ui.section_items.text",
+            SlotArea::Armor => "ui.section_armor.text",
+            SlotArea::Clothes => "ui.section_clothes.text",
+            SlotArea::Bauble => "ui.section_bauble.text",
             SlotArea::Trash => "",
         }
     }
@@ -46,7 +47,11 @@ impl SlotArea {
 /// слой остаётся и навсегда перехватывает клики по UI. Маркер блокировки
 /// карты (`BlocksWorldInput`) — только на самой панели: карта за пределами
 /// окна кликается.
-pub(crate) fn spawn_inventory(commands: &mut Commands, font: &UiFont) {
+pub(crate) fn spawn_inventory(
+    commands: &mut Commands,
+    font: &UiFont,
+    loc: &Localization,
+) {
     commands
         .spawn((
             Node {
@@ -78,7 +83,7 @@ pub(crate) fn spawn_inventory(commands: &mut Commands, font: &UiFont) {
                 ))
                 .with_children(|panel| {
                     panel.spawn((
-                        Text::new("Инвентарь"),
+                        Text::new(loc.get("ui.inventory_title.text")),
                         TextFont {
                             font: font.0.clone().into(),
                             font_size: 20.0.into(),
@@ -97,8 +102,14 @@ pub(crate) fn spawn_inventory(commands: &mut Commands, font: &UiFont) {
                             ..default()
                         })
                         .with_children(|content| {
-                            spawn_section(content, SlotArea::Armor, font, SectionLayout::Column);
-                            spawn_section(content, SlotArea::Clothes, font, SectionLayout::Column);
+                            spawn_section(content, SlotArea::Armor, font, loc, SectionLayout::Column);
+                            spawn_section(
+                                content,
+                                SlotArea::Clothes,
+                                font,
+                                loc,
+                                SectionLayout::Column,
+                            );
                             // Мусорка завершает колонку косметики снизу.
                             content
                                 .spawn(Node {
@@ -110,6 +121,7 @@ pub(crate) fn spawn_inventory(commands: &mut Commands, font: &UiFont) {
                                         column,
                                         SlotArea::Bauble,
                                         font,
+                                        loc,
                                         SectionLayout::Column,
                                     );
                                     spawn_trash(column, font);
@@ -125,9 +137,10 @@ pub(crate) fn spawn_inventory(commands: &mut Commands, font: &UiFont) {
                                         right,
                                         SlotArea::Misc,
                                         font,
+                                        loc,
                                         SectionLayout::Rows,
                                     );
-                                    spawn_crafting(right, font);
+                                    spawn_crafting(right, font, loc);
                                 });
                         });
                 });
@@ -148,6 +161,7 @@ fn spawn_section(
     panel: &mut ChildSpawnerCommands,
     area: SlotArea,
     font: &UiFont,
+    loc: &Localization,
     layout: SectionLayout,
 ) {
     panel
@@ -158,7 +172,7 @@ fn spawn_section(
         })
         .with_children(|block| {
             block.spawn((
-                Text::new(area.title()),
+                Text::new(loc.get(area.title_key())),
                 TextFont {
                     font: font.0.clone().into(),
                     font_size: 13.0.into(),
@@ -360,7 +374,11 @@ pub(crate) fn refresh_slots(
 }
 
 /// Меню крафта 3x3 (как в Minecraft): сетка 3x3 и слот результата.
-fn spawn_crafting(panel: &mut ChildSpawnerCommands, font: &UiFont) {
+fn spawn_crafting(
+    panel: &mut ChildSpawnerCommands,
+    font: &UiFont,
+    loc: &Localization,
+) {
     panel
         .spawn(Node {
             flex_direction: FlexDirection::Column,
@@ -369,7 +387,7 @@ fn spawn_crafting(panel: &mut ChildSpawnerCommands, font: &UiFont) {
         })
         .with_children(|block| {
             block.spawn((
-                Text::new("Крафт"),
+                Text::new(loc.get("ui.craft.text")),
                 TextFont {
                     font: font.0.clone().into(),
                     font_size: 13.0.into(),

@@ -315,7 +315,6 @@ impl InspectorItemTarget {
 /// Слот любого окна инспектора под курсором с учётом z-порядка: сначала
 /// верхнее окно существа, затем верхнее окно постройки. Если курсор над
 /// окном, но мимо слота, возвращает `None` (не проваливается под него).
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn hovered_inspector_target(
     inspector: &InspectorUi,
     building: &BuildingInspectorUi,

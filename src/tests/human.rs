@@ -108,7 +108,7 @@ fn inventory_respects_per_kind_max_stack() {
     assert_eq!(stash.items[0], None);
 }
 
-/// Движение человека: скорость 0.2 тайла/тик по каждому направлению,
+/// Движение человека: скорость 0.15 тайла/тик по каждому направлению,
 /// непроходимая клетка не пускает с проходимой, но не мешает скользить вдоль неё
 /// по другой оси; границы мира зажимаются.
 #[test]
@@ -119,22 +119,24 @@ fn human_step_moves_and_respects_blocked_tile() {
         world.set_terrain(TilePos { x: 10, y }, TileType::Lava);
     }
 
-    // Прямое движение: 0.2 тайла за тик.
+    // Прямое движение: 0.15 тайла за тик.
     let id = spawn_human(&mut world, WorldPos { x: 5.5, y: 5.5 });
     for _ in 0..10 {
         actions::step_direction(&mut world, id, (1.0, 0.0));
     }
-    assert!((pos_of(&world, id).x - 7.5).abs() < 1e-4, "x = {}", pos_of(&world, id).x);
+    assert!((pos_of(&world, id).x - 7.0).abs() < 1e-4, "x = {}", pos_of(&world, id).x);
 
     // Подход к стене вплотную: в тайл льда нога не ступает.
     let id = spawn_human(&mut world, WorldPos { x: 9.5, y: 5.5 });
     actions::step_direction(&mut world, id, (1.0, 0.0));
-    assert!((pos_of(&world, id).x - 9.7).abs() < 1e-4);
+    assert!((pos_of(&world, id).x - 9.65).abs() < 1e-4);
     actions::step_direction(&mut world, id, (1.0, 0.0));
-    assert!((pos_of(&world, id).x - 9.9).abs() < 1e-4);
+    assert!((pos_of(&world, id).x - 9.8).abs() < 1e-4);
+    actions::step_direction(&mut world, id, (1.0, 0.0));
+    assert!((pos_of(&world, id).x - 9.95).abs() < 1e-4);
     actions::step_direction(&mut world, id, (1.0, 0.0));
     assert!(
-        (pos_of(&world, id).x - 9.9).abs() < 1e-4,
+        (pos_of(&world, id).x - 9.95).abs() < 1e-4,
         "непроходимые клетки блокируют: x = {}",
         pos_of(&world, id).x
     );
@@ -149,7 +151,7 @@ fn human_step_moves_and_respects_blocked_tile() {
     let id = spawn_human(&mut world, WorldPos { x: 0.05, y: 0.05 });
     actions::step_direction(&mut world, id, (-1.0, -1.0));
     assert!(pos_of(&world, id).x >= 0.0 && pos_of(&world, id).y >= 0.0);
-    assert!(pos_of(&world, id).x < 0.2, "за границу не вышел: x = {}", pos_of(&world, id).x);
+    assert!(pos_of(&world, id).x < 0.15, "за границу не вышел: x = {}", pos_of(&world, id).x);
 }
 
 // Гора — общее правило мира: человек замедляется вдвое так же, как существа.
@@ -558,17 +560,17 @@ fn controlled_render_pos_interpolates_and_settles() {
     let mut world = World::new(WorldSize::new(256), 1);
     let id = spawn_human(&mut world, WorldPos { x: 5.0, y: 5.0 });
     actions::step_direction(&mut world, id, (1.0, 0.0));
-    assert_eq!(pos_of(&world, id).x, 5.2);
+    assert_eq!(pos_of(&world, id).x, 5.15);
 
     // Половина тика: ровно середина отрезка прошлого шага.
     let half = TickAccumulator { seconds: 0.025 };
     let mid = controlled_render_pos(world.entities.get(id).unwrap(), &half);
-    assert!((mid.x - 5.1).abs() < 1e-4, "x = {}", mid.x);
+    assert!((mid.x - 5.075).abs() < 1e-4, "x = {}", mid.x);
 
     // Аккумулятор за пределами шага зажимается: не улетаем за позицию тика.
     let over = TickAccumulator { seconds: 1.0 };
     let end = controlled_render_pos(world.entities.get(id).unwrap(), &over);
-    assert!((end.x - 5.2).abs() < 1e-4);
+    assert!((end.x - 5.15).abs() < 1e-4);
 
     // Стоящее существо: сегмент схлопнут, позиция кадра не дрейфует обратно
     // к точке старта шага.
@@ -576,7 +578,29 @@ fn controlled_render_pos_interpolates_and_settles() {
     actions::step_direction(&mut world, still, (1.0, 0.0));
     actions::step_direction(&mut world, still, (0.0, 0.0));
     let frozen = controlled_render_pos(world.entities.get(still).unwrap(), &half);
-    assert_eq!((frozen.x, frozen.y), (5.2, 5.0));
+    assert_eq!((frozen.x, frozen.y), (5.15, 5.0));
+}
+
+/// Захваченное существо двигается и голодает по общему тику мира:
+/// `World::tick_entities` принимает направление ввода, двигает существо
+/// и списывает сытость без отдельного app-слоя.
+#[test]
+fn controlled_tick_moves_and_ticks_hunger_in_world() {
+    let mut world = World::new(WorldSize::new(256), 1);
+    let id = spawn_human(&mut world, WorldPos { x: 5.5, y: 5.5 });
+    let hunger_before = entity(&world, id).hunger.value();
+
+    world.tick_entities(
+        1,
+        Some(crate::simulation::ControlledTick {
+            actor: id,
+            dir: (1.0, 0.0),
+        }),
+    );
+
+    assert!(pos_of(&world, id).x > 5.5, "существо сдвинулось по вводу");
+    let hunger_after = entity(&world, id).hunger.value();
+    assert!(hunger_after < hunger_before, "голод тикает в мире");
 }
 
 /// Радиус взаимодействия: от существа до центра тайла, 2 тайла.

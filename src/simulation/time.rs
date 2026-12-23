@@ -104,21 +104,21 @@ impl Month {
         }
     }
 
-    /// Название месяца для UI.
-    pub fn label(self) -> &'static str {
+    /// Идентификатор месяца для ключа локализации.
+    pub fn id(self) -> &'static str {
         match self {
-            Month::March => "Март",
-            Month::April => "Апрель",
-            Month::May => "Май",
-            Month::June => "Июнь",
-            Month::July => "Июль",
-            Month::August => "Август",
-            Month::September => "Сентябрь",
-            Month::October => "Октябрь",
-            Month::November => "Ноябрь",
-            Month::December => "Декабрь",
-            Month::January => "Январь",
-            Month::February => "Февраль",
+            Month::March => "march",
+            Month::April => "april",
+            Month::May => "may",
+            Month::June => "june",
+            Month::July => "july",
+            Month::August => "august",
+            Month::September => "september",
+            Month::October => "october",
+            Month::November => "november",
+            Month::December => "december",
+            Month::January => "january",
+            Month::February => "february",
         }
     }
 }

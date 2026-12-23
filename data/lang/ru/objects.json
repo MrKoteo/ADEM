@@ -1,0 +1,16 @@
+{
+ "object": [
+  {"id": "tree", "name": "Дерево"},
+  {"id": "bush", "name": "Куст"},
+  {"id": "rock", "name": "Валун"},
+  {"id": "apple_tree", "name": "Яблоня"},
+  {"id": "cherry_bush", "name": "Вишнёвый куст"}
+ ],
+ "crop": [
+  {"id": "wheat", "name": "Пшеница"},
+  {"id": "beetroot", "name": "Свёкла"},
+  {"id": "carrot", "name": "Морковь"},
+  {"id": "potato", "name": "Картофель"},
+  {"id": "cherry", "name": "Вишня"}
+ ]
+}

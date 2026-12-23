@@ -26,17 +26,7 @@ pub enum SoundBus {
     Ui,
 }
 
-impl SoundBus {
-    /// Подпись в меню «Звуки».
-    pub fn label(self) -> &'static str {
-        match self {
-            SoundBus::Ambient => "Окружение",
-            SoundBus::Effect => "Эффекты",
-            SoundBus::Creature => "Существа",
-            SoundBus::Ui => "Интерфейс",
-        }
-    }
-}
+
 
 /// Ограничитель частоты кадров в категории «Графика».
 ///
@@ -114,7 +104,7 @@ impl AntiAlias {
     /// Подпись на кнопке.
     pub fn name(self) -> &'static str {
         match self {
-            AntiAlias::Off => "Выкл",
+            AntiAlias::Off => "Off",
             AntiAlias::Fxaa => "FXAA",
             AntiAlias::Msaa => "MSAA",
             AntiAlias::Smaa => "SMAA",
@@ -144,14 +134,6 @@ pub enum WindowModeSetting {
 }
 
 impl WindowModeSetting {
-    /// Подпись на кнопке.
-    pub fn name(self) -> &'static str {
-        match self {
-            WindowModeSetting::Windowed => "Оконный",
-            WindowModeSetting::Borderless => "Безрамочный",
-            WindowModeSetting::Exclusive => "Эксклюзивный",
-        }
-    }
     /// Следующий режим по клику.
     pub fn next(self) -> Self {
         match self {
@@ -216,25 +198,6 @@ impl ControlAction {
         ControlAction::MoveRight,
         ControlAction::DropItem,
     ];
-
-    /// Подпись действия в меню.
-    pub fn label(self) -> &'static str {
-        match self {
-            ControlAction::Pause => "Пауза",
-            ControlAction::TechMenu => "Меню технологий",
-            ControlAction::SocialMenu => "Меню институтов",
-            ControlAction::CreativeMenu => "Творческое меню",
-            ControlAction::Inventory => "Инвентарь",
-            ControlAction::EditorBack => "Назад (редактор)",
-            ControlAction::ThrowItem => "Бросить предмет",
-            ControlAction::ConstructionMenu => "Меню строительства",
-            ControlAction::MoveUp => "Вверх",
-            ControlAction::MoveDown => "Вниз",
-            ControlAction::MoveLeft => "Влево",
-            ControlAction::MoveRight => "Вправо",
-            ControlAction::DropItem => "Положить предмет",
-        }
-    }
 
     /// Клавиша по умолчанию (откат при битом имени в файле).
     pub fn default_key(self) -> KeyCode {
@@ -553,9 +516,16 @@ fn default_true() -> bool {
     true
 }
 
+fn default_language() -> String {
+    crate::app::localization::DEFAULT_LANGUAGE.to_string()
+}
+
 /// Настройки игрока из settings.json.
 #[derive(Resource, Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Settings {
+    /// Текущий язык интерфейса (каталог в `data/lang`).
+    #[serde(default = "default_language")]
+    pub language: String,
     /// Общая громкость. Множитель для всех остальных шин.
     #[serde(default = "default_volume")]
     pub volume: f32,
@@ -602,6 +572,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            language: default_language(),
             volume: default_volume(),
             volume_ambient: default_ambient(),
             volume_effect: default_effect(),
@@ -653,6 +624,9 @@ impl Settings {
     /// Значения из файла могут быть любыми (в том числе битыми),
     /// поэтому всё приводим к допустимому диапазону.
     pub fn clamp(&mut self) {
+        if self.language.trim().is_empty() {
+            self.language = default_language();
+        }
         self.volume = clamp01(self.volume, default_volume());
         self.volume_ambient = clamp01(self.volume_ambient, default_ambient());
         self.volume_effect = clamp01(self.volume_effect, default_effect());

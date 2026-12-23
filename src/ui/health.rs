@@ -17,6 +17,7 @@ use bevy::prelude::*;
 use bevy::ui::Pressed;
 use bevy::ui_widgets::{Activate, ActivateOnPress, Button};
 
+use crate::app::localization::Localization;
 use crate::app::state::{GameMode, GameState};
 use crate::simulation::armor::{ARMOR_RATING_MAX, rating as armor_rating};
 use crate::simulation::entities::SimEntity;
@@ -334,13 +335,18 @@ fn toggle_ai_visibility(state: Res<GameState>, mut roots: Query<&mut Node, With<
 /// Подпись и фон кнопки по состоянию: включённый ИИ — акцентная рамка.
 fn refresh_ai_toggle(
     state: Res<GameState>,
+    localization: Res<Localization>,
     mut labels: Query<&mut Text, With<AiToggleLabel>>,
     mut buttons: Query<
         (&mut BackgroundColor, &mut BorderColor, Has<Pressed>),
         (With<AiToggleButton>, With<Button>),
     >,
 ) {
-    let want_text = if state.controlled_ai { "ИИ: вкл" } else { "ИИ: выкл" };
+    let want_text = if state.controlled_ai {
+        localization.get("ui.ai_toggle_on.text")
+    } else {
+        localization.get("ui.ai_toggle_off.text")
+    };
     for text in &mut labels {
         crate::ui::set_text_if_neq(text, want_text);
     }

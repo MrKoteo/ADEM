@@ -14,6 +14,7 @@ use bevy::prelude::*;
 use bevy::ui_widgets::{Activate, Button, TextInput};
 
 use crate::app::input::cursor_world_tile;
+use crate::app::localization::Localization;
 use crate::app::settings::{ControlAction, Settings};
 use crate::app::state::{CommandQueueRes, GameMode, GameState};
 use crate::simulation::commands::Command;
@@ -25,7 +26,7 @@ use crate::ui::pause_menu::BindingCapture;
 use crate::ui::style;
 use crate::ui::text_input_focused;
 use crate::ui::tooltip::ItemNames;
-use crate::ui::BlocksWorldInput;
+use crate::ui::{BlocksWorldInput, UiDragBlockers};
 
 pub struct ConstructionPlugin;
 
@@ -112,6 +113,7 @@ fn toggle_construction(
     font: Res<UiFont>,
     icons: Res<UiIcons>,
     names: Res<ItemNames>,
+    localization: Res<Localization>,
     roots: Query<Entity, With<ConstructionRoot>>,
 ) {
     if text_input_focused(&focus, &text_inputs) || capture.0.is_some() || state.active_menu.is_some()
@@ -145,7 +147,7 @@ fn toggle_construction(
         commands.entity(e).despawn();
     }
     if construction.open {
-        spawn_window(&mut commands, &font, &icons, &names);
+        spawn_window(&mut commands, &font, &icons, &names, &localization);
     }
 }
 
@@ -201,6 +203,7 @@ fn spawn_window(
     font: &UiFont,
     icons: &UiIcons,
     names: &ItemNames,
+    loc: &Localization,
 ) {
     commands
         .spawn((
@@ -233,7 +236,7 @@ fn spawn_window(
                 ))
                 .with_children(|panel| {
                     panel.spawn((
-                        Text::new("Строительство"),
+                        Text::new(loc.get("ui.construction_title.text")),
                         TextFont {
                             font: font.0.clone().into(),
                             font_size: 20.0.into(),
@@ -242,7 +245,7 @@ fn spawn_window(
                         TextColor(style::TEXT),
                     ));
                     panel.spawn((
-                        Text::new("ПКМ по карте — построить, ESC или C — отмена"),
+                        Text::new(loc.get("ui.construction_hint.text")),
                         TextFont {
                             font: font.0.clone().into(),
                             font_size: 11.0.into(),
@@ -255,7 +258,7 @@ fn spawn_window(
                     // редактором).
                     for kind in BuildingKind::ALL {
                         if build_cost(kind).is_some() {
-                            spawn_entry(panel, kind, font, icons, names);
+                            spawn_entry(panel, kind, font, icons, names, loc);
                         }
                     }
                 });
@@ -269,8 +272,9 @@ fn spawn_entry(
     font: &UiFont,
     icons: &UiIcons,
     names: &ItemNames,
+    loc: &Localization,
 ) {
-    let name = building_name(kind);
+    let name = loc.get(building_key(kind));
     let price = match build_cost(kind) {
         Some(cost) => cost
             .iter()
@@ -324,18 +328,18 @@ fn spawn_entry(
         });
 }
 
-/// Название постройки для меню (предметные названия — в info/items.json).
-/// Публично: тултипы нижней панели редактора показывают те же названия.
-pub(crate) fn building_name(kind: BuildingKind) -> &'static str {
+/// Ключ локализации названия постройки: меню строительства, станции,
+/// инспекторы и тултипы нижней панели показывают одно название.
+pub(crate) fn building_key(kind: BuildingKind) -> &'static str {
     match kind {
-        BuildingKind::Campfire => "Костёр",
-        BuildingKind::Workshop => "Мастерская",
-        BuildingKind::Furnace => "Печь",
-        BuildingKind::Barrel => "Бочка",
-        BuildingKind::BlastFurnace => "Плавильная печь",
-        BuildingKind::Storage => "Склад",
-        BuildingKind::SmithingTable => "Кузнечный стол",
-        BuildingKind::Hut => "Шалаш",
+        BuildingKind::Campfire => "building.campfire.name",
+        BuildingKind::Workshop => "building.workshop.name",
+        BuildingKind::Furnace => "building.furnace.name",
+        BuildingKind::Barrel => "building.barrel.name",
+        BuildingKind::BlastFurnace => "building.blast_furnace.name",
+        BuildingKind::Storage => "building.storage.name",
+        BuildingKind::SmithingTable => "building.smithing_table.name",
+        BuildingKind::Hut => "building.hut.name",
     }
 }
 
@@ -372,9 +376,10 @@ fn construction_place_input(
     mut queue: ResMut<CommandQueueRes>,
     cameras: Query<(&Camera, &Transform), With<Camera2d>>,
     blockers: Query<(&ComputedNode, &UiGlobalTransform, &Visibility), With<BlocksWorldInput>>,
+    ui_drag: UiDragBlockers,
     mut drag: Local<Option<crate::simulation::TilePos>>,
 ) {
-    if !mouse.pressed(MouseButton::Right) {
+    if !mouse.pressed(MouseButton::Right) || ui_drag.is_dragging() {
         *drag = None;
         return;
     }

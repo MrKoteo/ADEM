@@ -7,6 +7,7 @@ use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
 
 use crate::app::camera::CameraTarget;
+use crate::app::localization::Localization;
 use crate::app::state::{ClockRes, GameState, SchedulerRes, TickTiming};
 use crate::rendering::RenderMetrics;
 use crate::simulation::moon;
@@ -49,7 +50,11 @@ impl FpsCounter {
 struct FpsText;
 
 /// Создаёт текстовый узел FPS в верхнем левом углу.
-fn spawn_fps_text(mut commands: Commands, font: Res<UiFont>) {
+fn spawn_fps_text(
+    mut commands: Commands,
+    font: Res<UiFont>,
+    localization: Res<Localization>,
+) {
     commands.spawn((
         Node {
             position_type: PositionType::Absolute,
@@ -60,7 +65,7 @@ fn spawn_fps_text(mut commands: Commands, font: Res<UiFont>) {
         },
         BackgroundColor(style::BACKGROUND),
         children![(
-            Text::new("FPS: --"),
+            Text::new(localization.format("ui.fps_line.text", &["--"])),
             TextFont {
                 font: font.0.clone().into(),
                 font_size: 14.0.into(),
@@ -84,6 +89,7 @@ fn update_fps(
     state: Res<GameState>,
     camera: Res<CameraTarget>,
     sched: Res<SchedulerRes>,
+    localization: Res<Localization>,
     keys: Res<ButtonInput<KeyCode>>,
     focus: Res<InputFocus>,
     text_inputs: Query<(), With<bevy::ui_widgets::TextInput>>,
@@ -120,22 +126,42 @@ fn update_fps(
             })
             .unwrap_or_else(|| "--".to_string());
 
-        let moon_phase = moon::phase_label(moon::phase(clock.tick));
+        let month_id = clock.month_name().id();
+        let month_key = format!("month.{month_id}.name");
+        let month_name = localization.get(&month_key);
+        let moon_key = format!("moon_phase.{}.name", moon::phase(clock.tick));
+        let moon_phase = localization.get(&moon_key);
+        let time = format!(
+            "{:02}:{:02}",
+            clock.hour_of_day(),
+            clock.minute_of_hour()
+        );
         // Календарные величины отображаются с единицы: в симуляции они с нуля.
         // Месяц показывается названием (12 месяцев, год начинается с марта).
+        let fps_value = format!("{:.1}", fps.current_fps);
         let mut panel = format!(
-            "FPS: {:.1}\nГод: {},  Месяц: {},  День: {},  {:02}:{:02}\nТемпература: {temperature}\nФаза луны: {moon_phase}",
-            fps.current_fps,
-            clock.year() + 1,
-            clock.month_name().label(),
-            clock.day_of_month() + 1,
-            clock.hour_of_day(),
-            clock.minute_of_hour(),
+            "{}\n{}\n{}\n{}",
+            localization.format("ui.fps_line.text", &[&fps_value]),
+            localization.format(
+                "ui.fps_date.text",
+                &[
+                    &(clock.year() + 1).to_string(),
+                    month_name,
+                    &(clock.day_of_month() + 1).to_string(),
+                    &time,
+                ],
+            ),
+            localization.format("ui.fps_temperature.text", &[&temperature]),
+            localization.format("ui.fps_moon.text", &[moon_phase]),
         );
         if *extended {
             // Время тика показываем только после первого исполненного тика.
             if timing.avg_ms > 0.0 {
-                panel.push_str(&format!("\nТик: {:.2} мс", timing.avg_ms));
+                panel.push('\n');
+                panel.push_str(&localization.format(
+                    "ui.fps_tick.text",
+                    &[&format!("{:.2}", timing.avg_ms)],
+                ));
             }
             // Оценка ОЗУ (мир + планировщик) и бюджет на тайл — основной показатель
             // больших карт. Пересчёт дорогой (обход всех чанков), поэтому кэшируем
@@ -148,21 +174,27 @@ fn update_fps(
                 }
                 let bytes = fps.memory_bytes.unwrap_or(0) as f32;
                 let tiles = (world.size.tiles() as u64).max(1).pow(2) as f32;
-                panel.push_str(&format!(
-                    "\nМир: {:.1} МБ (~{:.2} Б/тайл)",
-                    bytes / (1024.0 * 1024.0),
-                    bytes / tiles,
+                panel.push('\n');
+                panel.push_str(&localization.format(
+                    "ui.fps_memory.text",
+                    &[
+                        &format!("{:.1}", bytes / (1024.0 * 1024.0)),
+                        &format!("{:.2}", bytes / tiles),
+                    ],
                 ));
             }
             // Накопители рендера пересчитываются в «за секунду» (панель ходит каждые 0.5 с).
-            panel.push_str(&format!(
-                "\nБлоки: {}, узлов декора: {}\nDirty: рельеф {}/с, декор {}/с, перестроек {}/с, меши {:.1} мс/с",
-                metrics.visible_blocks,
-                metrics.block_sprites,
-                (metrics.terrain_events as f32 / secs).round() as u32,
-                (metrics.decor_events as f32 / secs).round() as u32,
-                (metrics.rebuilds as f32 / secs).round() as u32,
-                metrics.mesh_build_ms / secs,
+            panel.push('\n');
+            panel.push_str(&localization.format(
+                "ui.fps_render.text",
+                &[
+                    &metrics.visible_blocks.to_string(),
+                    &metrics.block_sprites.to_string(),
+                    &((metrics.terrain_events as f32 / secs).round() as u32).to_string(),
+                    &((metrics.decor_events as f32 / secs).round() as u32).to_string(),
+                    &((metrics.rebuilds as f32 / secs).round() as u32).to_string(),
+                    &format!("{:.1}", metrics.mesh_build_ms / secs),
+                ],
             ));
         }
         for mut t in &mut text {

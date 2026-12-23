@@ -73,17 +73,30 @@ const STAGE_CONTENT: f32 = 0.96;
 const STAGE_WILDLIFE: f32 = 0.98;
 
 /// Генерация мира с проверкой отмены на каждом проходе и отчётом о прогрессе
-/// (`progress` получает долю 0..=1 — для прогресс-бара в UI).
+/// (`progress` получает долю 0..=1 — для прогресса-бара в UI). Архетип
+/// выбирается детерминированно из seed.
+#[cfg(test)]
 pub fn generate_world_cancellable(
     size: WorldSize,
     seed: u64,
     cancelled: &dyn Fn() -> bool,
     progress: &dyn Fn(f32),
 ) -> Option<World> {
+    generate_world_with_archetype(size, seed, None, cancelled, progress)
+}
+
+/// Генерация мира с фиксированным архетипом рельефа (`None` — выбор по seed).
+pub fn generate_world_with_archetype(
+    size: WorldSize,
+    seed: u64,
+    archetype: Option<MapArchetype>,
+    cancelled: &dyn Fn() -> bool,
+    progress: &dyn Fn(f32),
+) -> Option<World> {
     progress(0.0);
     let mut world = World::new(size, seed);
     let n = size.tiles() as i32;
-    let archetype = MapArchetype::for_seed(seed);
+    let archetype = archetype.unwrap_or_else(|| MapArchetype::for_seed(seed));
 
     let mut heights = HeightField::new(n as usize);
     // Глубина ниже уровня моря по исходной высоте: только для поиска моря.

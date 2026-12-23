@@ -65,7 +65,7 @@ pub use crafts::{
 };
 pub use crops::{Crop, CropKind, CROP_KIND_COUNT, MAX_CROP_STAGES};
 pub use dirty::DirtyTiles;
-pub use entities::{EntityKind, EntityStore, EntityState, Facing, Gender, HumanGoal, HumanMind, SimEntity, SocialRole};
+pub use entities::{ControlledTick, EntityKind, EntityStore, EntityState, Facing, Gender, HumanGoal, HumanMind, SimEntity, SocialRole};
 pub use knowledge::{KnowledgeCatalog, KnowledgeInfo, KnowledgeKind, KnowledgeSet, MAX_KNOWLEDGE};
 pub use hunger::{Activity, Hunger, EAT_COOLDOWN_TICKS, HUNGER_MAX};
 pub use item_entity::{ItemEntities, ItemEntity};

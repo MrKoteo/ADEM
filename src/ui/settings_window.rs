@@ -11,15 +11,16 @@
 use bevy::input::{ButtonState, keyboard::KeyboardInput};
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
-use bevy::ui::Outline;
-use bevy::ui::Pressed;
+use bevy::ui::{Outline, Pressed, RelativeCursorPosition, ScrollPosition};
 use bevy::ui_widgets::Button;
 
 use crate::app::audio::{SoundGate, UiSounds, play_menu_sound};
+use crate::app::localization::Localization;
 use crate::app::settings::{ControlAction, Settings, SoundBus, keycode_name};
 use crate::app::state::WindowFocusState;
-use crate::ui::style;
 use crate::ui::pause_menu::{MenuAction, MenuFonts, PauseMenuRoot, PauseMenuView, action_button, rebuild_menu};
+use crate::ui::style;
+use crate::ui::widgets::scroll::{ScrollArea, scroll_area_node};
 
 /// Категория настроек.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,25 +29,33 @@ pub enum SettingsCategory {
     Graphics,
     Sounds,
     Controls,
+    Language,
 }
 
 impl SettingsCategory {
-    /// Подпись и заголовок категории.
-    pub fn name(self) -> &'static str {
+    /// Ключ локализации подписи и заголовка категории.
+    fn name_key(self) -> &'static str {
         match self {
-            SettingsCategory::Gameplay => "Геймплей",
-            SettingsCategory::Graphics => "Графика",
-            SettingsCategory::Sounds => "Звуки",
-            SettingsCategory::Controls => "Управление",
+            SettingsCategory::Gameplay => "ui.category_gameplay.text",
+            SettingsCategory::Graphics => "ui.category_graphics.text",
+            SettingsCategory::Sounds => "ui.category_sounds.text",
+            SettingsCategory::Controls => "ui.category_controls.text",
+            SettingsCategory::Language => "ui.category_language.text",
         }
     }
 
+    /// Подпись и заголовок категории.
+    pub fn name(self, loc: &Localization) -> &str {
+        loc.get(self.name_key())
+    }
+
     /// Все категории в порядке меню.
-    pub const ALL: [SettingsCategory; 4] = [
+    pub const ALL: [SettingsCategory; 5] = [
         SettingsCategory::Gameplay,
         SettingsCategory::Graphics,
         SettingsCategory::Sounds,
         SettingsCategory::Controls,
+        SettingsCategory::Language,
     ];
 }
 
@@ -96,12 +105,16 @@ impl VolumeSlider {
     ];
 
     /// Название в меню.
-    fn name(self) -> &'static str {
-        match self {
-            VolumeSlider::Master => "Общая громкость",
-            VolumeSlider::Bus(bus) => bus.label(),
-            VolumeSlider::Unfocused => "Громкость неактивного окна",
-        }
+    fn name(self, loc: &Localization) -> &str {
+        let key = match self {
+            VolumeSlider::Master => "ui.volume_master.text",
+            VolumeSlider::Bus(SoundBus::Ambient) => "ui.volume_ambient.text",
+            VolumeSlider::Bus(SoundBus::Effect) => "ui.volume_effect.text",
+            VolumeSlider::Bus(SoundBus::Creature) => "ui.volume_creature.text",
+            VolumeSlider::Bus(SoundBus::Ui) => "ui.volume_ui.text",
+            VolumeSlider::Unfocused => "ui.volume_unfocused.text",
+        };
+        loc.get(key)
     }
 
     /// Текущее значение, 0..1.
@@ -129,8 +142,9 @@ impl VolumeSlider {
     }
 
     /// Подпись «Название: N%».
-    fn label(self, s: &Settings) -> String {
-        format!("{}: {:.0}%", self.name(), self.get(s) * 100.0)
+    fn label(self, s: &Settings, loc: &Localization) -> String {
+        let percent = format!("{:.0}", self.get(s) * 100.0);
+        loc.format("ui.slider_label.text", &[self.name(loc), &percent])
     }
 }
 
@@ -147,41 +161,54 @@ pub(crate) fn apply_settings_action(
     view: &mut PauseMenuView,
     roots: &Query<Entity, With<PauseMenuRoot>>,
     fonts: &MenuFonts,
+    localization: &Localization,
     children: &Children,
     texts: &mut Query<&mut Text>,
 ) -> bool {
     match action {
         MenuAction::OpenCategory(category) => {
             *view = PauseMenuView::Category(category);
-            rebuild_menu(commands, roots, *view, settings, fonts);
+            rebuild_menu(commands, roots, *view, localization, settings, fonts);
         }
         MenuAction::BackToSettings => {
             *view = PauseMenuView::Settings;
-            rebuild_menu(commands, roots, *view, settings, fonts);
+            rebuild_menu(commands, roots, *view, localization, settings, fonts);
         }
         MenuAction::ResetSettings => {
-            *settings = Settings::default();
-            rebuild_menu(commands, roots, *view, settings, fonts);
+            *view = PauseMenuView::ConfirmReset;
+            rebuild_menu(commands, roots, *view, localization, settings, fonts);
         }
         MenuAction::TogglePauseOnFocusLoss => {
             settings.pause_on_focus_loss = !settings.pause_on_focus_loss;
-            update_first_button_text(children, texts, focus_loss_label(settings));
+            update_first_button_text(
+                children,
+                texts,
+                focus_loss_label(settings, localization),
+            );
         }
         MenuAction::CycleFpsLimit => {
             settings.fps_limit = settings.fps_limit.next();
-            update_first_button_text(children, texts, fps_label(settings));
+            update_first_button_text(children, texts, fps_label(settings, localization));
         }
         MenuAction::CycleWindowMode => {
             settings.window_mode = settings.window_mode.next();
-            update_first_button_text(children, texts, window_mode_label(settings));
+            update_first_button_text(
+                children,
+                texts,
+                window_mode_label(settings, localization),
+            );
         }
         MenuAction::CycleAntialias => {
             settings.antialias = settings.antialias.next();
-            update_first_button_text(children, texts, antialias_label(settings));
+            update_first_button_text(
+                children,
+                texts,
+                antialias_label(settings, localization),
+            );
         }
         MenuAction::ToggleLighting => {
             settings.lighting = !settings.lighting;
-            update_first_button_text(children, texts, lighting_label(settings));
+            update_first_button_text(children, texts, lighting_label(settings, localization));
         }
         _ => return false,
     }
@@ -199,31 +226,47 @@ fn update_first_button_text(children: &Children, texts: &mut Query<&mut Text>, t
 }
 
 /// Подпись тумблера «Пауза при потере фокуса».
-fn focus_loss_label(settings: &Settings) -> String {
-    format!(
-        "Пауза при потере фокуса: {}",
-        if settings.pause_on_focus_loss { "Да" } else { "Нет" }
-    )
+fn focus_loss_label(settings: &Settings, loc: &Localization) -> String {
+    let value = if settings.pause_on_focus_loss {
+        loc.get("ui.yes.text")
+    } else {
+        loc.get("ui.no.text")
+    };
+    loc.format("ui.pause_on_focus_loss.text", &[value])
 }
 
 /// Подпись кнопки «Ограничение FPS».
-fn fps_label(settings: &Settings) -> String {
-    format!("Ограничение FPS: {}", settings.fps_limit.name())
+fn fps_label(settings: &Settings, loc: &Localization) -> String {
+    loc.format("ui.fps_limit.text", &[settings.fps_limit.name()])
 }
 
 /// Подпись кнопки «Режим окна».
-fn window_mode_label(settings: &Settings) -> String {
-    format!("Режим окна: {}", settings.window_mode.name())
+fn window_mode_label(settings: &Settings, loc: &Localization) -> String {
+    let key = match settings.window_mode {
+        crate::app::settings::WindowModeSetting::Windowed => "ui.window_mode_windowed.text",
+        crate::app::settings::WindowModeSetting::Borderless => "ui.window_mode_borderless.text",
+        crate::app::settings::WindowModeSetting::Exclusive => "ui.window_mode_exclusive.text",
+    };
+    loc.format("ui.window_mode.text", &[loc.get(key)])
 }
 
 /// Подпись кнопки «Сглаживание».
-fn antialias_label(settings: &Settings) -> String {
-    format!("Сглаживание: {}", settings.antialias.name())
+fn antialias_label(settings: &Settings, loc: &Localization) -> String {
+    let value = match settings.antialias {
+        crate::app::settings::AntiAlias::Off => loc.get("ui.disabled.text"),
+        other => other.name(),
+    };
+    loc.format("ui.antialias.text", &[value])
 }
 
 /// Подпись тумблера «Освещение».
-fn lighting_label(settings: &Settings) -> String {
-    format!("Освещение: {}", if settings.lighting { "Вкл" } else { "Выкл" })
+fn lighting_label(settings: &Settings, loc: &Localization) -> String {
+    let value = if settings.lighting {
+        loc.get("ui.enabled.text")
+    } else {
+        loc.get("ui.disabled.text")
+    };
+    loc.format("ui.lighting.text", &[value])
 }
 
 // ---------- Слайдеры ----------
@@ -243,6 +286,7 @@ pub(crate) fn update_sliders(
     sounds: Res<UiSounds>,
     mut gate: ResMut<SoundGate>,
     mut settings: ResMut<Settings>,
+    localization: Res<Localization>,
     focus: Res<WindowFocusState>,
     bars: Query<(Entity, Has<Pressed>, &ComputedNode, &UiGlobalTransform, &SliderBar)>,
     mut texts: Query<&mut Text>,
@@ -270,17 +314,9 @@ pub(crate) fn update_sliders(
         };
         let kind = bar.0;
         let value = (normalized.x + 0.5).clamp(0.0, 1.0);
-        if refresh_slider_ui(kind, value, &mut settings, &mut texts, &labels, &fills, &mut nodes) {
-            // Значение реально сдвинулось — короткий блип (гейт режет
-            // очередь при быстрой тяге).
-            play_menu_sound(
-                &mut commands,
-                &sounds.slider,
-                &mut gate,
-                &time,
-                &settings,
-                &focus,
-            );
+        if refresh_slider_ui(kind, value, &mut settings, &localization, &mut texts, &labels, &fills, &mut nodes) {
+            // Значение сдвинулось — короткий блип.
+            play_menu_sound(&mut commands, &sounds.slider, &mut gate, &time, &settings, &focus);
         }
     }
 }
@@ -292,6 +328,7 @@ fn refresh_slider_ui(
     kind: VolumeSlider,
     value: f32,
     settings: &mut Settings,
+    localization: &Localization,
     texts: &mut Query<&mut Text>,
     labels: &Query<(Entity, &SliderLabel)>,
     fills: &Query<(Entity, &SliderFill)>,
@@ -303,7 +340,7 @@ fn refresh_slider_ui(
     }
     kind.set(settings, value);
 
-    let text = kind.label(settings);
+    let text = kind.label(settings, localization);
     for (label_entity, label) in labels {
         if label.0 == kind
             && let Ok(mut t) = texts.get_mut(label_entity)
@@ -379,18 +416,16 @@ pub(crate) fn capture_keybind(
 // ---------- Отрисовка ----------
 
 /// Корень настроек: категории, сброс, назад.
-pub(crate) fn build_settings_root(parent: &mut ChildSpawnerCommands, fonts: &MenuFonts) {
+pub(crate) fn build_settings_root(
+    parent: &mut ChildSpawnerCommands,
+    fonts: &MenuFonts,
+    loc: &Localization,
+) {
     for category in SettingsCategory::ALL {
-        action_button(
-            parent,
-            fonts,
-            category.name(),
-            MenuAction::OpenCategory(category),
-            style::TEXT,
-        );
+        action_button(parent, fonts, category.name(loc), MenuAction::OpenCategory(category), style::TEXT);
     }
-    action_button(parent, fonts, "Сбросить настройки", MenuAction::ResetSettings, style::RED);
-    action_button(parent, fonts, "Назад", MenuAction::BackToRoot, style::TEXT);
+    action_button(parent, fonts, loc.get("ui.reset_settings.text"), MenuAction::ResetSettings, style::RED);
+    action_button(parent, fonts, loc.get("ui.back.text"), MenuAction::BackToRoot, style::TEXT);
 }
 
 /// Содержимое категории настроек.
@@ -399,53 +434,58 @@ pub(crate) fn build_category(
     fonts: &MenuFonts,
     settings: &Settings,
     category: SettingsCategory,
+    loc: &Localization,
 ) {
     match category {
         SettingsCategory::Gameplay => {
-            action_button(
-                parent,
-                fonts,
-                &focus_loss_label(settings),
-                MenuAction::TogglePauseOnFocusLoss,
-                style::TEXT,
-            );
+            action_button(parent, fonts, &focus_loss_label(settings, loc), MenuAction::TogglePauseOnFocusLoss, style::TEXT);
         }
         SettingsCategory::Graphics => {
-            action_button(parent, fonts, &fps_label(settings), MenuAction::CycleFpsLimit, style::TEXT);
-            action_button(
-                parent,
-                fonts,
-                &window_mode_label(settings),
-                MenuAction::CycleWindowMode,
-                style::TEXT,
-            );
-            action_button(
-                parent,
-                fonts,
-                &antialias_label(settings),
-                MenuAction::CycleAntialias,
-                style::TEXT,
-            );
-            action_button(
-                parent,
-                fonts,
-                &lighting_label(settings),
-                MenuAction::ToggleLighting,
-                style::TEXT,
-            );
+            action_button(parent, fonts, &fps_label(settings, loc), MenuAction::CycleFpsLimit, style::TEXT);
+            action_button(parent, fonts, &window_mode_label(settings, loc), MenuAction::CycleWindowMode, style::TEXT);
+            action_button(parent, fonts, &antialias_label(settings, loc), MenuAction::CycleAntialias, style::TEXT);
+            action_button(parent, fonts, &lighting_label(settings, loc), MenuAction::ToggleLighting, style::TEXT);
         }
         SettingsCategory::Sounds => {
             for kind in VolumeSlider::ALL {
-                spawn_slider_row(parent, fonts, kind, settings);
+                spawn_slider_row(parent, fonts, kind, settings, loc);
             }
         }
         SettingsCategory::Controls => {
             for action in ControlAction::ALL {
-                spawn_bind_button(parent, fonts, action, settings);
+                spawn_bind_button(parent, fonts, action, settings, loc);
             }
         }
+        SettingsCategory::Language => {
+            let languages = loc.languages();
+            let content_height = languages.len() as f32 * 40.0 + languages.len().saturating_sub(1) as f32 * 8.0;
+            let height = content_height.clamp(40.0, 320.0);
+            parent
+                .spawn((
+                    Node {
+                        width: Val::Px(480.0),
+                        height: Val::Px(height),
+                        row_gap: Val::Px(8.0),
+                        ..scroll_area_node()
+                    },
+                    ScrollPosition::default(),
+                    RelativeCursorPosition::default(),
+                    ScrollArea::default(),
+                ))
+                .with_children(|scroll| {
+                    for index in 0..languages.len() {
+                        action_button(
+                            scroll,
+                            fonts,
+                            loc.language_name(index),
+                            MenuAction::SetLanguage(index),
+                            style::TEXT,
+                        );
+                    }
+                });
+        }
     }
-    action_button(parent, fonts, "Назад", MenuAction::BackToSettings, style::TEXT);
+    action_button(parent, fonts, loc.get("ui.back.text"), MenuAction::BackToSettings, style::TEXT);
 }
 
 /// Строка слайдера: подпись слева, полоса справа с заливкой.
@@ -454,6 +494,7 @@ fn spawn_slider_row(
     fonts: &MenuFonts,
     kind: VolumeSlider,
     settings: &Settings,
+    loc: &Localization,
 ) {
     parent
         .spawn((Node {
@@ -467,7 +508,7 @@ fn spawn_slider_row(
         },))
         .with_children(|row| {
             row.spawn((
-                Text::new(kind.label(settings)),
+                Text::new(kind.label(settings, loc)),
                 TextFont {
                     font: fonts.medium.clone().into(),
                     font_size: 15.0.into(),
@@ -503,12 +544,32 @@ fn spawn_slider_row(
         });
 }
 
+/// Ключ локализации подписи действия управления.
+fn control_action_key(action: ControlAction) -> &'static str {
+    match action {
+        ControlAction::Pause => "ui.control_pause.text",
+        ControlAction::TechMenu => "ui.control_tech_menu.text",
+        ControlAction::SocialMenu => "ui.control_social_menu.text",
+        ControlAction::CreativeMenu => "ui.control_creative_menu.text",
+        ControlAction::Inventory => "ui.control_inventory.text",
+        ControlAction::EditorBack => "ui.control_editor_back.text",
+        ControlAction::ThrowItem => "ui.control_throw_item.text",
+        ControlAction::ConstructionMenu => "ui.control_construction_menu.text",
+        ControlAction::MoveUp => "ui.control_move_up.text",
+        ControlAction::MoveDown => "ui.control_move_down.text",
+        ControlAction::MoveLeft => "ui.control_move_left.text",
+        ControlAction::MoveRight => "ui.control_move_right.text",
+        ControlAction::DropItem => "ui.control_drop_item.text",
+    }
+}
+
 /// Кнопка бинда: действие + текущая клавиша.
 fn spawn_bind_button(
     parent: &mut ChildSpawnerCommands,
     fonts: &MenuFonts,
     action: ControlAction,
     settings: &Settings,
+    loc: &Localization,
 ) {
     parent
         .spawn((
@@ -530,7 +591,7 @@ fn spawn_bind_button(
         ))
         .with_children(|b| {
             b.spawn((
-                Text::new(action.label()),
+                Text::new(loc.get(control_action_key(action))),
                 TextFont {
                     font: fonts.medium.clone().into(),
                     font_size: 16.0.into(),

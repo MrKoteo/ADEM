@@ -12,6 +12,7 @@ pub(crate) fn sync_building_inspector(
     focus: Res<WindowFocusState>,
     mut ui: ResMut<BuildingInspectorUi>,
     font: Res<UiFont>,
+    localization: Res<Localization>,
     windows: Query<&Window>,
     ui_scale: Res<UiScale>,
 ) {
@@ -72,6 +73,7 @@ pub(crate) fn sync_building_inspector(
             let root = spawn_building_inspector(
                 &mut commands,
                 &font,
+                &localization,
                 kind,
                 pos,
                 position,

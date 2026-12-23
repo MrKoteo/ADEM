@@ -8,16 +8,17 @@
 //! Переназначаемая клавиша — бинд «Творческое меню».
 
 use bevy::camera::Camera2d;
-use bevy::input::mouse::{MouseButton, MouseWheel};
+use bevy::input::mouse::MouseButton;
 use bevy::input_focus::InputFocus;
 use bevy::input_focus::tab_navigation::TabIndex;
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::text::{EditableText, TextCursorStyle, TextLayout};
-use bevy::ui::{Overflow, RelativeCursorPosition, ScrollPosition};
+use bevy::ui::{RelativeCursorPosition, ScrollPosition};
 use bevy::ui_widgets::{Activate, Button, TextInput};
 
 use crate::app::input::cursor_world_tile;
+use crate::app::localization::Localization;
 use crate::app::settings::{ControlAction, Settings};
 use crate::app::state::{CommandQueueRes, GameMode, GameState, WindowFocusState};
 use crate::simulation::commands::Command;
@@ -59,7 +60,6 @@ impl Plugin for CreativePlugin {
                 (
                     toggle_creative,
                     sync_creative_widget,
-                    scroll_creative_grid,
                     apply_creative_search,
                     creative_digit_pickup,
                     creative_drag,
@@ -242,6 +242,7 @@ fn sync_creative_widget(
     font: Res<UiFont>,
     icons: Res<UiIcons>,
     names: Res<ItemNames>,
+    localization: Res<Localization>,
     windows: Query<&Window>,
     ui_scale: Res<UiScale>,
 ) {
@@ -273,7 +274,15 @@ fn sync_creative_widget(
             } else {
                 (Vec2::new(72.0, 72.0), 540.0)
             };
-            let root = spawn_creative_window(&mut commands, &font, &icons, &names, position, height);
+            let root = spawn_creative_window(
+                &mut commands,
+                &font,
+                &icons,
+                &names,
+                &localization,
+                position,
+                height,
+            );
             creative.root = Some(root);
         }
     }
@@ -289,6 +298,7 @@ fn spawn_creative_window(
     font: &UiFont,
     icons: &UiIcons,
     names: &ItemNames,
+    loc: &Localization,
     position: Vec2,
     height: f32,
 ) -> Entity {
@@ -303,7 +313,7 @@ fn spawn_creative_window(
         .entity(root)
         .insert((CreativeRoot, CreativePanel));
     commands.entity(root).with_children(|panel| {
-        spawn_title_bar(panel, root, font, "Творческое меню");
+        spawn_title_bar(panel, root, font, loc.get("ui.creative_title.text"));
         // Строка поиска: плитки фильтруются по названию предмета.
         panel.spawn((
             Node {
@@ -331,16 +341,17 @@ fn spawn_creative_window(
         panel
             .spawn((
                 Node {
-                    flex_direction: FlexDirection::Column,
                     row_gap: Val::Px(TILE_GAP),
                     margin: UiRect::top(Val::Px(4.0)),
                     flex_grow: 1.0,
                     min_height: Val::Px(0.0),
-                    overflow: Overflow::scroll_y(),
-                    ..default()
+                    ..crate::ui::widgets::scroll::scroll_area_node()
                 },
                 ScrollPosition::default(),
                 RelativeCursorPosition::default(),
+                crate::ui::widgets::scroll::ScrollArea {
+                    step_px: SCROLL_STEP_PX,
+                },
                 CreativeScroll,
                 CreativeRows { applied: String::new() },
             ))
@@ -349,37 +360,6 @@ fn spawn_creative_window(
             });
     });
     root
-}
-
-/// Прокрутка списка плиток колесом, пока курсор над списком. Bevy UI сам
-/// колесо не крутит — смещение ведём вручную и зажимаем по размеру
-/// содержимого, чтобы не уехать за конец списка.
-fn scroll_creative_grid(
-    creative: Res<CreativeUi>,
-    mut wheel: MessageReader<MouseWheel>,
-    mut scrolls: Query<(
-        &ComputedNode,
-        &mut ScrollPosition,
-        &RelativeCursorPosition,
-    ), With<CreativeScroll>>,
-) {
-    if !creative.is_open() {
-        wheel.clear();
-        return;
-    }
-    let delta: f32 = wheel.read().map(|e| e.y).sum();
-    if delta == 0.0 {
-        return;
-    }
-    let Ok((node, mut position, cursor)) = scrolls.single_mut() else {
-        return;
-    };
-    if !cursor.cursor_over() {
-        return;
-    }
-    // Прокрутка вверх (положительное колесо) уменьшает смещение вниз.
-    let max = (node.content_size.y - node.size.y).max(0.0);
-    position.0.y = (position.0.y - delta * SCROLL_STEP_PX).clamp(0.0, max);
 }
 
 /// Полные стеки для творческого меню: все виды предметов; универсальные
@@ -559,10 +539,10 @@ fn spawn_tile(
     });
 }
 
-/// Ввод творческого окна: перемещение за заголовок, перетаскивание плиток
-/// с призраком, Shift+клик — мгновенный стак в инвентарь захваченного
-/// существа. Клики над окнами инспекторов (они выше по z) игнорируются.
-#[allow(clippy::too_many_arguments)]
+/// Ввод творческого окна: перемещение за заголовок или свободную часть
+/// окна и прокручиваемой области, перетаскивание плиток с призраком,
+/// Shift+клик — мгновенный стак в инвентарь захваченного существа. Клики
+/// над окнами инспекторов (они выше по z) игнорируются.
 fn creative_drag(
     mut commands: Commands,
     mouse: Res<ButtonInput<MouseButton>>,
@@ -589,6 +569,7 @@ fn creative_drag(
         Query<(&InspectorSlot, &ComputedNode, &UiGlobalTransform)>,
         Query<(&ComputedNode, &UiGlobalTransform), With<BuildingInspectorRoot>>,
         Query<(&BuildingInspectorSlot, &ComputedNode, &UiGlobalTransform)>,
+        Query<(&ComputedNode, &UiGlobalTransform), With<CreativeSearch>>,
     ),
 ) {
     let (
@@ -604,6 +585,7 @@ fn creative_drag(
         inspector_slots,
         building_roots,
         building_slots,
+        searches,
     ) = queries;
 
     if !focus.focused {
@@ -721,29 +703,41 @@ fn creative_drag(
         return;
     }
     // Плитка под курсором.
-    let Some((tile, _, _)) = tiles
+    if let Some((tile, _, _)) = tiles
         .iter()
         .find(|(_, computed, transform)| cursor_over_node(window, computed, transform, cursor_window))
-    else {
-        return;
-    };
-    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-    if shift && state.mode == GameMode::Player {
-        if let Some(p) = state.controlled_mind_mut() {
-            p.inventory.add_stack(tile.stack);
+    {
+        let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+        if shift && state.mode == GameMode::Player {
+            if let Some(p) = state.controlled_mind_mut() {
+                p.inventory.add_stack(tile.stack);
+            }
+            return;
         }
+        let ghost = spawn_drag_ghost(&mut commands, &icons, cursor_window, tile.stack.kind);
+        creative.drag = Some(CreativeDrag::Item(CreativeItemDrag {
+            stack: tile.stack,
+            ghost,
+        }));
         return;
     }
-    let ghost = spawn_drag_ghost(&mut commands, &icons, cursor_window, tile.stack.kind);
-    creative.drag = Some(CreativeDrag::Item(CreativeItemDrag {
-        stack: tile.stack,
-        ghost,
-    }));
+    // Поле поиска перехватывает событие клика.
+    let on_search = searches.iter().any(|(computed, transform)| {
+        cursor_over_node(window, computed, transform, cursor_window)
+    });
+    if on_search {
+        return;
+    }
+    // Любая свободная часть окна позволяет перетаскивать виджет.
+    let offset = root_nodes
+        .get(root)
+        .map(|(node, _)| cursor_ui - node_position(node))
+        .unwrap_or(Vec2::ZERO);
+    creative.drag = Some(CreativeDrag::Window(WindowDrag { root, offset }));
 }
 
 /// Завершает перетаскивание из творческого меню: слоты инвентаря/хотбара
 /// игрока, слоты окон инспекторов, иначе над миром — бросок стека.
-#[allow(clippy::too_many_arguments)]
 fn finish_creative_drag(
     state: &mut GameState,
     queue: &mut CommandQueueRes,

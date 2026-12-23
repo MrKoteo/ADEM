@@ -61,6 +61,7 @@ pub(super) enum UiTexture {
     TrashCan,
     Play,
     Pause,
+    World,
 }
 
 /// Единая таблица «вид → путь текстуры». Новый элемент (тайл, объект,
@@ -159,6 +160,7 @@ pub(super) fn texture_path(key: TextureKey) -> String {
             UiTexture::TrashCan => "textures/ui/inventory/trash_can.png",
             UiTexture::Play => "textures/ui/play.png",
             UiTexture::Pause => "textures/ui/pause.png",
+            UiTexture::World => "textures/ui/world.png",
         },
     };
     path.to_string()

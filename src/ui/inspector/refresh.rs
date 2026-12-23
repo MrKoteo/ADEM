@@ -1,27 +1,26 @@
 //! Перерисовка окон инспектора из живой симуляции: полосы, слоты,
 //! подписи, подсветка наведения и рамка активного окна.
 
-use std::fmt::Write as _;
-
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::ui_widgets::Activate;
 
+use crate::app::localization::Localization;
 use crate::app::state::{CommandQueueRes, GameState};
+use crate::ui::{gender_key, social_role_key};
 use crate::simulation::armor::{ARMOR_RATING_MAX, rating as armor_rating};
 use crate::simulation::commands::Command;
 use crate::simulation::hunger::HUNGER_MAX;
-use crate::simulation::items::ItemStack;
-use crate::ui::bottom_panel::FitDone;
 use crate::ui::icons::UiIcons;
-use crate::ui::style;
-use crate::ui::window::WindowCloseButton;
 use crate::ui::set_text_if_neq;
+use crate::ui::style;
+use crate::ui::widgets::bar::format_bar_value;
+use crate::ui::widgets::slot::{ItemSlotCount, paint_item_slot};
+use crate::ui::window::WindowCloseButton;
 
 use super::layout::{
     BarValue, InspectorBarFill, InspectorBarValueText, InspectorInfoText,
-    InspectorKnowledgeText, InspectorRoleButton, InspectorRoleText, InspectorSlotCount,
-    InspectorSlotVisual, format_bar_value,
+    InspectorKnowledgeText, InspectorRoleButton, InspectorRoleText,
 };
 use super::{InspectorRoot, InspectorSlot, InspectorUi};
 
@@ -85,7 +84,7 @@ pub(crate) fn refresh_inspector_slots(
     icons: Res<UiIcons>,
     slots: Query<(&InspectorSlot, &Children)>,
     mut images: Query<&mut ImageNode>,
-    mut texts: Query<&mut Text, With<InspectorSlotCount>>,
+    mut texts: Query<&mut Text, With<ItemSlotCount>>,
     mut scratch: Local<String>,
 ) {
     let Some(world) = state.world.as_ref() else {
@@ -112,51 +111,14 @@ pub(crate) fn refresh_inspector_slots(
     }
 }
 
-/// Общая перерисовка содержимого слота инспектора: иконка и счётчик
-/// меняются только при реальной разнице, хендл иконки клонируется лишь
-/// при смене (без лишних refcount-операций каждый кадр).
-#[allow(clippy::too_many_arguments)]
-pub(super) fn paint_item_slot(
-    commands: &mut Commands,
-    children: &Children,
-    images: &mut Query<&mut ImageNode>,
-    texts: &mut Query<&mut Text, With<InspectorSlotCount>>,
-    icons: &UiIcons,
-    stack: Option<ItemStack>,
-    empty_icon: &Handle<Image>,
-    scratch: &mut String,
-) {
-    for child in children.iter() {
-        if let Ok(mut image) = images.get_mut(child) {
-            let want_icon = stack
-                .map(|stack| icons.item(stack.kind))
-                .unwrap_or(empty_icon);
-            if &image.image != want_icon {
-                image.image = want_icon.clone();
-                commands.entity(child).remove::<FitDone>();
-            }
-        }
-        if let Ok(mut text) = texts.get_mut(child) {
-            scratch.clear();
-            if let Some(stack) = stack.filter(|stack| stack.count > 1) {
-                let _ = write!(scratch, "{}", stack.count);
-            }
-            if text.as_str() != scratch.as_str() {
-                text.0.clear();
-                text.0.push_str(scratch);
-            }
-        }
-    }
-}
-
 /// Обновляет строки пола/возраста, роли и изучения.
 pub(crate) fn refresh_inspector_info(
     state: Res<GameState>,
+    localization: Res<Localization>,
     info_texts: Query<(Entity, &InspectorInfoText)>,
     role_texts: Query<(Entity, &InspectorRoleText)>,
     knowledge_texts: Query<(Entity, &InspectorKnowledgeText)>,
     mut texts: Query<&mut Text>,
-    mut scratch: Local<String>,
 ) {
     let Some(world) = state.world.as_ref() else {
         return;
@@ -168,11 +130,15 @@ pub(crate) fn refresh_inspector_info(
         let Ok(text) = texts.get_mut(entity) else {
             continue;
         };
-        let want = format!(
-            "Пол: {} · Возраст: {} / {} лет",
-            sim.gender.label(),
-            sim.age_years(),
-            sim.lifespan_years()
+        let age = sim.age_years().to_string();
+        let lifespan = sim.lifespan_years().to_string();
+        let want = localization.format(
+            "ui.inspector_gender_age.text",
+            &[
+                localization.get(gender_key(sim.gender)),
+                &age,
+                &lifespan,
+            ],
         );
         set_text_if_neq(text, &want);
     }
@@ -183,7 +149,10 @@ pub(crate) fn refresh_inspector_info(
         let Ok(text) = texts.get_mut(entity) else {
             continue;
         };
-        let want = format!("Роль: {}", mind.social_role.label());
+        let want = localization.format(
+            "ui.inspector_role.text",
+            &[localization.get(social_role_key(mind.social_role))],
+        );
         set_text_if_neq(text, &want);
     }
     for (entity, marker) in &knowledge_texts {
@@ -193,56 +162,29 @@ pub(crate) fn refresh_inspector_info(
         let Ok(text) = texts.get_mut(entity) else {
             continue;
         };
-        scratch.clear();
-        let _ = write!(
-            scratch,
-            "Изучено: {}/{}",
-            mind.knowledge.count(),
-            world.knowledge.len()
-        );
+        let know = mind.knowledge.count().to_string();
+        let total = world.knowledge.len().to_string();
+        let mut want = localization.format("ui.inspector_knowledge.text", &[&know, &total]);
         if let Some(index) = mind.studying
             && let Some(info) = world.knowledge.get(index)
         {
-            let _ = write!(scratch, " · Изучает: {}", info.name);
+            want.push_str(&localization.format("ui.inspector_studying.text", &[&info.name]));
         }
-        set_text_if_neq(text, scratch.as_str());
+        set_text_if_neq(text, &want);
     }
 }
 
-/// Подсветка наведения на слотах/кнопках и рамка активного окна.
+/// Подсветка кнопок роли/закрытия и рамка активного окна.
 pub(crate) fn update_interactive_visuals(
     inspector: Res<InspectorUi>,
     mut visuals: ParamSet<(
-        Query<(&Hovered, &mut BackgroundColor, &mut BorderColor), With<InspectorSlotVisual>>,
         Query<(&Hovered, &mut BackgroundColor), With<InspectorRoleButton>>,
         Query<(&WindowCloseButton, &Hovered, &mut BackgroundColor)>,
         Query<(Entity, &InspectorRoot, &mut BorderColor)>,
     )>,
 ) {
     {
-        let mut slots = visuals.p0();
-        for (hovered, mut background, mut border) in &mut slots {
-            let hovered = hovered.get();
-            let want_bg = if hovered {
-                style::SLOT_HOVER
-            } else {
-                style::SLOT_BACKGROUND
-            };
-            if background.0 != want_bg {
-                background.0 = want_bg;
-            }
-            let want_border = BorderColor::all(if hovered {
-                style::SLOT_BORDER_HOVER
-            } else {
-                style::BORDER
-            });
-            if *border != want_border {
-                *border = want_border;
-            }
-        }
-    }
-    {
-        let mut buttons = visuals.p1();
+        let mut buttons = visuals.p0();
         for (hovered, mut background) in &mut buttons {
             let want = if hovered.get() {
                 style::WINDOW_SURFACE_HOVER
@@ -255,7 +197,7 @@ pub(crate) fn update_interactive_visuals(
         }
     }
     {
-        let mut close_buttons = visuals.p2();
+        let mut close_buttons = visuals.p1();
         for (_, hovered, mut background) in &mut close_buttons {
             let want = if hovered.get() {
                 style::CLOSE_HOVER
@@ -268,7 +210,7 @@ pub(crate) fn update_interactive_visuals(
         }
     }
     let active = inspector.active_root();
-    let mut roots = visuals.p3();
+    let mut roots = visuals.p2();
     for (entity, _, mut border) in &mut roots {
         let want = BorderColor::all(if Some(entity) == active {
             style::WINDOW_BORDER_ACTIVE

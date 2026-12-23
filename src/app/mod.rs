@@ -5,6 +5,7 @@ pub mod camera;
 pub mod generation;
 pub mod generation_times;
 pub mod input;
+pub mod localization;
 pub mod plugin;
 pub mod saves;
 pub mod settings;

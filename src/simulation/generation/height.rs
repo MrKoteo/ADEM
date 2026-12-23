@@ -76,7 +76,7 @@ const EDGE_FALLOFF_FRACTION: f32 = 0.05;
 const EDGE_FALLOFF_MAX: f32 = 320.0;
 const EDGE_FALLOFF_FLOOR: f32 = 0.2;
 
-/// Архетип карты, выбираемый из seed.
+/// Архетип карты, выбираемый из seed или заданный в меню генерации.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MapArchetype {
     Continents,
@@ -85,12 +85,28 @@ pub(crate) enum MapArchetype {
 }
 
 impl MapArchetype {
+    /// Архетипы в порядке переключения в меню генерации.
+    pub(crate) const ALL: [MapArchetype; 3] = [
+        MapArchetype::SingleContinent,
+        MapArchetype::Continents,
+        MapArchetype::Archipelago,
+    ];
+
     /// Детерминированный выбор архетипа из seed.
     pub(crate) fn for_seed(seed: u64) -> Self {
         match hash64(seed) % 3 {
             0 => Self::Continents,
             1 => Self::SingleContinent,
             _ => Self::Archipelago,
+        }
+    }
+
+    /// Идентификатор архетипа для ключа локализации.
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            MapArchetype::SingleContinent => "pangaea",
+            MapArchetype::Continents => "continents",
+            MapArchetype::Archipelago => "archipelago",
         }
     }
 }

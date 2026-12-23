@@ -20,6 +20,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use bevy::prelude::*;
 
 use crate::app::generation::WorldGeneration;
+use crate::app::localization::Localization;
 use crate::app::settings::Settings;
 use crate::app::state::{ClockRes, GameState, SchedulerRes, TickAccumulator};
 use crate::simulation::save::{self, SaveHeader, SavedGame};
@@ -112,27 +113,40 @@ fn handle_save_request(
     clock: Res<ClockRes>,
     mut sched: ResMut<SchedulerRes>,
     mut tasks: ResMut<SaveLoadTasks>,
+    localization: Res<Localization>,
     status: Query<Entity, With<SaveStatusText>>,
     mut texts: Query<&mut Text, Without<SlotLabel>>,
 ) {
     for request in requests.read() {
         let slot = request.0.clamp(1, SAVE_SLOTS);
         if state.generating || state.loading {
-            set_status_text(&status, &mut texts, "Дождитесь окончания операции с миром");
+            set_status_text(
+                &status,
+                &mut texts,
+                localization.get("ui.save_busy.text"),
+            );
             continue;
         }
         if state.saving {
-            set_status_text(&status, &mut texts, "Сохранение уже идёт");
+            set_status_text(
+                &status,
+                &mut texts,
+                localization.get("ui.save_already.text"),
+            );
             continue;
         }
         let Some(world) = state.world.take() else {
-            set_status_text(&status, &mut texts, "Мир ещё не создан");
+            set_status_text(
+                &status,
+                &mut texts,
+                localization.get("ui.save_no_world.text"),
+            );
             continue;
         };
         let scheduler = std::mem::take(&mut sched.0);
         let clock = clock.0;
         state.saving = true;
-        set_status_text(&status, &mut texts, "Сохранение…");
+        set_status_text(&status, &mut texts, localization.get("ui.saving.text"));
 
         let (sender, receiver) = channel();
         std::thread::Builder::new()
@@ -158,13 +172,18 @@ fn handle_load_request(
     mut state: ResMut<GameState>,
     mut generation: ResMut<WorldGeneration>,
     mut tasks: ResMut<SaveLoadTasks>,
+    localization: Res<Localization>,
     status: Query<Entity, With<SaveStatusText>>,
     mut texts: Query<&mut Text, Without<SlotLabel>>,
 ) {
     for request in requests.read() {
         let slot = request.0.clamp(1, SAVE_SLOTS);
         if state.saving || state.loading {
-            set_status_text(&status, &mut texts, "Дождитесь окончания операции с миром");
+            set_status_text(
+                &status,
+                &mut texts,
+                localization.get("ui.save_busy.text"),
+            );
             continue;
         }
         // Загрузка отменяет фоновую генерацию: иначе её результат придёт
@@ -172,16 +191,29 @@ fn handle_load_request(
         generation.cancel();
         state.generating = false;
         state.loading = true;
-        set_status_text(&status, &mut texts, "Загрузка…");
+        set_status_text(&status, &mut texts, localization.get("ui.loading.text"));
 
         let (sender, receiver) = channel();
+        let slot_text = slot.to_string();
+        let unavailable_template = localization.get("ui.load_slot_unavailable.text").to_string();
+        let error_template = localization.get("ui.load_slot_error.text").to_string();
         std::thread::Builder::new()
             .name("load-game".to_string())
             .spawn(move || {
                 let result = fs::read(slot_path(slot))
-                    .map_err(|e| format!("слот {slot} недоступен: {e}"))
+                    .map_err(|e| {
+                        Localization::format_template(
+                            &unavailable_template,
+                            &[&slot_text, &e.to_string()],
+                        )
+                    })
                     .and_then(|bytes| {
-                        save::load_game(&bytes).map_err(|e| format!("слот {slot}: {e}"))
+                        save::load_game(&bytes).map_err(|e| {
+                            Localization::format_template(
+                                &error_template,
+                                &[&slot_text, &e.to_string()],
+                            )
+                        })
                     });
                 let _ = sender.send((slot, result));
             })
@@ -198,6 +230,7 @@ fn poll_save_task(
     mut sched: ResMut<SchedulerRes>,
     mut generation: ResMut<WorldGeneration>,
     clock: Res<ClockRes>,
+    localization: Res<Localization>,
     status: Query<Entity, With<SaveStatusText>>,
     mut texts: Query<&mut Text, Without<SlotLabel>>,
     mut slot_labels: Query<(&SlotLabel, &mut Text)>,
@@ -222,17 +255,21 @@ fn poll_save_task(
                     set_status_text(
                         &status,
                         &mut texts,
-                        &format!("Игра сохранена — слот {slot}"),
+                        &localization.format("ui.saved_slot.text", &[&slot.to_string()]),
                     );
                     let info = slot_info(slot);
                     for (label, mut text) in &mut slot_labels {
                         if label.0 == slot {
-                            **text = slot_label(slot, info.as_ref());
+                            **text = slot_label(slot, info.as_ref(), &localization);
                         }
                     }
                 }
                 Err(e) => {
-                    set_status_text(&status, &mut texts, &format!("Ошибка сохранения: {e}"));
+                    set_status_text(
+                        &status,
+                        &mut texts,
+                        &localization.format("ui.save_error.text", &[&e]),
+                    );
                 }
             }
         }
@@ -247,7 +284,7 @@ fn poll_save_task(
             set_status_text(
                 &status,
                 &mut texts,
-                "Сохранение не удалось; мир пересоздаётся",
+                localization.get("ui.save_failed_recreate.text"),
             );
             let size = state.world_size;
             let seed = state.seed;
@@ -272,6 +309,7 @@ fn poll_load_task(
     mut sched: ResMut<SchedulerRes>,
     mut acc: ResMut<TickAccumulator>,
     settings: Res<Settings>,
+    localization: Res<Localization>,
     status: Query<Entity, With<SaveStatusText>>,
     mut texts: Query<&mut Text, Without<SlotLabel>>,
     roots: Query<Entity, With<PauseMenuRoot>>,
@@ -295,6 +333,7 @@ fn poll_load_task(
             state.world = Some(world);
             state.world_size = size;
             state.seed = loaded.seed;
+            state.world_archetype = None;
             clock.0 = GameClock { tick: loaded.tick };
             sched.0 = loaded.scheduler;
             // Аккумулятор старого мира не переносится: тики начинаются с файла.
@@ -311,14 +350,18 @@ fn poll_load_task(
             set_status_text(
                 &status,
                 &mut texts,
-                &format!("Не удалось загрузить: {message}"),
+                &localization.format("ui.load_error.text", &[&message]),
             );
         }
         Err(TryRecvError::Empty) => {}
         Err(TryRecvError::Disconnected) => {
             tasks.load = None;
             state.loading = false;
-            set_status_text(&status, &mut texts, "Не удалось загрузить сохранение");
+            set_status_text(
+                &status,
+                &mut texts,
+                localization.get("ui.load_failed.text"),
+            );
         }
     }
 }

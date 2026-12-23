@@ -200,7 +200,10 @@ fn toggle_inventory(
     capture: Res<BindingCapture>,
     focus: Res<InputFocus>,
     text_inputs: Query<(), With<TextInput>>,
-    font: Res<UiFont>,
+    (font, localization): (
+        Res<UiFont>,
+        Res<crate::app::localization::Localization>,
+    ),
     roots: Query<Entity, With<InventoryRoot>>,
     mut station: ResMut<crate::ui::stations::StationUi>,
     station_roots: Query<Entity, With<crate::ui::stations::StationRoot>>,
@@ -229,7 +232,7 @@ fn toggle_inventory(
     if inv.open {
         // Окно пересоздаётся с нуля: сбрасываем клик-выбор слота.
         inv.selected = None;
-        spawn_inventory(&mut commands, &font);
+        spawn_inventory(&mut commands, &font, &localization);
     } else {
         // Выбор и перетаскивание разбирает reset_crafting_on_close,
         // который вернёт стек «в руки» в свой слот.

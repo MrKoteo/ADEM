@@ -26,6 +26,7 @@ pub(super) fn initial_building_position(
 pub(super) fn spawn_building_inspector(
     commands: &mut Commands,
     font: &UiFont,
+    loc: &Localization,
     kind: ObjectKind,
     pos: TilePos,
     position: Vec2,
@@ -34,11 +35,11 @@ pub(super) fn spawn_building_inspector(
     let root = spawn_window(commands, position, BUILDING_INSPECTOR_WIDTH, z_index);
     commands.entity(root).insert(BuildingInspectorRoot);
     commands.entity(root).with_children(|panel| {
-        spawn_title_bar(panel, root, font, station_title(kind));
+        spawn_title_bar(panel, root, font, loc.get(station_title_key(kind)));
         if kind == ObjectKind::Building(BuildingKind::Hut) {
-            spawn_hut_residents(panel, font, pos);
+            spawn_hut_residents(panel, font, loc, pos);
         } else {
-            spawn_building_container_slots(panel, font, kind, pos);
+            spawn_building_container_slots(panel, font, loc, kind, pos);
         }
     });
     root
@@ -47,9 +48,14 @@ pub(super) fn spawn_building_inspector(
 /// Список жителей шалаша: постоянные строки на каждое место (2), текст
 /// строк и цвет статуса обновляет `refresh_hut_residents` без пересборки
 /// окна. Пустое место подписано «пусто».
-fn spawn_hut_residents(panel: &mut ChildSpawnerCommands, font: &UiFont, pos: TilePos) {
+fn spawn_hut_residents(
+    panel: &mut ChildSpawnerCommands,
+    font: &UiFont,
+    loc: &Localization,
+    pos: TilePos,
+) {
     panel.spawn((
-        Text::new("Жители"),
+        Text::new(loc.get("ui.hut_residents.text")),
         TextFont {
             font: font.0.clone().into(),
             font_size: 12.0.into(),
@@ -79,7 +85,7 @@ fn spawn_hut_residents(panel: &mut ChildSpawnerCommands, font: &UiFont, pos: Til
                 .with_children(|row| {
                     // Основная часть: id, пол, возраст, роль.
                     row.spawn((
-                        Text::new("пусто"),
+                        Text::new(loc.get("ui.empty.text")),
                         TextFont {
                             font: font.0.clone().into(),
                             font_size: 12.0.into(),
@@ -117,6 +123,7 @@ fn spawn_hut_residents(panel: &mut ChildSpawnerCommands, font: &UiFont, pos: Til
 fn spawn_building_container_slots(
     panel: &mut ChildSpawnerCommands,
     font: &UiFont,
+    loc: &Localization,
     kind: ObjectKind,
     pos: TilePos,
 ) {
@@ -157,7 +164,7 @@ fn spawn_building_container_slots(
             &[containers::FURNACE_FUEL][..],
             containers::FURNACE_OUTPUT,
             &containers::FURNACE_WASTE[..],
-            "Вход",
+            loc.get("ui.input.text"),
             "",
         ),
         ObjectKind::Building(BuildingKind::BlastFurnace) => (
@@ -165,15 +172,15 @@ fn spawn_building_container_slots(
             &containers::BLAST_FUEL[..],
             containers::BLAST_OUTPUT,
             &containers::BLAST_WASTE[..],
-            "Руда",
-            "Уголь",
+            loc.get("ui.ore.text"),
+            loc.get("ui.coal.text"),
         ),
         ObjectKind::Building(BuildingKind::Campfire) => (
             &[containers::CAMPFIRE_INPUT][..],
             &[][..],
             containers::CAMPFIRE_OUTPUT,
             &[][..],
-            "Вход",
+            loc.get("ui.input.text"),
             "",
         ),
         _ => return,
@@ -220,7 +227,14 @@ fn spawn_building_container_slots(
                         }
                     });
                     spawn_building_furnace_arrow(row, pos);
-                    spawn_building_slot(row, pos, output, font, "Выход", OUTPUT_SLOT_SCALE);
+                    spawn_building_slot(
+                        row,
+                        pos,
+                        output,
+                        font,
+                        loc.get("ui.output.text"),
+                        OUTPUT_SLOT_SCALE,
+                    );
                 });
             if !waste.is_empty() {
                 block
@@ -232,7 +246,7 @@ fn spawn_building_container_slots(
                     })
                     .with_children(|row| {
                         row.spawn((
-                            Text::new("Зола"),
+                            Text::new(loc.get("ui.ash.text")),
                             TextFont {
                                 font: font.0.clone().into(),
                                 font_size: 12.0.into(),

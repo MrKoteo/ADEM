@@ -4,6 +4,7 @@ pub mod bottom_panel;
 pub mod construction;
 pub mod creative;
 pub mod fps;
+pub mod generation_menu;
 pub mod health;
 pub mod hotbar;
 pub mod icons;
@@ -17,8 +18,10 @@ pub mod pause_menu;
 pub mod stations;
 pub mod style;
 pub mod tooltip;
+pub mod widgets;
 pub mod window;
 
+use bevy::ecs::system::SystemParam;
 use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
 use bevy::ui_widgets::TextInput;
@@ -39,6 +42,29 @@ pub fn text_input_focused(focus: &InputFocus, inputs: &Query<(), With<TextInput>
 /// поверх таких панелей не должны ставить тайлы и добывать ресурсы.
 #[derive(Component)]
 pub struct BlocksWorldInput;
+
+/// Любое активное перетаскивание в UI: предмета, окна или виджета.
+/// Мир не должен принимать ввод, пока курсор занят перетаскиванием.
+#[derive(SystemParam)]
+pub struct UiDragBlockers<'w, 's> {
+    inventory: Res<'w, inventory::InventoryUi>,
+    station: Res<'w, stations::StationUi>,
+    creative: Res<'w, creative::CreativeUi>,
+    inspector: Res<'w, inspector::InspectorUi>,
+    building: Res<'w, inspector::BuildingInspectorUi>,
+    _marker: std::marker::PhantomData<&'s ()>,
+}
+
+impl UiDragBlockers<'_, '_> {
+    /// Идёт ли сейчас перетаскивание в UI.
+    pub fn is_dragging(&self) -> bool {
+        self.inventory.drag.is_some()
+        || self.station.drag.is_some()
+        || self.creative.is_dragging()
+        || self.inspector.is_dragging()
+        || self.building.is_dragging()
+    }
+}
 
 /// Перезаписывает текст только при изменении. Лишний `format!` + запись
 /// в `Text` заставляет bevy заново размечать глифы каждый кадр — подписи,
@@ -65,6 +91,28 @@ pub fn cursor_over_node(
     computed
         .normalize_point(*transform, cursor_phys)
         .is_some_and(|p| p.x.abs() <= 0.5 && p.y.abs() <= 0.5)
+}
+
+/// Ключ локализации пола существа.
+pub(crate) fn gender_key(gender: crate::simulation::Gender) -> &'static str {
+    use crate::simulation::Gender;
+    match gender {
+        Gender::Male => "gender.male.name",
+        Gender::Female => "gender.female.name",
+    }
+}
+
+/// Ключ локализации социальной роли.
+pub(crate) fn social_role_key(role: crate::simulation::SocialRole) -> &'static str {
+    use crate::simulation::SocialRole;
+    match role {
+        SocialRole::Unassigned => "role.unassigned.name",
+        SocialRole::Hunter => "role.hunter.name",
+        SocialRole::Gatherer => "role.gatherer.name",
+        SocialRole::Builder => "role.builder.name",
+        SocialRole::Farmer => "role.farmer.name",
+        SocialRole::Cook => "role.cook.name",
+    }
 }
 
 /// Есть ли курсор над узлом с маркером `BlocksWorldInput`.
@@ -96,7 +144,9 @@ impl Plugin for UiPlugin {
         // PreStartup: `UiFont` должен существовать до систем Startup,
         // которые его читают. Иконки грузит общий реестр рендера.
         app.add_systems(PreStartup, load_font)
+            .add_plugins(widgets::WidgetsPlugin)
             .add_plugins(fps::FpsPlugin)
+            .add_plugins(generation_menu::GenerationMenuPlugin)
             .add_plugins(bottom_panel::BottomPanelPlugin)
             .add_plugins(menus::MenusPlugin)
             .add_plugins(pause_menu::PauseMenuPlugin)

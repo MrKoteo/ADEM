@@ -1,0 +1,15 @@
+{
+ "lang":[{"id":"name", "text":"Русский"}],
+ "ui": [
+  {"id": "back", "text": "Назад"},
+  {"id": "confirm", "text": "Подтвердить"},
+  {"id": "empty", "text": "пусто"},
+  {"id": "inside", "text": "внутри"},
+  {"id": "outside", "text": "снаружи"},
+  {"id": "enabled", "text": "Вкл"},
+  {"id": "disabled", "text": "Выкл"},
+  {"id": "yes", "text": "Да"},
+  {"id": "no", "text": "Нет"},
+  {"id": "none", "text": "—"}
+ ]
+}

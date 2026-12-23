@@ -56,6 +56,7 @@ pub(crate) fn sync_inspector_windows(
     focus: Res<WindowFocusState>,
     mut inspector: ResMut<InspectorUi>,
     font: Res<UiFont>,
+    localization: Res<crate::app::localization::Localization>,
     windows: Query<&Window>,
     ui_scale: Res<UiScale>,
 ) {
@@ -116,6 +117,7 @@ pub(crate) fn sync_inspector_windows(
             let root = spawn_inspector_window(
                 &mut commands,
                 &font,
+                &localization,
                 entity,
                 id,
                 position,

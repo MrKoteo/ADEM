@@ -19,9 +19,8 @@ use crate::simulation::items::ItemKind;
 use crate::simulation::objects::{BuildingKind, ObjectKind};
 use crate::simulation::{EntityKind, TILE_SIZE, TilePos, TileType, ToolClass};
 use crate::ui::UiFont;
-use crate::ui::inspector::InspectorUi;
 use crate::ui::pause_menu::BindingCapture;
-use crate::ui::{BlocksWorldInput, cursor_over_ui, text_input_focused};
+use crate::ui::{BlocksWorldInput, UiDragBlockers, cursor_over_ui, text_input_focused};
 
 use super::helpers::{cursor_world_pos, cursor_world_tile, entity_at};
 
@@ -171,7 +170,7 @@ pub(crate) fn world_click_input(
     mut fx: MessageWriter<WeaponFx>,
     cameras: Query<(&Camera, &Transform), With<Camera2d>>,
     blockers: Query<(&ComputedNode, &UiGlobalTransform, &Visibility), With<BlocksWorldInput>>,
-    inspector: Res<InspectorUi>,
+    ui_drag: UiDragBlockers,
     mut drag: Local<Option<TilePos>>,
     mut hold: Local<HarvestHold>,
     mut spear_hold: Local<Option<f32>>,
@@ -179,8 +178,8 @@ pub(crate) fn world_click_input(
     // тиках: на паузе лимитер замирает вместе с миром).
     mut thrust_fx_ready_tick: Local<u64>,
 ) {
-    // Перетаскивание в окне инспектора не должно ставить тайлы и бить мир.
-    if inspector.is_dragging() {
+    // Перетаскивание в UI блокирует ввод изменений в мир.
+    if ui_drag.is_dragging() {
         hold.reset();
         *drag = None;
         *spear_hold = None;
@@ -516,7 +515,10 @@ pub(crate) fn player_pickup_input(
     mut queue: ResMut<CommandQueueRes>,
     mut station: ResMut<crate::ui::stations::StationUi>,
     mut commands: Commands,
-    font: Res<UiFont>,
+    (font, localization): (
+        Res<UiFont>,
+        Res<crate::app::localization::Localization>,
+    ),
     station_roots: Query<Entity, With<crate::ui::stations::StationRoot>>,
     mut hold: Local<HarvestHold>,
     cameras: Query<(&Camera, &Transform), With<Camera2d>>,
@@ -605,6 +607,7 @@ pub(crate) fn player_pickup_input(
             &mut station,
             &mut commands,
             &font,
+            &localization,
             &station_roots,
             true,
         );
@@ -620,6 +623,7 @@ pub(crate) fn player_pickup_input(
             &mut station,
             &mut commands,
             &font,
+            &localization,
             &station_roots,
             false,
         );
@@ -636,6 +640,7 @@ fn rmb_action(
     station: &mut crate::ui::stations::StationUi,
     commands: &mut Commands,
     font: &UiFont,
+    localization: &crate::app::localization::Localization,
     station_roots: &Query<Entity, With<crate::ui::stations::StationRoot>>,
     allow_hut: bool,
 ) {
@@ -661,7 +666,15 @@ fn rmb_action(
             .filter(|kind| kind.is_station())
             .filter(|_| actions::reachable(world, actor, tile))
     {
-        crate::ui::stations::toggle_station(commands, station, station_roots, font, tile, kind);
+        crate::ui::stations::toggle_station(
+            commands,
+            station,
+            station_roots,
+            font,
+            localization,
+            tile,
+            kind,
+        );
         return;
     }
     // Шалаш — вход/выход по нажатию (не по зажатию). Повторный клик по

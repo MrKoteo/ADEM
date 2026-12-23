@@ -7,6 +7,7 @@ use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::ui_widgets::{Activate, Button};
 
+use crate::app::localization::Localization;
 use crate::app::state::GameState;
 use crate::simulation::crafts::CrafterKind;
 use crate::simulation::items::{ItemKind, SlotArea, SlotRef, ItemStack};
@@ -34,7 +35,11 @@ pub fn station_categories(kind: ObjectKind) -> &'static [CrafterKind] {
 }
 
 /// Слоты инструментов кузнечного стола (ряд из четырёх).
-pub(crate) fn spawn_smithing_tools(panel: &mut ChildSpawnerCommands, font: &UiFont) {
+pub(crate) fn spawn_smithing_tools(
+    panel: &mut ChildSpawnerCommands,
+    font: &UiFont,
+    loc: &Localization,
+) {
     panel
         .spawn(Node {
             flex_direction: FlexDirection::Column,
@@ -43,7 +48,7 @@ pub(crate) fn spawn_smithing_tools(panel: &mut ChildSpawnerCommands, font: &UiFo
         })
         .with_children(|block| {
             block.spawn((
-                Text::new("Инструменты"),
+                Text::new(loc.get("ui.tools.text")),
                 TextFont {
                     font: font.0.clone().into(),
                     font_size: 13.0.into(),
@@ -66,7 +71,11 @@ pub(crate) fn spawn_smithing_tools(panel: &mut ChildSpawnerCommands, font: &UiFo
 }
 
 /// Сетка крафта станции 3×3 + слот результата.
-pub(crate) fn spawn_station_crafting(panel: &mut ChildSpawnerCommands, font: &UiFont) {
+pub(crate) fn spawn_station_crafting(
+    panel: &mut ChildSpawnerCommands,
+    font: &UiFont,
+    loc: &Localization,
+) {
     panel
         .spawn(Node {
             flex_direction: FlexDirection::Column,
@@ -75,7 +84,7 @@ pub(crate) fn spawn_station_crafting(panel: &mut ChildSpawnerCommands, font: &Ui
         })
         .with_children(|block| {
             block.spawn((
-                Text::new("Крафт"),
+                Text::new(loc.get("ui.craft.text")),
                 TextFont {
                     font: font.0.clone().into(),
                     font_size: 13.0.into(),

@@ -74,17 +74,6 @@ impl CropKind {
         Self::ALL.into_iter().find(|crop| crop.id() == id)
     }
 
-    /// Отображаемое название культуры (тултип семян).
-    pub fn name(self) -> &'static str {
-        match self {
-            CropKind::Wheat => "Пшеница",
-            CropKind::Beetroot => "Свёкла",
-            CropKind::Carrot => "Морковь",
-            CropKind::Potato => "Картофель",
-            CropKind::Cherry => "Вишня",
-        }
-    }
-
     /// Число стадий роста вида: стадия 0 — всходы, последняя — зрелость.
     pub fn stage_count(self) -> usize {
         match self {

@@ -14,8 +14,8 @@ impl EntityStore {
     /// `skip` — захваченное существо контроллера: весь FSM его не ведёт
     /// (куда идти и когда стоять — решает игрок через `step_direction`,
     /// который сам ставит `prev_pos` для интерполяции). ИИ людей его
-    /// пропускает по тому же правилу. Голод захваченного тикает на
-    /// app-слое (`actions::tick_hunger`), поэтому здесь он тоже пропущен.
+    /// пропускает по тому же правилу. Голод — общее правило мира и тикает
+    /// у всех существ, включая захваченное.
     ///
     /// Умершие от голода собираются в `dead` — вызывающая сторона
     /// (`World::tick_entities`) исполняет смерть с дропом лута.
@@ -39,16 +39,16 @@ impl EntityStore {
                 dead.push(entity.id);
                 continue;
             }
-            if Some(entity.id) == skip {
-                continue;
-            }
-            entity.prev_pos = entity.pos;
+            let skipped = Some(entity.id) == skip;
+            if !skipped {
+                entity.prev_pos = entity.pos;
 
-            // Время в воде копится только подряд: на суше счётчик сброшен.
-            if terrain.is_water(entity.pos) {
-                entity.water_ticks = entity.water_ticks.saturating_add(1);
-            } else {
-                entity.water_ticks = 0;
+                // Время в воде копится только подряд: на суше счётчик сброшен.
+                if terrain.is_water(entity.pos) {
+                    entity.water_ticks = entity.water_ticks.saturating_add(1);
+                } else {
+                    entity.water_ticks = 0;
+                }
             }
 
             // Голод — общая потребность всех видов: расход по активности,
@@ -69,6 +69,9 @@ impl EntityStore {
             entity.hunger.regen(&mut entity.hp, entity.kind.max_hp());
             if entity.hp <= 0.0 {
                 dead.push(entity.id);
+                continue;
+            }
+            if skipped {
                 continue;
             }
 

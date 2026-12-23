@@ -11,7 +11,6 @@ use super::crops::{Crop, CropKind};
 use super::entities::{
     EntityKind, EntityState, HumanMind, RABBIT_GRAZE_AMOUNT, RABBIT_GRAZE_COOLDOWN_TICKS,
 };
-use super::hunger::Activity;
 use super::items::{ItemKind, ItemStack, MISC_SLOTS, ToolClass};
 use super::objects::{BuildingKind, ObjectKind, WorldObject};
 use super::rng::{SplitMix64, mix_seed};
@@ -141,7 +140,9 @@ pub use building::{break_building, build, enter_hut, exit_hut, use_hut};
 pub(crate) use interact::harvest_crop_at;
 pub use interact::{graze, harvest_fruit, interact, sow, unplow};
 pub use items::{drop_item, pickup_item, throw_items, throw_selected, throw_stack};
-pub use movement::{eat_selected, step_direction, tick_hunger};
+pub use movement::{eat_selected, step_direction};
+#[cfg(test)]
+pub use movement::tick_hunger;
 
 /// Лежит ли тайл внутри мира.
 fn in_bounds(world: &World, pos: TilePos) -> bool {

@@ -3,15 +3,14 @@
 //! Под названием — характеристики предмета (урон, питательность,
 //! скорость атаки), собранные и отформатированные при старте.
 //!
-//! Названия предметов — данные в `data/tooltips/items.json`.
-//! Отсутствующий или битый файл не роняет игру — остаётся технический id предмета.
-
-use std::collections::HashMap;
+//! Названия предметов — строки локализации `item.<id>.name`.
+//! Отсутствующий ключ оставляет технический id предмета.
 
 use bevy::picking::hover::Hovered;
 use bevy::picking::Pickable;
 use bevy::prelude::*;
 
+use crate::app::localization::Localization;
 use crate::app::state::{GameMode, GameState};
 use crate::simulation::armor::protection_of;
 use crate::simulation::containers;
@@ -33,7 +32,6 @@ use crate::ui::inventory::{
 };
 use crate::ui::stations::{SlotIndex, StationPlayerSlot, StationSlot, StationUi};
 use crate::ui::style;
-use serde::Deserialize;
 
 pub struct TooltipPlugin;
 
@@ -42,7 +40,10 @@ impl Plugin for TooltipPlugin {
         app.init_resource::<ItemNames>()
             .init_resource::<ItemTooltipStats>()
             .add_systems(Startup, (load_item_names, build_item_tooltip_stats))
-            .add_systems(Update, update_tooltip);
+            .add_systems(
+                Update,
+                (update_item_names, update_item_tooltip_stats, update_tooltip).chain(),
+            );
     }
 }
 
@@ -58,6 +59,25 @@ pub struct ItemNames {
 }
 
 impl ItemNames {
+    /// Собирает названия из текущей локализации.
+    fn from_localization(localization: &Localization) -> Self {
+        let mut names = ItemNames {
+            names: vec![None; ITEM_KIND_COUNT],
+            lowercase: vec![None; ITEM_KIND_COUNT],
+        };
+        let mut loaded = 0;
+        for kind in ItemKind::ALL {
+            let key = format!("item.{}.name", kind.id());
+            if let Some(name) = localization.optional(&key) {
+                names.lowercase[kind as usize] = Some(name.to_lowercase());
+                names.names[kind as usize] = Some(name.to_string());
+                loaded += 1;
+            }
+        }
+        debug!("Загружено названий предметов: {loaded}");
+        names
+    }
+
     /// Название предмета. Нет записи в файле — технический id, чтобы
     /// новый предмет не оставался безымянным до правки данных.
     /// Возвращается заимствование: тултипы не аллоцируют строку на каждое
@@ -111,28 +131,31 @@ impl ItemTooltipStats {
     /// Считает характеристики всех видов. Урон и питательность берутся
     /// из каталога; скорость атаки — из кулдауна оружия, у инструмента
     /// без своих `weapon_stats` — из удара рукой.
-    fn generate() -> Self {
+    fn generate(loc: &Localization) -> Self {
         let mut items = Vec::with_capacity(ITEM_KIND_COUNT);
         for (index, kind) in ItemKind::ALL.into_iter().enumerate() {
             debug_assert_eq!(kind as usize, index, "порядок ItemKind::ALL");
             let weapon = kind.weapon_stats();
             let mut lines = Vec::with_capacity(4);
             if let Some(weapon) = weapon {
+                let damage = format!("{:.1}", weapon.damage);
                 lines.push(StatLine {
-                    text: format!("Сила атаки: {:.1}", weapon.damage),
+                    text: loc.format("ui.tooltip_damage.text", &[&damage]),
                     color: style::STAT_DAMAGE,
                 });
             }
             if matches!(kind.class(), ItemClass::Armor(_)) {
+                let armor = format!("{:.1}", protection_of(kind));
                 lines.push(StatLine {
-                    text: format!("Броня: {:.1}", protection_of(kind)),
+                    text: loc.format("ui.tooltip_armor.text", &[&armor]),
                     color: style::STAT_ARMOR,
                 });
             }
             let food = kind.food_value();
             if food > 0.0 {
+                let food = format!("{:.1}", food);
                 lines.push(StatLine {
-                    text: format!("Питательность: {:.1}", food),
+                    text: loc.format("ui.tooltip_food.text", &[&food]),
                     color: style::STAT_FOOD,
                 });
             }
@@ -140,8 +163,9 @@ impl ItemTooltipStats {
                 let cooldown = weapon
                     .map_or(HAND_ATTACK.cooldown_ticks, |stats| stats.cooldown_ticks);
                 let per_second = TICKS_PER_SEC as f32 / cooldown as f32;
+                let per_second = format!("{:.1}", per_second);
                 lines.push(StatLine {
-                    text: format!("Скорость атаки: {:.1}", per_second),
+                    text: loc.format("ui.tooltip_attack_speed.text", &[&per_second]),
                     color: style::STAT_ATTACK_SPEED,
                 });
             }
@@ -152,57 +176,36 @@ impl ItemTooltipStats {
 }
 
 /// Заполняет кэш один раз при старте.
-fn build_item_tooltip_stats(mut cache: ResMut<ItemTooltipStats>) {
-    *cache = ItemTooltipStats::generate();
+fn load_item_names(mut names: ResMut<ItemNames>, loc: Res<Localization>) {
+    *names = ItemNames::from_localization(&loc);
 }
 
-#[derive(Deserialize, Default)]
-struct ItemsFile {
-    #[serde(default)]
-    items: Vec<ItemEntry>,
-}
-
-#[derive(Deserialize)]
-struct ItemEntry {
-    id: String,
-    name: String,
-}
-
-/// Читает названия один раз при старте. Ошибка файла — предупреждение в
-/// лог, игра работает с id-названиями.
-fn load_item_names(mut commands: Commands) {
-    let mut names = ItemNames {
-        names: vec![None; ITEM_KIND_COUNT],
-        lowercase: vec![None; ITEM_KIND_COUNT],
-    };
-    match std::fs::read_to_string("data/tooltips/items.json")
-        .map_err(|e| e.to_string())
-        .and_then(|text| serde_json::from_str::<ItemsFile>(&text).map_err(|e| e.to_string()))
-    {
-        Ok(file) => {
-            let mut by_id: HashMap<String, String> = file
-                .items
-                .into_iter()
-                .map(|entry| (entry.id, entry.name))
-                .collect();
-            let mut loaded = 0;
-            for kind in ItemKind::ALL {
-                if let Some(name) = by_id.remove(kind.id()) {
-                    // Поиск творческого меню идёт по предпосчитанному
-                    // нижнему регистру: `to_lowercase` на каждый ввод по
-                    // всем 91 предметам не нужен.
-                    names.lowercase[kind as usize] = Some(name.to_lowercase());
-                    names.names[kind as usize] = Some(name);
-                    loaded += 1;
-                }
-            }
-            debug!("Загружено названий предметов: {loaded}");
-        }
-        Err(error) => {
-            warn!("Тултипы: data/tooltips/items.json не прочитан ({error}); названия предметов = id");
-        }
+fn update_item_names(
+    mut names: ResMut<ItemNames>,
+    loc: Res<Localization>,
+    mut last_language: Local<Option<String>>,
+) {
+    if last_language.as_deref() == Some(loc.language()) {
+        return;
     }
-    commands.insert_resource(names);
+    *last_language = Some(loc.language().to_string());
+    *names = ItemNames::from_localization(&loc);
+}
+
+fn build_item_tooltip_stats(mut cache: ResMut<ItemTooltipStats>, loc: Res<Localization>) {
+    *cache = ItemTooltipStats::generate(&loc);
+}
+
+fn update_item_tooltip_stats(
+    mut cache: ResMut<ItemTooltipStats>,
+    loc: Res<Localization>,
+    mut last_language: Local<Option<String>>,
+) {
+    if last_language.as_deref() == Some(loc.language()) {
+        return;
+    }
+    *last_language = Some(loc.language().to_string());
+    *cache = ItemTooltipStats::generate(&loc);
 }
 
 /// Что показать в тултипе: предмет с характеристиками или служебную
@@ -241,9 +244,12 @@ fn update_tooltip(
         Res<CreativeUi>,
     ),
     inspector_roots: Query<(&InspectorRoot, &ComputedNode, &UiGlobalTransform)>,
-    names: Res<ItemNames>,
-    stats: Res<ItemTooltipStats>,
-    font: Res<UiFont>,
+    (names, stats, localization, font): (
+        Res<ItemNames>,
+        Res<ItemTooltipStats>,
+        Res<Localization>,
+        Res<UiFont>,
+    ),
     inv_slots: Query<(&InvSlot, Has<InventoryWindowSlot>, &Hovered)>,
     craft_slots: Query<(&CraftSlot, &Hovered)>,
     result_slots: Query<&Hovered, With<CraftResultSlot>>,
@@ -334,7 +340,7 @@ fn update_tooltip(
                 TooltipNode(target),
             ))
             .with_children(|tip| {
-                spawn_tooltip_content(tip, target, &names, &stats, catalog, &font);
+                spawn_tooltip_content(tip, target, &names, &stats, catalog, &font, &localization);
             });
         return;
     };
@@ -355,7 +361,7 @@ fn update_tooltip(
         .entity(entity)
         .insert(TooltipNode(target))
         .with_children(|tip| {
-            spawn_tooltip_content(tip, target, &names, &stats, catalog, &font);
+            spawn_tooltip_content(tip, target, &names, &stats, catalog, &font, &localization);
         });
 }
 
@@ -370,20 +376,26 @@ fn spawn_tooltip_content(
     stats: &ItemTooltipStats,
     catalog: Option<&KnowledgeCatalog>,
     font: &UiFont,
+    loc: &Localization,
 ) {
-    let (title, lines, stack, locked) = match target {
-        TooltipTarget::Text(text) => (text, &[][..], None, None),
-        TooltipTarget::Item(stack) => (names.name(stack.kind), stats.lines(stack.kind), Some(stack), None),
+    let title = match target {
+        TooltipTarget::Text(key) => loc.get(key),
+        TooltipTarget::Item(stack) | TooltipTarget::LockedItem(stack, _) => names.name(stack.kind),
+    };
+    let (lines, stack, locked) = match target {
+        TooltipTarget::Text(_) => (&[][..], None, None),
+        TooltipTarget::Item(stack) => (stats.lines(stack.kind), Some(stack), None),
         TooltipTarget::LockedItem(stack, missing) => {
-            (names.name(stack.kind), stats.lines(stack.kind), Some(stack), Some(missing))
+            (stats.lines(stack.kind), Some(stack), Some(missing))
         }
     };
     let plantable = stack.and_then(|stack| {
         CropKind::from_seed_item(stack.kind, stack.tag).map(|crop| {
             if stack.kind == ItemKind::Seeds {
-                crop.name().to_owned()
+                let key = format!("crop.{}.name", crop.id());
+                loc.get(&key).to_owned()
             } else {
-                "Можно посадить".to_owned()
+                loc.get("ui.tooltip_plantable.text").to_owned()
             }
         })
     });
@@ -426,7 +438,7 @@ fn spawn_tooltip_content(
     };
     spawn_tooltip_separator(tip);
     tip.spawn((
-        Text::new("Рецепт не изучен!"),
+        Text::new(loc.get("ui.tooltip_locked.text")),
         TextFont {
             font: font.0.clone().into(),
             font_size: 13.0.into(),
@@ -458,7 +470,7 @@ fn spawn_tooltip_content(
     })
     .with_children(|row| {
         row.spawn((
-            Text::new("Требуется:"),
+            Text::new(loc.get("ui.tooltip_requires.text")),
             TextFont {
                 font: font.0.clone().into(),
                 font_size: 13.0.into(),
@@ -466,7 +478,6 @@ fn spawn_tooltip_content(
             },
             TextColor(style::RED),
         ));
-        // Жёлтый текст требуемых технологий в подсказке о запрете крафта
         row.spawn((
             Text::new(required),
             TextFont {
@@ -527,8 +538,7 @@ fn hovered_tooltip(
     // Нижняя панель редактора: названия категорий, инструментов и линз.
     // Панель живёт в наблюдателе (в режиме игрока она скрыта), тултип
     // не нужен поверх модальных меню.
-    if state.mode == GameMode::Observer
-        && state.active_menu.is_none()
+    if state.mode == GameMode::Observer  &&  state.active_menu.is_none()
         && let Some((action, _)) = panel_buttons.iter().find(|(_, hovered)| hovered.get())
     {
         // Над кнопкой панели показывается только её название (у плиток
@@ -567,7 +577,7 @@ fn hovered_tooltip(
         let stack = containers::container_at(world, slot.pos).and_then(|c| c.get(slot.index));
         return Some(match stack {
             Some(stack) => TooltipTarget::Item(stack),
-            None => TooltipTarget::Text(containers::slot_hint(kind, slot.index)?),
+            None => TooltipTarget::Text(slot_hint_key(kind, slot.index)?),
         });
     }
 
@@ -581,8 +591,7 @@ fn hovered_tooltip(
         return None;
     }
 
-    // Окно станции: пустой слот показывает роль («Топливо», «Только уголь»),
-    // занятый — название предмета, как остальные слоты.
+    // Окно станции: пустой слот показывает роль («Топливо», «Только уголь»).
     if station.open {
         if let Some(kind) = station.kind
             && let Some((slot, _)) = station_slots
@@ -596,7 +605,7 @@ fn hovered_tooltip(
                 .and_then(|container| container.get(slot.index));
             return Some(match stack {
                 Some(stack) => TooltipTarget::Item(stack),
-                None => TooltipTarget::Text(containers::slot_hint(kind, slot.index)?),
+                None => TooltipTarget::Text(slot_hint_key(kind, slot.index)?),
             });
         }
         if let Some((_, index, _)) = station_player_slots
@@ -613,8 +622,7 @@ fn hovered_tooltip(
 
     // Слот результата крафта: название подобранного рецепта. Если знаний
     // не хватает — в тултип добавляется предупреждение.
-    if inv.open
-        && result_slots.iter().any(|hovered| hovered.get())
+    if inv.open  &&  result_slots.iter().any(|hovered| hovered.get())
         && let Some(recipe) = book.0.matching_recipe(&craft.slots)
     {
         if let Some(world) = state.world.as_ref() {
@@ -654,4 +662,34 @@ fn hovered_tooltip(
         return Some(TooltipTarget::Item(stack));
     }
     None
+}
+
+/// Ключ локализации подсказки пустого слота станции.
+fn slot_hint_key(kind: crate::simulation::objects::ObjectKind, slot: usize) -> Option<&'static str> {
+    use crate::simulation::objects::{BuildingKind, ObjectKind};
+    let ObjectKind::Building(kind) = kind else {
+        return None;
+    };
+    match kind {
+        BuildingKind::Furnace => match slot {
+            containers::FURNACE_INPUT => Some("ui.hint_furnace_input.text"),
+            containers::FURNACE_FUEL => Some("ui.hint_fuel.text"),
+            containers::FURNACE_OUTPUT => Some("ui.hint_output.text"),
+            s if containers::FURNACE_WASTE.contains(&s) => Some("ui.ash.text"),
+            _ => None,
+        },
+        BuildingKind::BlastFurnace => match slot {
+            s if containers::BLAST_INPUT.contains(&s) => Some("ui.hint_ore.text"),
+            s if containers::BLAST_FUEL.contains(&s) => Some("ui.hint_coal_only.text"),
+            containers::BLAST_OUTPUT => Some("ui.hint_output.text"),
+            s if containers::BLAST_WASTE.contains(&s) => Some("ui.ash.text"),
+            _ => None,
+        },
+        BuildingKind::Campfire => match slot {
+            containers::CAMPFIRE_INPUT => Some("ui.hint_campfire_input.text"),
+            containers::CAMPFIRE_OUTPUT => Some("ui.hint_output.text"),
+            _ => None,
+        },
+        _ => None,
+    }
 }

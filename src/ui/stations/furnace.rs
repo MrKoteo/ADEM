@@ -6,6 +6,7 @@ use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::ui_widgets::Button;
 
+use crate::app::localization::Localization;
 use crate::app::state::{ClockRes, GameState};
 use crate::simulation::containers::{self, capacity, container_at, cook_time_ticks};
 use crate::simulation::objects::{BuildingKind, ObjectKind};
@@ -42,6 +43,7 @@ pub(crate) struct FurnaceArrowFill;
 pub(crate) fn spawn_container_slots(
     panel: &mut ChildSpawnerCommands,
     font: &UiFont,
+    loc: &Localization,
     kind: ObjectKind,
 ) {
     let count = capacity(kind).unwrap_or(0);
@@ -81,7 +83,7 @@ pub(crate) fn spawn_container_slots(
             &[containers::FURNACE_FUEL][..],
             containers::FURNACE_OUTPUT,
             &containers::FURNACE_WASTE[..],
-            "Вход",
+            loc.get("ui.input.text"),
             "",
         ),
         ObjectKind::Building(BuildingKind::BlastFurnace) => (
@@ -89,15 +91,15 @@ pub(crate) fn spawn_container_slots(
             &containers::BLAST_FUEL[..],
             containers::BLAST_OUTPUT,
             &containers::BLAST_WASTE[..],
-            "Руда",
-            "Уголь",
+            loc.get("ui.ore.text"),
+            loc.get("ui.coal.text"),
         ),
         ObjectKind::Building(BuildingKind::Campfire) => (
             &[containers::CAMPFIRE_INPUT][..],
             &[][..],
             containers::CAMPFIRE_OUTPUT,
             &[][..],
-            "Вход",
+            loc.get("ui.input.text"),
             "",
         ),
         _ => return,
@@ -146,8 +148,8 @@ pub(crate) fn spawn_container_slots(
                         }
                     });
                     spawn_furnace_arrow(row);
-                    // Результат: увеличенный слот (кнопка — только забирать).
-                    spawn_station_slot_sized(row, output, font, "Выход", OUTPUT_SLOT_SCALE, true);
+                    // Результат.
+                    spawn_station_slot_sized(row, output, font, loc.get("ui.output.text"), OUTPUT_SLOT_SCALE, true);
                 });
             // Зола от топлива: отдельный ряд маленьких слотов.
             if !waste.is_empty() {
@@ -160,7 +162,7 @@ pub(crate) fn spawn_container_slots(
                     })
                     .with_children(|row| {
                         row.spawn((
-                            Text::new("Зола"),
+                            Text::new(loc.get("ui.ash.text")),
                             TextFont {
                                 font: font.0.clone().into(),
                                 font_size: 12.0.into(),

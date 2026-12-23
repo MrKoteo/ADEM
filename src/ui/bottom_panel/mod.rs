@@ -9,15 +9,13 @@
 //!
 //! Состав модуля:
 //! - `categories` — наборы кнопок базового вида и подменю (инструменты,
-//!   линзы), их иконки и русские названия для тултипов;
-//! - `world_fields` — поля размера мира и сида справа на панели.
+//!   линзы), их иконки и названия для тултипов.
 
 mod categories;
-mod world_fields;
 
-pub(crate) use categories::panel_action_tooltip;
-#[allow(unused_imports)]
-pub(crate) use world_fields::reset_editable;
+pub(crate) use categories::{entity_kind_key, panel_action_tooltip};
+#[cfg(test)]
+pub(crate) use crate::ui::widgets::text_input::reset_editable;
 
 use bevy::input_focus::InputFocus;
 use bevy::picking::hover::Hovered;
@@ -31,6 +29,7 @@ use crate::app::state::{GameMode, GameState, LensKind, SimSpeed, Tool, ToolCateg
 
 
 use crate::ui::UiFont;
+use crate::ui::generation_menu::GenerationMenuUi;
 use crate::ui::icons::UiIcons;
 use crate::ui::pause_menu::BindingCapture;
 use crate::ui::style;
@@ -38,7 +37,6 @@ use crate::ui::text_input_focused;
 use crate::ui::BlocksWorldInput;
 
 use categories::{base_items, menu_items};
-use world_fields::spawn_world_fields;
 
 pub struct BottomPanelPlugin;
 
@@ -55,8 +53,6 @@ impl Plugin for BottomPanelPlugin {
                     update_button_styles,
                     update_pause_icon,
                     fit_icons,
-                    world_fields::handle_world_size_input,
-                    world_fields::handle_world_seed_input,
                     toggle_bottom_panel_visibility,
                     clear_panel_pressed,
                 ),
@@ -111,6 +107,8 @@ pub enum PanelAction {
     TogglePause,
     /// Открыть подменю.
     OpenMenu(PanelMenu),
+    /// Открыть меню генерации мира.
+    OpenGeneration,
     /// Вернуться к базовым кнопкам.
     Back,
     SetSpeed(SimSpeed),
@@ -168,9 +166,8 @@ enum ButtonContent<'a> {
 
 // --- Построение ---
 
-/// Спавнит панель: контейнер кнопок (наполняется системой перестройки)
-/// и поля размера/сида мира справа.
-fn spawn_bottom_panel(mut commands: Commands, state: Res<GameState>, font: Res<UiFont>) {
+/// Спавнит панель: контейнер кнопок (наполняется системой перестройки).
+fn spawn_bottom_panel(mut commands: Commands) {
     commands
         .spawn((
             Node {
@@ -206,20 +203,7 @@ fn spawn_bottom_panel(mut commands: Commands, state: Res<GameState>, font: Res<U
                 },
                 PanelButtonsHost,
             ));
-
-            // Размер мира и сид: подписи + поля ввода.
-            spawn_world_fields(panel, &state, &font);
         });
-}
-
-/// Строка-кластер внутри панели.
-pub(crate) fn row_node() -> Node {
-    Node {
-        flex_direction: FlexDirection::Row,
-        column_gap: Val::Px(BUTTON_GAP),
-        align_items: AlignItems::Center,
-        ..default()
-    }
 }
 
 /// Столбец-кластер внутри панели.
@@ -300,7 +284,7 @@ fn spawn_item(col: &mut ChildSpawnerCommands, item: PanelItem, font: &UiFont) {
         BUTTON_SIZE
     };
 
-    col.spawn((
+    let mut button = col.spawn((
         Button,
         Node {
             width: Val::Px(BUTTON_SIZE),
@@ -313,9 +297,11 @@ fn spawn_item(col: &mut ChildSpawnerCommands, item: PanelItem, font: &UiFont) {
         BackgroundColor(style::SURFACE),
         BorderColor::all(style::BORDER),
         item.action,
-        ActivateOnPress,
-    ))
-    .with_children(|b| match item.content {
+    ));
+    if item.action != PanelAction::OpenGeneration {
+        button.insert(ActivateOnPress);
+    }
+    button.with_children(|b| match item.content {
         ButtonContent::Icon(handle) => {
             let (image_node, node) = icon_node(handle);
             b.spawn((image_node, node, FitIcon { box_px: ICON_BOX }));
@@ -409,6 +395,7 @@ fn on_panel_button_activated(
     actions: Query<&PanelAction>,
     mut state: ResMut<GameState>,
     mut menu: ResMut<PanelMenuState>,
+    mut generation_menu: ResMut<GenerationMenuUi>,
 ) {
     let Ok(action) = actions.get(activate.entity) else {
         return;
@@ -417,6 +404,10 @@ fn on_panel_button_activated(
     match action {
         PanelAction::TogglePause => {
             state.paused = !state.paused;
+        }
+        PanelAction::OpenGeneration => {
+            generation_menu.open = true;
+            state.active_menu = Some(crate::app::state::MenuKind::Generation);
         }
         PanelAction::OpenMenu(open) => {
             menu.open = Some(*open);

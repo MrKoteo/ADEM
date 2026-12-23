@@ -13,6 +13,7 @@ use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
 use bevy::ui_widgets::TextInput;
 
+use crate::app::localization::Localization;
 use crate::app::settings::{ControlAction, Settings};
 use crate::app::state::{GameState, MenuKind};
 use crate::ui::menu_bg::{self, MenuBgCache};
@@ -77,6 +78,7 @@ fn toggle_menus(
     mut state: ResMut<GameState>,
     settings: Res<Settings>,
     capture: Res<BindingCapture>,
+    localization: Res<Localization>,
     tech: Res<TechData>,
     social: Res<SocialData>,
     bg: Res<MenuBgCache>,
@@ -89,7 +91,10 @@ fn toggle_menus(
     if text_input_focused(&focus, &text_inputs) || capture.0.is_some() {
         return;
     }
-    if state.active_menu == Some(MenuKind::Pause) {
+    if matches!(
+        state.active_menu,
+        Some(MenuKind::Pause | MenuKind::Generation)
+    ) {
         return;
     }
     let want_tech = keys.just_pressed(settings.controls.key(ControlAction::TechMenu));
@@ -110,7 +115,16 @@ fn toggle_menus(
     }
 
     state.active_menu = Some(target);
-    spawn_tree(&mut commands, target, &tech, &social, &bg, &font, &windows);
+    spawn_tree(
+        &mut commands,
+        target,
+        &tech,
+        &social,
+        &bg,
+        &font,
+        &localization,
+        &windows,
+    );
 }
 
 #[cfg(test)]

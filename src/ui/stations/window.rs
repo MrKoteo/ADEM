@@ -4,6 +4,7 @@
 
 use bevy::prelude::*;
 
+use crate::app::localization::Localization;
 use crate::app::state::{CommandQueueRes, GameState};
 use crate::simulation::commands::Command;
 use crate::simulation::items::ItemStack;
@@ -22,6 +23,7 @@ pub fn toggle_station(
     station: &mut StationUi,
     roots: &Query<Entity, With<StationRoot>>,
     font: &UiFont,
+    loc: &Localization,
     pos: TilePos,
     kind: ObjectKind,
 ) {
@@ -40,7 +42,7 @@ pub fn toggle_station(
     station.pos = Some(pos);
     station.kind = Some(kind);
     station.selected = None;
-    spawn_station_window(commands, station, font);
+    spawn_station_window(commands, station, font, loc);
 }
 
 /// Сносит окно станции, когда флаг открытости снят, и возвращает
@@ -112,11 +114,16 @@ pub(crate) fn close_station_window(
 
 /// Строит окно станции: заголовок, слоты станции, (для верстака/
 /// кузнечного стола — инструменты и сетка крафта) и ряд misc игрока.
-fn spawn_station_window(commands: &mut Commands, station: &StationUi, font: &UiFont) {
+fn spawn_station_window(
+    commands: &mut Commands,
+    station: &StationUi,
+    font: &UiFont,
+    loc: &Localization,
+) {
     let Some(kind) = station.kind else {
         return;
     };
-    let title = station_title(kind);
+    let title = loc.get(station_title_key(kind));
     commands
         .spawn((
             Node {
@@ -165,11 +172,11 @@ fn spawn_station_window(commands: &mut Commands, station: &StationUi, font: &UiF
                         .with_children(|column| {
                             match kind {
                                 ObjectKind::Building(BuildingKind::Workshop) => {
-                                    super::crafting::spawn_station_crafting(column, font);
+                                    super::crafting::spawn_station_crafting(column, font, loc);
                                 }
                                 ObjectKind::Building(BuildingKind::SmithingTable) => {
-                                    super::crafting::spawn_smithing_tools(column, font);
-                                    super::crafting::spawn_station_crafting(column, font);
+                                    super::crafting::spawn_smithing_tools(column, font, loc);
+                                    super::crafting::spawn_station_crafting(column, font, loc);
                                 }
                                 // Контейнерные станции: слоты по раскладке.
                                 ObjectKind::Building(
@@ -179,32 +186,23 @@ fn spawn_station_window(commands: &mut Commands, station: &StationUi, font: &UiF
                                     | BuildingKind::Barrel
                                     | BuildingKind::Storage,
                                 ) => {
-                                    super::furnace::spawn_container_slots(column, font, kind);
+                                    super::furnace::spawn_container_slots(column, font, loc, kind);
                                 }
                                 _ => {}
                             }
                             // MISC игрока как хотбар.
-                            spawn_player_misc(column, font);
+                            spawn_player_misc(column, font, loc);
                         });
                 });
         });
 }
 
-/// Заголовок окна по виду станции.
-pub(crate) fn station_title(kind: ObjectKind) -> &'static str {
+/// Ключ локализации заголовка окна по виду станции или постройки.
+pub(crate) fn station_title_key(kind: ObjectKind) -> &'static str {
     let Some(kind) = kind.building_kind() else {
-        return "Станция";
+        return "ui.station.text";
     };
-    match kind {
-        BuildingKind::Campfire => "Костёр",
-        BuildingKind::Workshop => "Мастерская",
-        BuildingKind::Furnace => "Печь",
-        BuildingKind::Barrel => "Бочка",
-        BuildingKind::BlastFurnace => "Плавильная печь",
-        BuildingKind::Storage => "Склад",
-        BuildingKind::SmithingTable => "Кузнечный стол",
-        BuildingKind::Hut => "Шалаш",
-    }
+    crate::ui::construction::building_key(kind)
 }
 
 /// Закрывает окно станции, когда игрок отошёл дальше радиуса

@@ -27,7 +27,8 @@ use bevy::prelude::*;
 use crate::app::generation_times::GenerationTimes;
 use crate::app::state::{ClockRes, GameState, SchedulerRes, TickAccumulator};
 use crate::simulation::climate;
-use crate::simulation::generation::generate_world_cancellable;
+use crate::simulation::generation::generate_world_with_archetype;
+use crate::simulation::generation::height::MapArchetype;
 use crate::simulation::scheduler::{Scheduler, TaskKind};
 use crate::simulation::time::{next_hour_tick, next_season_tick};
 use crate::simulation::vegetation;
@@ -43,6 +44,7 @@ const WORLD_SHARE: f32 = 0.85;
 pub(crate) struct GenerationParams {
     pub size: WorldSize,
     pub seed: u64,
+    pub archetype: Option<MapArchetype>,
 }
 
 /// Результат фоновой генерации: мир + уже засеянный планировщик.
@@ -96,6 +98,7 @@ impl WorldGeneration {
         self.requested.unwrap_or(GenerationParams {
             size: state.world_size,
             seed: state.seed,
+            archetype: state.world_archetype,
         })
     }
 
@@ -131,6 +134,7 @@ fn spawn_generation(params: GenerationParams, tick: u64) -> GenerationJob {
     let (sender, receiver) = channel();
     let size = params.size;
     let seed = params.seed;
+    let archetype = params.archetype;
     let handle = std::thread::Builder::new()
         .name(format!("world-gen-{}x{}", size.tiles(), size.tiles()))
         .spawn(move || {
@@ -139,9 +143,13 @@ fn spawn_generation(params: GenerationParams, tick: u64) -> GenerationJob {
                 let permille = (fraction.clamp(0.0, 1.0) * 1000.0) as u32;
                 thread_progress.store(permille, Ordering::Relaxed);
             };
-            let Some(world) = generate_world_cancellable(size, seed, &cancelled, &|fraction| {
-                report(fraction * WORLD_SHARE)
-            }) else {
+            let Some(world) = generate_world_with_archetype(
+                size,
+                seed,
+                archetype,
+                &cancelled,
+                &|fraction| report(fraction * WORLD_SHARE),
+            ) else {
                 return;
             };
             let mut scheduler = Scheduler::starting_at(tick);
@@ -183,15 +191,30 @@ pub(crate) fn request_world(
     seed: u64,
     tick: u64,
 ) {
+    request_world_with_archetype(state, generation, size, seed, None, tick);
+}
+
+/// Запрос генерации с явным архетипом рельефа (`None` — случайный по seed).
+pub(crate) fn request_world_with_archetype(
+    state: &mut GameState,
+    generation: &mut WorldGeneration,
+    size: WorldSize,
+    seed: u64,
+    archetype: Option<MapArchetype>,
+    tick: u64,
+) {
     // Пока мир сохранён/загружается в фоне, новый запрос ждёт: иначе
     // результат операции подменит только что запущенную генерацию.
     if state.saving || state.loading {
         return;
     }
-    let params = GenerationParams { size, seed };
+    let params = GenerationParams { size, seed, archetype };
     // Возврат к параметрам уже установленного мира отменяет идущую
     // генерацию: пересобирать ту же карту незачем.
-    let applied = state.world.is_some() && state.world_size == size && state.seed == seed;
+    let applied = state.world.is_some()
+        && state.world_size == size
+        && state.seed == seed
+        && state.world_archetype == archetype;
     if applied {
         generation.cancel();
         state.generating = false;
@@ -300,6 +323,7 @@ pub(crate) fn poll_world_generation(
                     state.world = Some(world);
                     state.world_size = generated.params.size;
                     state.seed = generated.params.seed;
+                    state.world_archetype = generated.params.archetype;
                     scheduler.0 = generated.scheduler;
                     acc.seconds = 0.0;
                     state.mark_world_replaced();

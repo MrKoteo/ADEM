@@ -122,5 +122,6 @@ mod terrain;
 mod types;
 
 pub(crate) use store::{FaunaScratch, LandSearchScratch};
+pub use fauna::ControlledTick;
 pub use store::{EntityStore, SimEntity};
 pub use types::*;

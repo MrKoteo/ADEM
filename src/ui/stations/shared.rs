@@ -5,6 +5,7 @@ use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::ui_widgets::Button;
 
+use crate::app::localization::Localization;
 use crate::app::state::GameState;
 use crate::simulation::containers::{container_at, SLOT_AREA_PLAYER_MISC};
 use crate::simulation::items::{self, ItemStack};
@@ -109,7 +110,11 @@ pub(crate) struct SlotIndex(pub(crate) usize);
 
 /// Ряд misc-слотов игрока (хотбар в окне станции). Перенос — командой
 /// симуляции, поэтому слоты носят `StationPlayerSlot`, а не `InvSlot`.
-pub(crate) fn spawn_player_misc(panel: &mut ChildSpawnerCommands, font: &UiFont) {
+pub(crate) fn spawn_player_misc(
+    panel: &mut ChildSpawnerCommands,
+    font: &UiFont,
+    loc: &Localization,
+) {
     panel
         .spawn(Node {
             flex_direction: FlexDirection::Column,
@@ -118,7 +123,7 @@ pub(crate) fn spawn_player_misc(panel: &mut ChildSpawnerCommands, font: &UiFont)
         })
         .with_children(|block| {
             block.spawn((
-                Text::new("Предметы"),
+                Text::new(loc.get("ui.items.text")),
                 TextFont {
                     font: font.0.clone().into(),
                     font_size: 13.0.into(),

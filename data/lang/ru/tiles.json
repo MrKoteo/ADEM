@@ -1,0 +1,24 @@
+{
+ "tile": [
+  {"id": "empty", "name": "Пустота"},
+  {"id": "water", "name": "Вода"},
+  {"id": "sand", "name": "Песок"},
+  {"id": "dirt", "name": "Земля"},
+  {"id": "grass", "name": "Трава"},
+  {"id": "forest_grass", "name": "Лесная трава"},
+  {"id": "stone", "name": "Камень"},
+  {"id": "clay", "name": "Глина"},
+  {"id": "farmland", "name": "Пашня"},
+  {"id": "deep_water", "name": "Глубокая вода"},
+  {"id": "ocean", "name": "Океан"},
+  {"id": "mountain", "name": "Гора"},
+  {"id": "moss", "name": "Мох"},
+  {"id": "mud", "name": "Грязь"},
+  {"id": "podzol", "name": "Подзол"},
+  {"id": "gravel", "name": "Гравий"},
+  {"id": "ice", "name": "Лёд"},
+  {"id": "river", "name": "Река"},
+  {"id": "lava", "name": "Лава"},
+  {"id": "cobblestone", "name": "Булыжник"}
+ ]
+}

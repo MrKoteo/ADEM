@@ -1,0 +1,19 @@
+{
+ "ui": [
+  {"id": "station", "text": "Станция"},
+  {"id": "items", "text": "Предметы"},
+  {"id": "tools", "text": "Инструменты"},
+  {"id": "craft", "text": "Крафт"},
+  {"id": "input", "text": "Вход"},
+  {"id": "ore", "text": "Руда"},
+  {"id": "coal", "text": "Уголь"},
+  {"id": "output", "text": "Выход"},
+  {"id": "ash", "text": "Зола"},
+  {"id": "hint_furnace_input", "text": "Вход: что готовим"},
+  {"id": "hint_fuel", "text": "Топливо"},
+  {"id": "hint_output", "text": "Результат — забирать"},
+  {"id": "hint_ore", "text": "Вход: руда"},
+  {"id": "hint_coal_only", "text": "Топливо: только уголь"},
+  {"id": "hint_campfire_input", "text": "Что готовим"}
+ ]
+}

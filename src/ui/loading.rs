@@ -9,6 +9,7 @@ use bevy::prelude::*;
 
 use crate::app::generation::WorldGeneration;
 use crate::app::generation_times::GenerationTimes;
+use crate::app::localization::Localization;
 use crate::app::state::GameState;
 use crate::ui::{UiFont, set_text_if_neq, style};
 
@@ -23,6 +24,10 @@ struct LoadingOverlay;
 /// Заполненная часть полосы (ширина — проценты).
 #[derive(Component)]
 struct LoadingFill;
+
+/// Заголовок экрана загрузки.
+#[derive(Component)]
+struct LoadingTitle;
 
 /// Подпись с процентом и оценкой остатка.
 #[derive(Component)]
@@ -39,7 +44,11 @@ impl Plugin for LoadingPlugin {
 
 /// Создаёт скрытый оверлей загрузки: он показывается только на время
 /// генерации мира, поэтому в обычной игре не участвует в раскладке.
-fn spawn_loading_overlay(mut commands: Commands, font: Res<UiFont>) {
+fn spawn_loading_overlay(
+    mut commands: Commands,
+    font: Res<UiFont>,
+    localization: Res<Localization>,
+) {
     commands
         .spawn((
             Node {
@@ -70,13 +79,14 @@ fn spawn_loading_overlay(mut commands: Commands, font: Res<UiFont>) {
             ))
             .with_children(|panel| {
                 panel.spawn((
-                    Text::new("Генерация мира"),
+                    Text::new(localization.get("ui.loading_title.text")),
                     TextFont {
                         font: font.0.clone().into(),
                         font_size: 22.0.into(),
                         ..default()
                     },
                     TextColor(style::TEXT),
+                    LoadingTitle,
                 ));
                 // Внешняя полоса: тёмная подложка с рамкой.
                 panel
@@ -102,7 +112,7 @@ fn spawn_loading_overlay(mut commands: Commands, font: Res<UiFont>) {
                         ));
                     });
                 panel.spawn((
-                    Text::new("0 %"),
+                    Text::new(localization.format("ui.loading_percent.text", &["0"])),
                     TextFont {
                         font: font.0.clone().into(),
                         font_size: 15.0.into(),
@@ -122,9 +132,11 @@ fn update_loading_overlay(
     state: Res<GameState>,
     generation: Res<WorldGeneration>,
     times: Res<GenerationTimes>,
+    localization: Res<Localization>,
     mut overlay: Query<&mut Visibility, With<LoadingOverlay>>,
     mut fill: Query<&mut Node, With<LoadingFill>>,
-    mut label: Query<&mut Text, With<LoadingLabel>>,
+    mut titles: Query<&mut Text, (With<LoadingTitle>, Without<LoadingLabel>)>,
+    mut label: Query<&mut Text, (With<LoadingLabel>, Without<LoadingTitle>)>,
 ) {
     let visible = state.generating;
     for mut visibility in &mut overlay {
@@ -140,18 +152,27 @@ fn update_loading_overlay(
     if !visible {
         return;
     }
+    let title = localization.get("ui.loading_title.text");
+    for text in &mut titles {
+        set_text_if_neq(text, title);
+    }
 
     let progress = generation.progress.clamp(0.0, 1.0);
     let percent = (progress * 100.0).round() as u32;
+    let percent_text = percent.to_string();
     let want = match times.estimate_secs(generation.pending_params(&state).size.tiles()) {
         // Оценка — полное время генерации; остаток считаем по часам, а не
         // по проценту: поток отчитывается этапами, и процент «замирает»
         // внутри долгого прохода.
         Some(estimate) => {
             let left = (estimate - generation.elapsed_secs()).max(0.0);
-            format!("{percent} % · осталось ~{} с", left.ceil() as u32)
+            let left = left.ceil() as u32;
+            localization.format(
+                "ui.loading_eta.text",
+                &[&percent_text, &left.to_string()],
+            )
         }
-        None => format!("{percent} %"),
+        None => localization.format("ui.loading_percent.text", &[&percent_text]),
     };
     for text in &mut label {
         set_text_if_neq(text, &want);

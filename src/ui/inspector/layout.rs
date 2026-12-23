@@ -3,17 +3,19 @@
 
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
-use bevy::text::{Justify, TextLayout};
 use bevy::ui_widgets::Button;
 
+use crate::app::localization::Localization;
 use crate::simulation::armor::{ARMOR_RATING_MAX, rating as armor_rating};
-use crate::simulation::entities::{EntityKind, SimEntity};
+use crate::simulation::entities::SimEntity;
 use crate::simulation::hunger::HUNGER_MAX;
 use crate::simulation::items::{MISC_SLOTS, SlotArea};
 use crate::ui::UiFont;
-use crate::ui::bottom_panel::FitIcon;
-use crate::ui::inventory::{ICON_BOX, SLOT_GAP, SLOT_SIZE};
+use crate::ui::bottom_panel::entity_kind_key;
+use crate::ui::inventory::SLOT_GAP;
 use crate::ui::style;
+use crate::ui::widgets::bar::spawn_stat_bar;
+use crate::ui::widgets::slot::spawn_item_slot;
 use crate::ui::window::{clamp_position, initial_position, spawn_title_bar, spawn_window};
 
 use super::{InspectorRoot, InspectorSlot};
@@ -24,12 +26,12 @@ const INSPECTOR_WIDTH: f32 = 430.0;
 /// подставит `clamp_floating_windows` после первой разметки.
 const INSPECTOR_ESTIMATED_HEIGHT: f32 = 540.0;
 
-/// Секция инвентаря: область, заголовок и число слотов.
+/// Секция инвентаря: область, ключ заголовка и число слотов.
 const SECTIONS: [(SlotArea, &str, usize); 4] = [
-    (SlotArea::Misc, "Предметы", MISC_SLOTS),
-    (SlotArea::Armor, "Броня", 4),
-    (SlotArea::Clothes, "Одежда", 4),
-    (SlotArea::Bauble, "Косметика", 4),
+    (SlotArea::Misc, "ui.section_items.text", MISC_SLOTS),
+    (SlotArea::Armor, "ui.section_armor.text", 4),
+    (SlotArea::Clothes, "ui.section_clothes.text", 4),
+    (SlotArea::Bauble, "ui.section_bauble.text", 4),
 ];
 
 /// Какое значение показывает полоса (перерисовка из живой сущности).
@@ -39,15 +41,6 @@ pub(super) enum BarValue {
     Hunger,
     Armor,
 }
-
-/// Маркер текста-счётчика внутри слота.
-#[derive(Component)]
-pub(super) struct InspectorSlotCount;
-
-/// Общий маркер слота современного инспектора (существо и постройка) для
-/// подсветки наведения.
-#[derive(Component)]
-pub(super) struct InspectorSlotVisual;
 
 /// Заполненная часть полосы характеристики.
 #[derive(Component)]
@@ -61,11 +54,6 @@ pub(super) struct InspectorBarFill {
 pub(super) struct InspectorBarValueText {
     pub(super) owner: u64,
     pub(super) kind: BarValue,
-}
-
-/// Форматирует числовую подпись полосы.
-pub(super) fn format_bar_value(value: f32, max: f32) -> String {
-    format!("{value:.0} / {max:.0}")
 }
 
 /// Кнопка смены социальной роли.
@@ -130,24 +118,27 @@ pub(super) fn initial_window_position(
 }
 
 /// Заголовок окна по виду и id существа.
-fn entity_title(entity: &SimEntity) -> String {
-    match entity.kind {
-        EntityKind::Human => format!("Человек #{}", entity.id),
-        EntityKind::Wolf => format!("Волк #{}", entity.id),
-        EntityKind::Rabbit => format!("Кролик #{}", entity.id),
-    }
+fn entity_title(entity: &SimEntity, loc: &Localization) -> String {
+    loc.format(
+        "ui.inspector_title.text",
+        &[
+            loc.get(entity_kind_key(entity.kind)),
+            &entity.id.to_string(),
+        ],
+    )
 }
 
 /// Строит окно инспектора существа и возвращает корень.
 pub(super) fn spawn_inspector_window(
     commands: &mut Commands,
     font: &UiFont,
+    loc: &Localization,
     entity: &SimEntity,
     owner_id: u64,
     position: Vec2,
     z_index: i32,
 ) -> Entity {
-    let title = entity_title(entity);
+    let title = entity_title(entity, loc);
     let root = spawn_window(commands, position, INSPECTOR_WIDTH, z_index);
     commands.entity(root).insert(InspectorRoot { id: owner_id });
     commands.entity(root).with_children(|panel| {
@@ -203,25 +194,25 @@ pub(super) fn spawn_inspector_window(
             ));
         }
 
-        spawn_bar(
+        spawn_stat_bar(
             panel,
             font,
-            "Здоровье",
+            loc.get("ui.bar_health.text"),
             entity.hp,
             entity.kind.max_hp(),
             style::BAR_HP,
-            owner_id,
-            BarValue::Hp,
+            InspectorBarFill { owner: owner_id, kind: BarValue::Hp },
+            InspectorBarValueText { owner: owner_id, kind: BarValue::Hp },
         );
-        spawn_bar(
+        spawn_stat_bar(
             panel,
             font,
-            "Голод",
+            loc.get("ui.bar_hunger.text"),
             entity.hunger.value(),
             HUNGER_MAX,
             style::BAR_HUNGER,
-            owner_id,
-            BarValue::Hunger,
+            InspectorBarFill { owner: owner_id, kind: BarValue::Hunger },
+            InspectorBarValueText { owner: owner_id, kind: BarValue::Hunger },
         );
         if entity.mind.is_some() {
             let armor = entity
@@ -229,18 +220,19 @@ pub(super) fn spawn_inspector_window(
                 .as_ref()
                 .map(|mind| armor_rating(&mind.inventory))
                 .unwrap_or(0.0);
-            spawn_bar(
+            spawn_stat_bar(
                 panel,
                 font,
-                "Броня",
+                loc.get("ui.bar_armor.text"),
                 armor,
                 ARMOR_RATING_MAX,
                 style::BAR_ARMOR,
-                owner_id,
-                BarValue::Armor,
+                InspectorBarFill { owner: owner_id, kind: BarValue::Armor },
+                InspectorBarValueText { owner: owner_id, kind: BarValue::Armor },
             );
 
-            for (area, label, count) in SECTIONS {
+            for (area, label_key, count) in SECTIONS {
+                let label = loc.get(label_key);
                 panel
                     .spawn(Node {
                         flex_direction: FlexDirection::Column,
@@ -275,7 +267,7 @@ pub(super) fn spawn_inspector_window(
     root
 }
 
-/// Слот инвентаря существа: общий вид слота инспектора.
+/// Слот инвентаря существа: общий виджет слота.
 fn spawn_inspector_slot(
     row: &mut ChildSpawnerCommands,
     owner: u64,
@@ -284,152 +276,4 @@ fn spawn_inspector_slot(
     font: &UiFont,
 ) {
     spawn_item_slot(row, font, InspectorSlot { owner, area, index }, 1.0, "");
-}
-
-/// Общий слот современного инспектора: скруглённая рамка, иконка,
-/// необязательная роль-подпись и счётчик стека. Используется окнами
-/// инспектора существ и инспектора постройки, чтобы виджеты совпадали.
-pub(super) fn spawn_item_slot<M: Component>(
-    row: &mut ChildSpawnerCommands,
-    font: &UiFont,
-    marker: M,
-    scale: f32,
-    label: &str,
-) {
-    let size = SLOT_SIZE * scale;
-    row.spawn((
-        Button,
-        Node {
-            width: Val::Px(size),
-            height: Val::Px(size),
-            align_items: AlignItems::Center,
-            justify_content: JustifyContent::Center,
-            border: UiRect::all(Val::Px(1.0)),
-            border_radius: BorderRadius::all(Val::Px(style::SLOT_RADIUS)),
-            ..default()
-        },
-        BackgroundColor(style::SLOT_BACKGROUND),
-        BorderColor::all(style::BORDER),
-        Hovered::default(),
-        InspectorSlotVisual,
-        marker,
-    ))
-    .with_children(|slot| {
-        if !label.is_empty() {
-            slot.spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    left: Val::Px(3.0),
-                    top: Val::Px(1.0),
-                    ..default()
-                },
-                Text::new(label),
-                TextFont {
-                    font: font.0.clone().into(),
-                    font_size: 10.0.into(),
-                    ..default()
-                },
-                TextColor(style::TEXT_DIM),
-            ));
-        }
-        slot.spawn((ImageNode::default(), Node::default()))
-            .insert(FitIcon {
-                box_px: ICON_BOX * scale,
-            });
-        slot.spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                right: Val::Px(3.0),
-                bottom: Val::Px(2.0),
-                ..default()
-            },
-            Text::new(String::new()),
-            TextFont {
-                font: font.0.clone().into(),
-                font_size: 11.0.into(),
-                ..default()
-            },
-            TextColor(style::TEXT),
-            InspectorSlotCount,
-        ));
-    });
-}
-
-/// Полоса характеристики: подпись слева, шкала справа.
-fn spawn_bar(
-    panel: &mut ChildSpawnerCommands,
-    font: &UiFont,
-    label: &str,
-    value: f32,
-    max: f32,
-    color: Color,
-    owner: u64,
-    kind: BarValue,
-) {
-    let ratio = if max > 0.0 {
-        (value / max).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let value_label = format_bar_value(value, max);
-    panel
-        .spawn(Node {
-            flex_direction: FlexDirection::Row,
-            align_items: AlignItems::Center,
-            column_gap: Val::Px(8.0),
-            ..default()
-        })
-        .with_children(|row| {
-            row.spawn((
-                Text::new(label),
-                TextFont {
-                    font: font.0.clone().into(),
-                    font_size: 12.0.into(),
-                    ..default()
-                },
-                TextColor(style::TEXT_DIM),
-                Node {
-                    width: Val::Px(92.0),
-                    ..default()
-                },
-            ));
-            // Число прижато к правому краю своей колонки, то есть
-            // располагается вплотную слева от полоски.
-            row.spawn((
-                Text::new(value_label),
-                TextFont {
-                    font: font.0.clone().into(),
-                    font_size: 12.0.into(),
-                    ..default()
-                },
-                TextColor(style::TEXT),
-                TextLayout::justify(Justify::Right),
-                Node {
-                    width: Val::Px(64.0),
-                    ..default()
-                },
-                InspectorBarValueText { owner, kind },
-            ));
-            row.spawn((
-                Node {
-                    flex_grow: 1.0,
-                    height: Val::Px(11.0),
-                    border_radius: BorderRadius::all(Val::Px(style::BAR_RADIUS)),
-                    ..default()
-                },
-                BackgroundColor(style::BAR_TRACK),
-            ))
-            .with_children(|bar| {
-                bar.spawn((
-                    Node {
-                        width: Val::Percent(ratio * 100.0),
-                        height: Val::Percent(100.0),
-                        border_radius: BorderRadius::all(Val::Px(style::BAR_RADIUS)),
-                        ..default()
-                    },
-                    BackgroundColor(color),
-                    InspectorBarFill { owner, kind },
-                ));
-            });
-        });
 }

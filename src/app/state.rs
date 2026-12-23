@@ -5,6 +5,7 @@ use bevy::prelude::*;
 use crate::simulation::commands::CommandQueue;
 use crate::simulation::dirty::DirtyTiles;
 use crate::simulation::entities::{EntityKind, HumanMind, SimEntity};
+use crate::simulation::generation::height::MapArchetype;
 use crate::simulation::objects::{BuildingKind, ObjectKind};
 use crate::simulation::scheduler::Scheduler;
 use crate::simulation::tile::TileType;
@@ -213,6 +214,8 @@ pub enum MenuKind {
     Social,
     /// ESC-меню (пауза + настройки). Пока открыто, игра стоит на паузе.
     Pause,
+    /// Меню генерации мира в редакторе.
+    Generation,
 }
 
 /// Вид линзы карты (редактор): что подсвечивается на чанках.
@@ -241,6 +244,8 @@ pub struct GameState {
     pub speed: SimSpeed,
     pub world_size: WorldSize,
     pub seed: u64,
+    /// Выбранный архетип рельефа генерации (`None` — случайный по seed).
+    pub world_archetype: Option<MapArchetype>,
     pub active_menu: Option<MenuKind>,
     /// Флаг: мир перегенерирован и рендер надо обновить.
     pub pending_rerender: bool,
@@ -287,6 +292,7 @@ impl Default for GameState {
             speed: SimSpeed::X1,
             world_size: WorldSize::new(256),
             seed: 42,
+            world_archetype: None,
             active_menu: None,
             pending_rerender: false,
             world_epoch: 0,

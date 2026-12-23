@@ -45,6 +45,7 @@ pub(crate) struct GameTextures {
     trash_can: Handle<Image>,
     play: Handle<Image>,
     pause: Handle<Image>,
+    world: Handle<Image>,
     /// Единый список источников для сборки атласов. Освобождается сразу
     /// после успешной сборки: дальше нужны только сами атласы и UI-хэндлы.
     pub(super) atlas_sources: Option<AtlasSources>,
@@ -119,6 +120,7 @@ impl GameTextures {
         let trash_can = load(TextureKey::Ui(UiTexture::TrashCan));
         let play = load(TextureKey::Ui(UiTexture::Play));
         let pause = load(TextureKey::Ui(UiTexture::Pause));
+        let world = load(TextureKey::Ui(UiTexture::World));
 
         // Готовые списки источников и их позиции. Собираются один раз —
         // система атласов потом не перестраивает Vec каждый кадр.
@@ -207,6 +209,7 @@ impl GameTextures {
             trash_can,
             play,
             pause,
+            world,
         }
     }
 
@@ -260,6 +263,11 @@ impl GameTextures {
     /// Иконка «pause» (показать, когда мир идёт).
     pub(crate) fn pause(&self) -> &Handle<Image> {
         &self.pause
+    }
+
+    /// Иконка плитки меню генерации мира.
+    pub(crate) fn world(&self) -> &Handle<Image> {
+        &self.world
     }
 }
 

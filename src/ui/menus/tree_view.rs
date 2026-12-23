@@ -14,6 +14,7 @@ use bevy::ui::UiTransform;
 use bevy::ui_widgets::{Activate, Button};
 use serde::Deserialize;
 
+use crate::app::localization::Localization;
 use crate::app::state::{ClockRes, CommandQueueRes, GameState, MenuKind};
 use crate::simulation::Command;
 use crate::simulation::time::{GAME_SECS_PER_TICK, SECS_PER_HOUR};
@@ -265,14 +266,9 @@ struct TreeLayout {
 
 /// Метка эры для карточки. Неизвестные эры показываются как есть:
 /// новые значения в JSON не должны оставаться без подписи.
-fn era_label(era: &str) -> String {
-    match era {
-        "stone_age" => "Каменный век".to_string(),
-        "bronze_age" => "Бронзовый век".to_string(),
-        "iron_age" => "Железный век".to_string(),
-        "medieval" => "Средневековье".to_string(),
-        other => other.to_string(),
-    }
+fn era_label(era: &str, loc: &Localization) -> String {
+    let key = format!("era.{era}.name");
+    loc.optional(&key).unwrap_or(era).to_string()
 }
 
 /// X-координаты вертикальных разделителей эпох (px холста) по числу
@@ -420,11 +416,12 @@ pub(crate) fn spawn_tree(
     social: &SocialData,
     bg: &MenuBgCache,
     font: &UiFont,
+    loc: &Localization,
     windows: &Query<&Window>,
 ) {
     let (title, entries) = match kind {
         MenuKind::Tech => (
-            "Технологии",
+            loc.get("ui.tech_title.text"),
             tech.technologies
                 .iter()
                 .map(|t| TreeEntry {
@@ -438,7 +435,7 @@ pub(crate) fn spawn_tree(
                 .collect::<Vec<_>>(),
         ),
         MenuKind::Social => (
-            "Социальные институты",
+            loc.get("ui.social_title.text"),
             social
                 .institutions
                 .iter()
@@ -543,7 +540,7 @@ pub(crate) fn spawn_tree(
             }
             for (i, pos) in layout.cards.iter().enumerate() {
                 let entry = &entries[i];
-                spawn_card(root, *pos, entry, font);
+                spawn_card(root, *pos, entry, font, loc);
             }
             // Шапка и подсказка поверх.
             root.spawn((
@@ -562,7 +559,7 @@ pub(crate) fn spawn_tree(
                 },
             ));
             root.spawn((
-                Text::new("ЛКМ по карточке — изучать, ПКМ — панорама, Esc — закрыть"),
+                Text::new(loc.get("ui.tree_hint.text")),
                 TextFont {
                     font: font.0.clone().into(),
                     font_size: 13.0.into(),
@@ -578,7 +575,7 @@ pub(crate) fn spawn_tree(
             ));
             if entries.is_empty() {
                 root.spawn((
-                    Text::new("(данные не загружены)"),
+                    Text::new(loc.get("ui.tree_no_data.text")),
                     TextFont {
                         font: font.0.clone().into(),
                         font_size: 16.0.into(),
@@ -658,6 +655,7 @@ fn spawn_card(
     top_left: Vec2,
     entry: &TreeEntry,
     font: &UiFont,
+    loc: &Localization,
 ) {
     parent
         .spawn((
@@ -697,10 +695,12 @@ fn spawn_card(
                 CardTitle { base: 17.0 },
             ));
             card.spawn((
-                Text::new(format!(
-                    "{} · {} ч",
-                    era_label(&entry.era),
-                    entry.study_hours.max(0.0)
+                Text::new(loc.format(
+                    "ui.era_hours.text",
+                    &[
+                        &era_label(&entry.era, loc),
+                        &entry.study_hours.max(0.0).to_string(),
+                    ],
                 )),
                 TextFont {
                     font: font.0.clone().into(),
@@ -897,6 +897,7 @@ pub(crate) fn on_knowledge_card_activated(
 pub(crate) fn refresh_knowledge_cards(
     state: Res<GameState>,
     clock: Res<ClockRes>,
+    localization: Res<Localization>,
     mut cards: Query<(&KnowledgeCard, &mut BackgroundColor, &mut BorderColor)>,
     mut statuses: Query<(&KnowledgeStatus, &mut Text, &mut TextColor)>,
 ) {
@@ -946,24 +947,35 @@ pub(crate) fn refresh_knowledge_cards(
             continue;
         };
         let (want_text, want_color) = match mind {
-            None => ("нет управляемого человека".to_string(), style::TEXT_DIM),
-            Some(mind) if mind.knowledge.has(index) => {
-                ("изучено".to_string(), Color::srgb(0.55, 0.82, 0.58))
-            }
+            None => (
+                localization.get("ui.status_no_controlled.text").to_string(),
+                style::TEXT_DIM,
+            ),
+            Some(mind) if mind.knowledge.has(index) => (
+                localization.get("ui.status_known.text").to_string(),
+                Color::srgb(0.55, 0.82, 0.58),
+            ),
             Some(mind) if mind.studying == Some(index) => {
                 let hours = mind
                     .study_finish_tick
                     .saturating_sub(tick)
                     .saturating_mul(GAME_SECS_PER_TICK as u64) as f32 / SECS_PER_HOUR as f32;
                 (
-                    format!("изучается · осталось ~{hours:.1} ч"),
+                    localization.format(
+                        "ui.status_studying.text",
+                        &[&format!("{hours:.1}")],
+                    ),
                     Color::srgb(0.55, 0.72, 0.95),
                 )
             }
-            Some(mind) if world.knowledge.requirements_met(index, &mind.knowledge) => {
-                ("доступно · нажмите, чтобы изучать".to_string(), style::TEXT)
-            }
-            Some(_) => ("нужны предпосылки".to_string(), style::TEXT_DIM),
+            Some(mind) if world.knowledge.requirements_met(index, &mind.knowledge) => (
+                localization.get("ui.status_available.text").to_string(),
+                style::TEXT,
+            ),
+            Some(_) => (
+                localization.get("ui.status_locked.text").to_string(),
+                style::TEXT_DIM,
+            ),
         };
         set_text_if_neq(text, &want_text);
         if color.0 != want_color {

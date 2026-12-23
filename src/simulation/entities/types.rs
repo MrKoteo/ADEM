@@ -94,13 +94,6 @@ impl Gender {
         }
     }
 
-    /// Подпись для UI.
-    pub fn label(self) -> &'static str {
-        match self {
-            Gender::Male => "мужской",
-            Gender::Female => "женский",
-        }
-    }
 }
 
 /// Социальная роль. Если роль не назначена вручную, человек сам выбирает
@@ -136,17 +129,6 @@ impl SocialRole {
             4 => Some(SocialRole::Farmer),
             5 => Some(SocialRole::Cook),
             _ => None,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            SocialRole::Unassigned => "не назначена",
-            SocialRole::Hunter => "охотник",
-            SocialRole::Gatherer => "собиратель",
-            SocialRole::Builder => "строитель",
-            SocialRole::Farmer => "фермер",
-            SocialRole::Cook => "повар",
         }
     }
 

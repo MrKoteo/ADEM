@@ -51,6 +51,7 @@ fn same_params_do_not_restart_generation() {
 
 #[test]
 fn repeated_requests_replace_pending_params() {
+    // Ожидаемый архетип по умолчанию — случайный (`None`).
     let mut state = GameState::default();
     let mut generation = WorldGeneration::default();
 
@@ -81,6 +82,7 @@ fn repeated_requests_replace_pending_params() {
         Some(crate::app::generation::GenerationParams {
             size: WorldSize::new(1024),
             seed: 3,
+            archetype: None,
         })
     );
     assert_eq!(generation.requested.map(|params| params.seed), Some(3));

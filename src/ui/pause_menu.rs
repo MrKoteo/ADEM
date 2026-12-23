@@ -18,6 +18,7 @@ use bevy::ui::Outline;
 use bevy::ui_widgets::{Activate, Button, TextInput};
 
 use crate::app::audio::{SoundGate, UiSounds, hover_just_entered, play_menu_sound};
+use crate::app::localization::Localization;
 use crate::app::saves::{LoadGameRequest, SAVE_SLOTS, SaveGameRequest, slot_info};
 use crate::app::settings::{Settings, settings_path};
 use crate::app::state::{GameState, MenuKind, WindowFocusState};
@@ -26,6 +27,7 @@ use crate::simulation::GameClock;
 use crate::ui::UiFont;
 use crate::ui::construction::{ConstructionRoot, ConstructionUi};
 use crate::ui::creative::CreativeUi;
+use crate::ui::generation_menu::GenerationMenuUi;
 use crate::ui::inspector::{BuildingInspectorUi, InspectorUi};
 use crate::ui::inventory::{InventoryRoot, InventoryUi};
 use crate::ui::window::PAUSE_MENU_Z;
@@ -81,6 +83,8 @@ pub enum PauseMenuView {
     SaveSlots,
     /// Выбор слота для чтения.
     LoadSlots,
+    /// Подтверждение сброса настроек.
+    ConfirmReset,
 }
 
 /// Действие кнопки меню.
@@ -106,8 +110,12 @@ pub enum MenuAction {
     BackToSettings,
     /// «Назад» из настроек — в корень меню.
     BackToRoot,
-    /// Сбросить все настройки к дефолтам.
+    /// Открыть окно подтверждения сброса настроек.
     ResetSettings,
+    /// Подтвердить сброс настроек к дефолтам.
+    ConfirmReset,
+    /// Выбрать язык по индексу в списке доступных локализаций.
+    SetLanguage(usize),
     /// Тумблер «Пауза при потере фокуса».
     TogglePauseOnFocusLoss,
     /// Цикл «Ограничение FPS».
@@ -175,12 +183,16 @@ fn handle_escape(
     mut building: ResMut<BuildingInspectorUi>,
     mut creative: ResMut<CreativeUi>,
     mut construction: ResMut<ConstructionUi>,
-    capture: Res<BindingCapture>,
-    focus: Res<InputFocus>,
-    text_inputs: Query<(), With<TextInput>>,
-    fonts: Res<MenuFonts>,
-    settings: Res<Settings>,
-    // Корни всех модальных окон одним параметром-кортежем: у систем Bevy
+    (capture, focus, text_inputs, fonts, settings, localization, mut generation_menu): (
+        Res<BindingCapture>,
+        Res<InputFocus>,
+        Query<(), With<TextInput>>,
+        Res<MenuFonts>,
+        Res<Settings>,
+        Res<Localization>,
+        ResMut<GenerationMenuUi>,
+    ),
+    // Корни модальных окон одним параметром-кортежем: у систем Bevy
     // предел в 16 параметров, а закрытие окон трогает каждый из них.
     (roots, modal_roots, inventory_roots, station_roots, construction_roots): (
         Query<Entity, With<PauseMenuRoot>>,
@@ -190,10 +202,17 @@ fn handle_escape(
         Query<Entity, With<ConstructionRoot>>,
     ),
 ) {
-    if text_input_focused(&focus, &text_inputs) || capture.0.is_some() {
+    if capture.0.is_some() || !keys.just_pressed(KeyCode::Escape) {
         return;
     }
-    if !keys.just_pressed(KeyCode::Escape) {
+    // Меню генерации мира — отдельный модальный слой; ESC закрывает его
+    // даже из поля ввода.
+    if generation_menu.open || state.active_menu == Some(MenuKind::Generation) {
+        generation_menu.close();
+        state.active_menu = None;
+        return;
+    }
+    if text_input_focused(&focus, &text_inputs) {
         return;
     }
 
@@ -265,13 +284,13 @@ fn handle_escape(
 
     if state.active_menu == Some(MenuKind::Pause) {
         match *view {
-            PauseMenuView::Category(_) => {
+            PauseMenuView::Category(_) | PauseMenuView::ConfirmReset => {
                 *view = PauseMenuView::Settings;
-                rebuild_menu(&mut commands, &roots, *view, &settings, &fonts);
+                rebuild_menu(&mut commands, &roots, *view, &localization, &settings, &fonts);
             }
             PauseMenuView::Settings | PauseMenuView::SaveSlots | PauseMenuView::LoadSlots => {
                 *view = PauseMenuView::Root;
-                rebuild_menu(&mut commands, &roots, *view, &settings, &fonts);
+                rebuild_menu(&mut commands, &roots, *view, &localization, &settings, &fonts);
             }
             PauseMenuView::Root => {
                 close_menu(&mut commands, &roots, &mut state, &mut view, &settings);
@@ -284,7 +303,13 @@ fn handle_escape(
     state.active_menu = Some(MenuKind::Pause);
     state.paused = true;
     *view = PauseMenuView::Root;
-    spawn_pause_menu(&mut commands, *view, &settings, &fonts);
+    spawn_pause_menu(
+        &mut commands,
+        *view,
+        &settings,
+        &fonts,
+        &localization,
+    );
 }
 
 /// Закрывает пауз-меню: сносит узлы, снимает паузу, пишет настройки.
@@ -311,13 +336,14 @@ pub(crate) fn rebuild_menu(
     commands: &mut Commands,
     roots: &Query<Entity, With<PauseMenuRoot>>,
     view: PauseMenuView,
+    localization: &Localization,
     settings: &Settings,
     fonts: &MenuFonts,
 ) {
     for e in roots {
         commands.entity(e).despawn();
     }
-    spawn_pause_menu(commands, view, settings, fonts);
+    spawn_pause_menu(commands, view, settings, fonts, localization);
 }
 
 // ---------- Кнопки ----------
@@ -332,6 +358,7 @@ fn on_menu_button_activate(
     mut state: ResMut<GameState>,
     mut view: ResMut<PauseMenuView>,
     mut capture: ResMut<BindingCapture>,
+    mut localization: ResMut<Localization>,
     mut exits: MessageWriter<AppExit>,
     mut saves: MessageWriter<SaveGameRequest>,
     mut loads: MessageWriter<LoadGameRequest>,
@@ -360,15 +387,15 @@ fn on_menu_button_activate(
         MenuAction::Continue => close_menu(&mut commands, &roots, &mut state, &mut view, &settings),
         MenuAction::OpenSettings => {
             *view = PauseMenuView::Settings;
-            rebuild_menu(&mut commands, &roots, *view, &settings, &fonts);
+            rebuild_menu(&mut commands, &roots, *view, &localization, &settings, &fonts);
         }
         MenuAction::OpenSaveSlots => {
             *view = PauseMenuView::SaveSlots;
-            rebuild_menu(&mut commands, &roots, *view, &settings, &fonts);
+            rebuild_menu(&mut commands, &roots, *view, &localization, &settings, &fonts);
         }
         MenuAction::OpenLoadSlots => {
             *view = PauseMenuView::LoadSlots;
-            rebuild_menu(&mut commands, &roots, *view, &settings, &fonts);
+            rebuild_menu(&mut commands, &roots, *view, &localization, &settings, &fonts);
         }
         // Сами файловые операции делают системы app/saves.rs: у них свой
         // набор параметров (часы, планировщик, аккумулятор).
@@ -384,7 +411,24 @@ fn on_menu_button_activate(
         }
         MenuAction::BackToRoot => {
             *view = PauseMenuView::Root;
-            rebuild_menu(&mut commands, &roots, *view, &settings, &fonts);
+            rebuild_menu(&mut commands, &roots, *view, &localization, &settings, &fonts);
+        }
+        MenuAction::ConfirmReset => {
+            let language = settings.language.clone();
+            *settings = Settings::default();
+            settings.language = language;
+            *view = PauseMenuView::Settings;
+            rebuild_menu(&mut commands, &roots, *view, &localization, &settings, &fonts);
+        }
+        MenuAction::SetLanguage(index) => {
+            let Some(language) = localization.languages().get(index).cloned() else {
+                return;
+            };
+            if settings.language != language {
+                settings.language = language.clone();
+                localization.reload(&language);
+            }
+            rebuild_menu(&mut commands, &roots, *view, &localization, &settings, &fonts);
         }
         // Остальные действия — вкладка настроек (settings_window.rs):
         // тумблеры/циклы правят настройки, категории и «Назад» — навигация.
@@ -403,6 +447,7 @@ fn on_menu_button_activate(
                 &mut view,
                 &roots,
                 &fonts,
+                &localization,
                 children,
                 &mut texts,
             );
@@ -430,14 +475,23 @@ pub(crate) fn set_status_text(
 /// только при смене, чтобы не дёргать переразметку каждый кадр.
 fn update_menu_button_visuals(
     capture: Res<BindingCapture>,
+    localization: Res<Localization>,
     mut menu: Query<
-        (&mut BackgroundColor, &Hovered, &mut Outline),
-        (With<MenuButton>, Without<BindButton>),
+        (&MenuButton, &mut BackgroundColor, &Hovered, &mut Outline),
+        Without<BindButton>,
     >,
     mut binds: Query<(&mut BackgroundColor, &Hovered, &mut Outline, &BindButton)>,
 ) {
-    for (mut bg, hovered, mut outline) in &mut menu {
-        apply_highlight(&mut bg, &mut outline, style::SURFACE, hovered.get());
+    let active_language = localization.language();
+    for (button, mut bg, hovered, mut outline) in &mut menu {
+        let active = match button.0 {
+            MenuAction::SetLanguage(index) => localization
+                .languages()
+                .get(index)
+                .is_some_and(|language| language == active_language),
+            _ => false,
+        };
+        apply_highlight(&mut bg, &mut outline, style::SURFACE, hovered.get() || active);
     }
     for (mut bg, hovered, mut outline, bind) in &mut binds {
         let base = if capture.0 == Some(bind.0) {
@@ -554,6 +608,7 @@ fn spawn_pause_menu(
     view: PauseMenuView,
     settings: &Settings,
     fonts: &MenuFonts,
+    localization: &Localization,
 ) {
     commands
         .spawn((
@@ -577,7 +632,7 @@ fn spawn_pause_menu(
         ))
         .with_children(|overlay| {
             overlay.spawn((
-                Text::new(title_of(view)),
+                Text::new(title_of(view, localization)),
                 TextFont {
                     font: fonts.bold.clone().into(),
                     font_size: 26.0.into(),
@@ -594,15 +649,26 @@ fn spawn_pause_menu(
                     ..default()
                 },))
                 .with_children(|content| match view {
-                    PauseMenuView::Root => build_root(content, fonts),
-                    PauseMenuView::Settings => build_settings_root(content, fonts),
-                    PauseMenuView::Category(category) => build_category(content, fonts, settings, category),
-                    PauseMenuView::SaveSlots => build_slot_picker(content, fonts, true),
-                    PauseMenuView::LoadSlots => build_slot_picker(content, fonts, false),
+                    PauseMenuView::Root => build_root(content, fonts, localization),
+                    PauseMenuView::Settings => {
+                        build_settings_root(content, fonts, localization)
+                    }
+                    PauseMenuView::Category(category) => {
+                        build_category(content, fonts, settings, category, localization)
+                    }
+                    PauseMenuView::SaveSlots => {
+                        build_slot_picker(content, fonts, true, localization)
+                    }
+                    PauseMenuView::LoadSlots => {
+                        build_slot_picker(content, fonts, false, localization)
+                    }
+                    PauseMenuView::ConfirmReset => {
+                        build_reset_confirmation(content, fonts, localization)
+                    }
                 });
 
             overlay.spawn((
-                Text::new(hint_of(view)),
+                Text::new(hint_of(view, localization)),
                 TextFont {
                     font: fonts.medium.clone().into(),
                     font_size: 13.0.into(),
@@ -614,57 +680,76 @@ fn spawn_pause_menu(
 }
 
 /// Заголовок экрана.
-fn title_of(view: PauseMenuView) -> &'static str {
+fn title_of(view: PauseMenuView, loc: &Localization) -> &str {
     match view {
-        PauseMenuView::Root => "Пауза",
-        PauseMenuView::Settings => "Настройки",
-        PauseMenuView::Category(c) => c.name(),
-        PauseMenuView::SaveSlots => "Сохранить игру",
-        PauseMenuView::LoadSlots => "Загрузить игру",
+        PauseMenuView::Root => loc.get("ui.pause_title.text"),
+        PauseMenuView::Settings => loc.get("ui.settings_title.text"),
+        PauseMenuView::Category(category) => category.name(loc),
+        PauseMenuView::SaveSlots => loc.get("ui.save_game_title.text"),
+        PauseMenuView::LoadSlots => loc.get("ui.load_game_title.text"),
+        PauseMenuView::ConfirmReset => loc.get("ui.reset_title.text"),
     }
 }
 
 /// Подсказка по ESC под меню.
-fn hint_of(view: PauseMenuView) -> &'static str {
+fn hint_of(view: PauseMenuView, loc: &Localization) -> &str {
     match view {
-        PauseMenuView::Root => "Esc — продолжить",
-        _ => "Esc — назад",
+        PauseMenuView::Root => loc.get("ui.hint_continue.text"),
+        _ => loc.get("ui.hint_back.text"),
     }
 }
 
 /// Подпись слота в списке: дата из заголовка файла или «пусто».
-pub(crate) fn slot_label(slot: u8, info: Option<&SaveHeader>) -> String {
+pub(crate) fn slot_label(
+    slot: u8,
+    info: Option<&SaveHeader>,
+    loc: &Localization,
+) -> String {
     match info {
         Some(info) => {
             let clock = GameClock { tick: info.tick };
-            format!(
-                "Слот {}: Год {}, {}, день {}, {:02}:{:02}",
-                slot,
-                clock.year() + 1,
-                clock.month_name().label(),
-                clock.day_of_month() + 1,
+            let month = clock.month_name().id();
+            let month_key = format!("month.{month}.name");
+            let month_name = loc.get(&month_key);
+            let time = format!(
+                "{:02}:{:02}",
                 clock.hour_of_day(),
                 clock.minute_of_hour()
+            );
+            let year = (clock.year() + 1).to_string();
+            let day = (clock.day_of_month() + 1).to_string();
+            loc.format(
+                "ui.slot_full.text",
+                &[&slot.to_string(), &year, month_name, &day, &time],
             )
         }
-        None => format!("Слот {slot}: пусто"),
+        None => loc.format("ui.slot_empty.text", &[&slot.to_string()]),
     }
 }
 
 /// Корень меню: игровые действия.
-fn build_root(parent: &mut ChildSpawnerCommands, fonts: &MenuFonts) {
-    action_button(parent, fonts, "Продолжить игру", MenuAction::Continue, style::TEXT);
-    action_button(parent, fonts, "Настройки", MenuAction::OpenSettings, style::TEXT);
-    action_button(parent, fonts, "Сохранить игру", MenuAction::OpenSaveSlots, style::TEXT);
-    action_button(parent, fonts, "Загрузить игру", MenuAction::OpenLoadSlots, style::TEXT);
-    action_button(parent, fonts, "Выйти из игры", MenuAction::Quit, style::RED);
+fn build_root(
+    parent: &mut ChildSpawnerCommands,
+    fonts: &MenuFonts,
+    loc: &Localization,
+) {
+    action_button(parent, fonts, loc.get("ui.continue.text"), MenuAction::Continue, style::TEXT);
+    action_button(parent, fonts, loc.get("ui.open_settings.text"), MenuAction::OpenSettings, style::TEXT);
+    action_button(parent, fonts, loc.get("ui.save_game.text"), MenuAction::OpenSaveSlots, style::TEXT);
+    action_button(parent, fonts, loc.get("ui.load_game.text"), MenuAction::OpenLoadSlots, style::TEXT);
+    action_button(parent, fonts, loc.get("ui.quit.text"), MenuAction::Quit, style::RED);
 }
 
 /// Экран выбора слота: 4 кнопки с датами, статус и «Назад».
 /// Один и тот же список для записи и чтения; действие отличает клик.
-fn build_slot_picker(parent: &mut ChildSpawnerCommands, fonts: &MenuFonts, save_mode: bool) {
+fn build_slot_picker(
+    parent: &mut ChildSpawnerCommands,
+    fonts: &MenuFonts,
+    save_mode: bool,
+    loc: &Localization,
+) {
     for slot in 1..=SAVE_SLOTS {
-        let label = slot_label(slot, slot_info(slot).as_ref());
+        let label = slot_label(slot, slot_info(slot).as_ref(), loc);
         let action = if save_mode {
             MenuAction::SaveToSlot(slot)
         } else {
@@ -684,7 +769,27 @@ fn build_slot_picker(parent: &mut ChildSpawnerCommands, fonts: &MenuFonts, save_
         SaveStatusText,
     ));
 
-    action_button(parent, fonts, "Назад", MenuAction::BackToRoot, style::TEXT);
+    action_button(parent, fonts, loc.get("ui.back.text"), MenuAction::BackToRoot, style::TEXT);
+}
+
+/// Окно подтверждения сброса настроек: «Назад» (зелёная) и «Подтвердить»
+/// (красная).
+fn build_reset_confirmation(
+    parent: &mut ChildSpawnerCommands,
+    fonts: &MenuFonts,
+    loc: &Localization,
+) {
+    parent.spawn((
+        Text::new(loc.get("ui.reset_question.text")),
+        TextFont {
+            font: fonts.medium.clone().into(),
+            font_size: 16.0.into(),
+            ..default()
+        },
+        TextColor(style::TEXT),
+    ));
+    action_button(parent, fonts, loc.get("ui.confirm.text"), MenuAction::ConfirmReset, style::RED);
+    action_button(parent, fonts, loc.get("ui.back.text"), MenuAction::BackToSettings, style::GREEN);
 }
 
 /// Кнопка слота с маркером на подписи: после записи подпись обновляется

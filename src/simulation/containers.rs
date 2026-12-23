@@ -210,36 +210,6 @@ pub fn output_slot(kind: ObjectKind) -> Option<usize> {
     layout(kind).map(|l| l.output)
 }
 
-/// Подсказка роли пустого слота станции для тултипа. `None` — подсказки
-/// нет (слоты misc игрока и хранилищ подсказки не требуют).
-pub fn slot_hint(kind: ObjectKind, slot: usize) -> Option<&'static str> {
-    let ObjectKind::Building(kind) = kind else {
-        return None;
-    };
-    match kind {
-        BuildingKind::Furnace => match slot {
-            FURNACE_INPUT => Some("Вход: что готовим"),
-            FURNACE_FUEL => Some("Топливо"),
-            FURNACE_OUTPUT => Some("Результат — забирать"),
-            s if FURNACE_WASTE.contains(&s) => Some("Зола"),
-            _ => None,
-        },
-        BuildingKind::BlastFurnace => match slot {
-            s if BLAST_INPUT.contains(&s) => Some("Вход: руда"),
-            s if BLAST_FUEL.contains(&s) => Some("Топливо: только уголь"),
-            BLAST_OUTPUT => Some("Результат — забирать"),
-            s if BLAST_WASTE.contains(&s) => Some("Зола"),
-            _ => None,
-        },
-        BuildingKind::Campfire => match slot {
-            CAMPFIRE_INPUT => Some("Что готовим"),
-            CAMPFIRE_OUTPUT => Some("Результат — забирать"),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
 /// Является ли слот выходом станции (для UI: клик забирает, drag выключен).
 pub fn is_output_slot(kind: ObjectKind, slot: usize) -> bool {
     output_slot(kind) == Some(slot)

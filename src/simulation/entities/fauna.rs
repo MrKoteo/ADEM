@@ -4,16 +4,30 @@ use super::*;
 use super::fsm::{is_grass, set_walk_target, stand_up_for_action};
 use super::terrain::TerrainView;
 
+/// Ввод захваченного существа на один тик: направление движения контроллера.
+/// Мир сам двигает существо и тикает его потребности — app передаёт только
+/// намерение игрока.
+#[derive(Clone, Copy, Debug)]
+pub struct ControlledTick {
+    pub actor: u64,
+    pub dir: (f32, f32),
+}
+
 impl World {
     /// Продвигает поведение существ мира на один тик.
     ///
     /// Метод на `World` нужен, чтобы одновременно взять `entities` мутабельно,
     /// а чанки — только для чтения: существа не меняют рельеф.
-    /// `player_controlled` — существо, которым управляет контроллер (режим
-    /// игрока; при включённом ИИ захваченного — `None`): FSM-автоматика
-    /// (брожение, лежание) его не ведёт, ИИ тоже — движение и голод
-    /// обеспечивает контроллер.
-    pub fn tick_entities(&mut self, tick: u64, player_controlled: Option<u64>) {
+    /// `controlled` — существо под ручным управлением: мир сдвигает его по
+    /// направлению ввода и тикает общие потребности, а FSM-автоматика и ИИ
+    /// его пропускают. `None` — все существа автономны.
+    pub fn tick_entities(&mut self, tick: u64, controlled: Option<ControlledTick>) {
+        let player_controlled = controlled.map(|control| control.actor);
+        if let Some(control) = controlled
+            && self.entities.get(control.actor).is_some()
+        {
+            crate::simulation::actions::step_direction(self, control.actor, control.dir);
+        }
         // Буфер умерших переиспользуется между тиками.
         let mut dead = std::mem::take(&mut self.entity_scratch.dead);
         dead.clear();

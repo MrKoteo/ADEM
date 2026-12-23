@@ -18,6 +18,7 @@ use crate::app::generation::{
 };
 use crate::app::generation_times::{GenerationTimes, times_path};
 use crate::app::input::InputPlugin;
+use crate::app::localization::{Localization, load_localization};
 use crate::app::saves::SavesPlugin;
 use crate::app::settings::{
     AntiAlias, ControlAction, Settings, WindowModeSetting, settings_path,
@@ -53,6 +54,7 @@ impl Plugin for AdemPlugin {
             .init_resource::<FocusPause>()
             .init_resource::<CommandQueueRes>()
             .init_resource::<EditorSelection>()
+            .init_resource::<Localization>()
             .init_resource::<WorldGeneration>()
             .insert_resource(GenerationTimes::load(&times_path()))
             .add_plugins(CameraPlugin)
@@ -61,6 +63,7 @@ impl Plugin for AdemPlugin {
             .add_plugins(InputPlugin)
             .add_plugins(AudioPlugin)
             .add_plugins(SavesPlugin)
+            .add_systems(PreStartup, load_localization)
             .add_systems(Startup, (seed_calendar, set_window_icon))
             .add_systems(PostStartup, start_initial_generation)
             .add_systems(
@@ -187,50 +190,38 @@ fn tick_world(
         state.set_controlled(None);
     }
 
-    // Захваченное существо движется по тикам симуляции: скорость задана
-    // видом, на ускорении мира оно движется быстрее в реальном времени.
-    // Тут же подбирает воткнутые рядом копья (автоподбор по близости) и
-    // тратит сытость. Здоровье, упавшее в ноль (голод, бой), — смерть:
-    // лут инвентаря выпадает, управление возвращается наблюдателю.
+    // Захваченное существо движется и голодает по общим правилам мира
+    // (`World::tick_entities`): app передаёт только направление ввода.
+    // Подбор воткнутых рядом копий и сброс FSM при смене режима ИИ —
+    // внешние действия кадра. Смерть от голода обрабатывает мир, а контроль
+    // сбрасывается ниже, когда существа больше нет.
+    let ai_driven = state.controlled_ai;
+    let manual_actor = if state.mode == GameMode::Player && !ai_driven {
+        state.controlled
+    } else {
+        None
+    };
     if state.mode == GameMode::Player
         && let Some(actor) = state.controlled
+        && let Some(world) = state.world.as_mut()
     {
-        let ai_driven = state.controlled_ai;
-        let mut died = false;
-        if let Some(world) = state.world.as_mut() {
-            if ai_driven != *last_ai_driven  && let Some(entity) = world.entities.get_mut(actor) {
-                entity.reset_fsm_motion();
-            }
-            if !ai_driven {
-                for _ in 0..ticks {
-                    crate::simulation::actions::step_direction(world, actor, input.dir);
-                    if !crate::simulation::actions::tick_hunger(world, actor, input.dir != (0.0, 0.0)) {
-                        died = true;
-                        break;
-                    }
-                }
-            }
-            combat::pickup_stuck_spears(world, actor);
+        if ai_driven != *last_ai_driven  && let Some(entity) = world.entities.get_mut(actor) {
+            entity.reset_fsm_motion();
         }
-        if died {
-            // Дроп инвентаря и удаление сущности из мира.
-            if let Some(world) = state.world.as_mut() {
-                combat::kill_entity(world, actor, clock.0.tick);
-            }
-            state.set_controlled(None);
-        }
+        combat::pickup_stuck_spears(world, actor);
     }
-    *last_ai_driven = state.mode == GameMode::Player && state.controlled.is_some() && state.controlled_ai;
+    *last_ai_driven = state.mode == GameMode::Player && state.controlled.is_some() && ai_driven;
 
     // Dirty-флаги изымаются до мутации мира: события растительности
     // дописывают позиции изменённых тайлов (с каналом причины), рендер
     // «расходует» их за кадр.
     let mut dirty = std::mem::take(&mut state.dirty_tiles);
-    let player_controlled = if state.controlled_ai {
+    let player_controlled = if ai_driven {
         None
     } else {
         state.controlled
     };
+    let input_dir = input.dir;
     let Some(world) = state.world.as_mut() else {
         state.dirty_tiles = dirty;
         return;
@@ -240,7 +231,11 @@ fn tick_world(
         let tick = clock.0.tick;
         sched.0.run_tick(tick, |task| fired.push((tick, task)));
 
-        world.tick_entities(tick, player_controlled);
+        let controlled = manual_actor.map(|actor| crate::simulation::ControlledTick {
+            actor,
+            dir: input_dir,
+        });
+        world.tick_entities(tick, controlled);
         if let Some(actor) = player_controlled {
             fishing::tick(world, actor, tick);
         }
@@ -288,6 +283,10 @@ fn tick_world(
     }
     for pos in world.render_dirty.drain(..) {
         dirty.decor(pos.unpack());
+    }
+    let controlled_lost = manual_actor.is_some_and(|actor| world.entities.get(actor).is_none());
+    if controlled_lost {
+        state.set_controlled(None);
     }
 
     // Время тика для UI: среднее по исполненным тикам кадра, сглаженное по кадрам.
@@ -359,7 +358,10 @@ fn handle_global_keys(
     if keys.just_pressed(pause_key)
         && !typing
         && capture.0.is_none()
-        && state.active_menu != Some(MenuKind::Pause)
+        && !matches!(
+            state.active_menu,
+            Some(MenuKind::Pause | MenuKind::Generation)
+        )
     {
         state.paused = !state.paused;
     }

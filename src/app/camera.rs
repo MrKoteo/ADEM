@@ -199,18 +199,20 @@ pub(crate) fn zoom_modifier_pressed(keys: &ButtonInput<KeyCode>) -> bool {
     ])
 }
 
-fn zoom_system(
+pub(crate) fn zoom_system(
     mut query: Query<&mut Projection, With<WorldCamera>>,
     mut wheel: MessageReader<MouseWheel>,
     keys: Res<ButtonInput<KeyCode>>,
     state: Res<GameState>,
     inventory: Res<InventoryUi>,
     station: Res<StationUi>,
+    scroll_owned: Res<crate::ui::widgets::WheelOwnedByUi>,
 ) {
     if wheel.is_empty() {
         return;
     }
     if modal_menu_open(&state) || inventory.open || station.open
+        || scroll_owned.0
         || (state.mode == GameMode::Player && !zoom_modifier_pressed(&keys))
     {
         wheel.clear();

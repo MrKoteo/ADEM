@@ -50,6 +50,7 @@ impl WorldSize {
         self.side
     }
     /// Подпись для UI.
+    #[cfg(test)]
     pub fn label(self) -> String {
         format!("{}×{}", self.side, self.side)
     }

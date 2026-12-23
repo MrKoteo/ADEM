@@ -292,8 +292,13 @@ fn hut_claim_persists_when_resident_walks_out() {
     apply(&mut queue, &mut world, actor);
     assert!(world.hut_is_resident(pos, actor), "после входа место занято");
 
-    actions::step_direction(&mut world, actor, (1.0, 0.0));
-    world.tick_entities(1, Some(actor));
+    world.tick_entities(
+        1,
+        Some(crate::simulation::ControlledTick {
+            actor,
+            dir: (1.0, 0.0),
+        }),
+    );
 
     let entity = world.entities.get(actor).unwrap();
     assert!(

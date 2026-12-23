@@ -1,0 +1,19 @@
+{
+ "entity": [
+  {"id": "wolf", "name": "Волк"},
+  {"id": "human", "name": "Человек"},
+  {"id": "rabbit", "name": "Кролик"}
+ ],
+ "gender": [
+  {"id": "male", "name": "Мужской"},
+  {"id": "female", "name": "Женский"}
+ ],
+ "role": [
+  {"id": "unassigned", "name": "Не назначена"},
+  {"id": "hunter", "name": "Охотник"},
+  {"id": "gatherer", "name": "Собиратель"},
+  {"id": "builder", "name": "Строитель"},
+  {"id": "farmer", "name": "Фермер"},
+  {"id": "cook", "name": "Повар"}
+ ]
+}

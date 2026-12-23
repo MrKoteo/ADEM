@@ -14,6 +14,7 @@ use bevy::input::mouse::MouseButton;
 use bevy::prelude::*;
 use bevy::ui_widgets::Activate;
 
+use crate::app::localization::Localization;
 use crate::app::state::{ClockRes, CommandQueueRes, GameMode, GameState, WindowFocusState};
 use crate::simulation::commands::{Command, SlotAddress};
 use crate::simulation::containers;
@@ -26,7 +27,7 @@ use crate::ui::UiFont;
 use crate::ui::creative::{CreativePanel, over_creative_panel};
 use crate::ui::icons::UiIcons;
 use crate::ui::inventory::{DragGhost, GHOST_HALF, SLOT_GAP, spawn_drag_ghost};
-use crate::ui::stations::{indicator_state, station_title};
+use crate::ui::stations::{indicator_state, station_title_key};
 use crate::ui::style;
 use crate::ui::window::{
     BUILDING_INSPECTOR_Z, FloatingWindow, WindowCloseButton, WindowDrag, clamp_position,
@@ -35,8 +36,9 @@ use crate::ui::window::{
 };
 use crate::ui::{BlocksWorldInput, cursor_over_node};
 
-use super::layout::{InspectorSlotCount, initial_window_position, spawn_item_slot};
-use super::refresh::paint_item_slot;
+use crate::ui::widgets::slot::{ItemSlotCount, paint_item_slot, spawn_item_slot};
+
+use super::layout::initial_window_position;
 use super::{
     BuildingInspectorRoot, BuildingInspectorSlot, InspectorItemTarget, InspectorRoot,
     InspectorSlot, InspectorUi, hovered_inspector_target, over_visible_blocker,

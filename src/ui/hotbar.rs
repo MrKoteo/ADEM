@@ -217,7 +217,7 @@ fn handle_hotbar_selection(
 /// Колесо мыши листает слоты хотбара. Работает только в режиме игрока 
 /// и при закрытых окнах: Shift/Ctrl отдают колесо камере (зум),
 /// открытые инвентарь/станция/меню — своей прокрутке.
-fn handle_hotbar_wheel(
+pub(crate) fn handle_hotbar_wheel(
     mut wheel: MessageReader<MouseWheel>,
     keys: Res<ButtonInput<KeyCode>>,
     pixels_per_line: Res<MouseScrollPixelsPerLine>,
@@ -226,6 +226,7 @@ fn handle_hotbar_wheel(
     inv: Res<InventoryUi>,
     station: Res<crate::ui::stations::StationUi>,
     creative: Res<crate::ui::creative::CreativeUi>,
+    scroll_owned: Res<crate::ui::widgets::WheelOwnedByUi>,
     focus: Res<InputFocus>,
     text_inputs: Query<(), With<TextInput>>,
     capture: Res<crate::ui::pause_menu::BindingCapture>,
@@ -252,7 +253,12 @@ fn handle_hotbar_wheel(
         *pending_lines = 0.0;
         return;
     }
-    if inv.open || station.open || state.active_menu.is_some() || creative.is_open() {
+    if inv.open
+        || station.open
+        || state.active_menu.is_some()
+        || creative.is_open()
+        || scroll_owned.0
+    {
         *pending_lines = 0.0;
         return;
     }

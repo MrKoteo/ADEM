@@ -36,7 +36,7 @@ pub(crate) use crafting::{on_station_craft_slot_activated, on_station_result_act
 pub(crate) use drag::on_station_slot_activated;
 pub(crate) use furnace::indicator_state;
 pub(crate) use shared::{SlotIndex, StationPlayerSlot, StationRoot, StationSlot};
-pub(crate) use window::station_title;
+pub(crate) use window::station_title_key;
 pub use window::toggle_station;
 
 /// Плагин окна станции: обсерверы активации слотов и цепочка систем

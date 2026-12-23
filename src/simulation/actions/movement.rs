@@ -111,13 +111,12 @@ pub fn step_direction(world: &mut World, actor: u64, dir: (f32, f32)) {
     world.entities.refresh_render_index(actor);
 }
 
-/// Тик потребности голода управляемого существа: списывает сытость по
-/// активности и применяет урон от голода к здоровью. Вызывается app-слоем
-/// на каждом тике для захваченного существа (автономные существа тикают
-/// голод в общем FSM, `EntityStore::update`). Голод есть у всех видов —
-/// захваченный волк тоже голодает. `moving` — двигалось ли существо.
-/// `false` — существо погибло от голода.
+/// Тик потребности голода существа вне общего FSM (для проверки правил
+/// голодом в тестах): списывает сытость по активности, применяет урон и
+/// регенерацию. `moving` — двигалось ли существо, `false` — погибло.
+#[cfg(test)]
 pub fn tick_hunger(world: &mut World, actor: u64, moving: bool) -> bool {
+    use crate::simulation::hunger::Activity;
     let swimming = pos_of(world, actor)
         .and_then(|pos| terrain_at(world, pos))
         .is_some_and(TileType::is_water);

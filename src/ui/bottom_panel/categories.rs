@@ -1,5 +1,5 @@
 //! Категории инструментов и содержимое подменю: наборы кнопок базового
-//! вида и открытых подменю, их иконки и русские названия для тултипов.
+//! вида и открытых подменю, их иконки и ключи локализации для тултипов.
 
 use crate::app::state::{GameState, HeightTool, LensKind, SimSpeed, Tool, ToolCategory};
 use crate::simulation::entities::EntityKind;
@@ -73,82 +73,83 @@ fn category_icon(category: ToolCategory, icons: &UiIcons) -> &Handle<Image> {
     }
 }
 
-// --- Названия для тултипов ---
+// --- Ключи локализации для тултипов ---
 
-/// Русское название тайла (тултипы панели редактора).
-pub(crate) fn tile_name(kind: TileType) -> &'static str {
+/// Ключ названия тайла (тултипы панели редактора).
+pub(crate) fn tile_name_key(kind: TileType) -> &'static str {
     match kind {
-        TileType::Empty => "Пустота",
-        TileType::Water => "Вода",
-        TileType::Sand => "Песок",
-        TileType::Dirt => "Земля",
-        TileType::Grass => "Трава",
-        TileType::ForestGrass => "Лесная трава",
-        TileType::Stone => "Камень",
-        TileType::Clay => "Глина",
-        TileType::Farmland => "Пашня",
-        TileType::DeepWater => "Глубокая вода",
-        TileType::Ocean => "Океан",
-        TileType::Mountain => "Гора",
-        TileType::Moss => "Мох",
-        TileType::Mud => "Грязь",
-        TileType::Podzol => "Подзол",
-        TileType::Gravel => "Гравий",
-        TileType::Ice => "Лёд",
-        TileType::River => "Река",
-        TileType::Lava => "Лава",
-        TileType::Cobblestone => "Булыжник",
+        TileType::Empty => "tile.empty.name",
+        TileType::Water => "tile.water.name",
+        TileType::Sand => "tile.sand.name",
+        TileType::Dirt => "tile.dirt.name",
+        TileType::Grass => "tile.grass.name",
+        TileType::ForestGrass => "tile.forest_grass.name",
+        TileType::Stone => "tile.stone.name",
+        TileType::Clay => "tile.clay.name",
+        TileType::Farmland => "tile.farmland.name",
+        TileType::DeepWater => "tile.deep_water.name",
+        TileType::Ocean => "tile.ocean.name",
+        TileType::Mountain => "tile.mountain.name",
+        TileType::Moss => "tile.moss.name",
+        TileType::Mud => "tile.mud.name",
+        TileType::Podzol => "tile.podzol.name",
+        TileType::Gravel => "tile.gravel.name",
+        TileType::Ice => "tile.ice.name",
+        TileType::River => "tile.river.name",
+        TileType::Lava => "tile.lava.name",
+        TileType::Cobblestone => "tile.cobblestone.name",
     }
 }
 
-/// Русское название природного объекта или постройки.
-pub(crate) fn object_kind_name(kind: ObjectKind) -> &'static str {
+/// Ключ названия природного объекта или постройки.
+pub(crate) fn object_kind_key(kind: ObjectKind) -> &'static str {
     match kind {
-        ObjectKind::Tree => "Дерево",
-        ObjectKind::Bush => "Куст",
-        ObjectKind::Rock => "Валун",
-        ObjectKind::AppleTree => "Яблоня",
-        ObjectKind::CherryBush => "Вишнёвый куст",
-        ObjectKind::Building(kind) => crate::ui::construction::building_name(kind),
+        ObjectKind::Tree => "object.tree.name",
+        ObjectKind::Bush => "object.bush.name",
+        ObjectKind::Rock => "object.rock.name",
+        ObjectKind::AppleTree => "object.apple_tree.name",
+        ObjectKind::CherryBush => "object.cherry_bush.name",
+        ObjectKind::Building(kind) => crate::ui::construction::building_key(kind),
     }
 }
 
-/// Русское название вида существ.
-pub(crate) fn entity_kind_name(kind: EntityKind) -> &'static str {
+/// Ключ названия вида существ.
+pub(crate) fn entity_kind_key(kind: EntityKind) -> &'static str {
     match kind {
-        EntityKind::Wolf => "Волк",
-        EntityKind::Human => "Человек",
-        EntityKind::Rabbit => "Кролик",
+        EntityKind::Wolf => "entity.wolf.name",
+        EntityKind::Human => "entity.human.name",
+        EntityKind::Rabbit => "entity.rabbit.name",
     }
 }
 
-/// Название кнопки панели для тултипа. `None` — тултип не нужен: плитки
-/// времени (пауза, скорость) подписаны сами.
+/// Ключ названия кнопки панели для тултипа. `None` — тултип не нужен:
+/// плитки времени (пауза, скорость) подписаны сами.
 pub(crate) fn panel_action_tooltip(action: &PanelAction) -> Option<&'static str> {
     match action {
         PanelAction::TogglePause | PanelAction::SetSpeed(_) => None,
         PanelAction::OpenMenu(PanelMenu::Speed) => None,
+        PanelAction::OpenGeneration => Some("ui.panel_world_generation.text"),
         PanelAction::OpenMenu(PanelMenu::Tools(category)) => Some(match category {
-            ToolCategory::Tiles => "Тайлы",
-            ToolCategory::Objects => "Объекты",
-            ToolCategory::Buildings => "Постройки",
-            ToolCategory::Entities => "Существа",
-            ToolCategory::Height => "Высота",
+            ToolCategory::Tiles => "ui.panel_category_tiles.text",
+            ToolCategory::Objects => "ui.panel_category_objects.text",
+            ToolCategory::Buildings => "ui.panel_category_buildings.text",
+            ToolCategory::Entities => "ui.panel_category_entities.text",
+            ToolCategory::Height => "ui.panel_category_height.text",
         }),
-        PanelAction::OpenMenu(PanelMenu::Lenses) => Some("Линзы карты"),
-        PanelAction::Back => Some("Назад"),
+        PanelAction::OpenMenu(PanelMenu::Lenses) => Some("ui.panel_lenses.text"),
+        PanelAction::Back => Some("ui.panel_back.text"),
         PanelAction::SelectTool(tool) => Some(match tool {
-            Tool::Tile(kind) => tile_name(*kind),
-            Tool::Object(kind) => object_kind_name(*kind),
-            Tool::Building(kind) => crate::ui::construction::building_name(*kind),
-            Tool::Entity(kind) => entity_kind_name(*kind),
-            Tool::Height(HeightTool::Raise) => "Поднять высоту",
-            Tool::Height(HeightTool::Lower) => "Опустить высоту",
-            Tool::Height(HeightTool::Smooth) => "Сгладить высоту",
+            Tool::Tile(kind) => tile_name_key(*kind),
+            Tool::Object(kind) => object_kind_key(*kind),
+            Tool::Building(kind) => crate::ui::construction::building_key(*kind),
+            Tool::Entity(kind) => entity_kind_key(*kind),
+            Tool::Height(HeightTool::Raise) => "ui.panel_height_raise.text",
+            Tool::Height(HeightTool::Lower) => "ui.panel_height_lower.text",
+            Tool::Height(HeightTool::Smooth) => "ui.panel_height_smooth.text",
         }),
         PanelAction::ToggleLens(kind) => Some(match kind {
-            LensKind::Sentients => "Разумные существа",
-            LensKind::Buildings => "Постройки",
+            LensKind::Sentients => "ui.panel_lens_sentients.text",
+            LensKind::Buildings => "ui.panel_lens_buildings.text",
         }),
     }
 }
@@ -175,6 +176,11 @@ pub(crate) fn base_items<'a>(
         action: PanelAction::OpenMenu(PanelMenu::Speed),
         content: ButtonContent::Text(speed_label),
     });
+    // Плитка меню генерации мира — сразу после плиток времени.
+    let generation = std::iter::once(PanelItem {
+        action: PanelAction::OpenGeneration,
+        content: ButtonContent::Icon(icons.world()),
+    });
     let categories = ToolCategory::ALL.into_iter().map(move |category| PanelItem {
         action: PanelAction::OpenMenu(PanelMenu::Tools(category)),
         content: ButtonContent::Icon(category_icon(category, icons)),
@@ -185,7 +191,11 @@ pub(crate) fn base_items<'a>(
         action: PanelAction::OpenMenu(PanelMenu::Lenses),
         content: ButtonContent::Icon(icons.entity(EntityKind::Human)),
     });
-    pause.chain(speed).chain(categories).chain(lenses)
+    pause
+        .chain(speed)
+        .chain(generation)
+        .chain(categories)
+        .chain(lenses)
 }
 
 /// Элемент открытого подменю по индексу в порядке кнопок.

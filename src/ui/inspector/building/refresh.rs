@@ -1,6 +1,6 @@
 //! Обновление слотов, жителей, индикаторов и подсветки окон построек.
 
-use std::fmt::Write as _;
+use crate::ui::{gender_key, social_role_key};
 
 use super::*;
 
@@ -11,7 +11,7 @@ pub(crate) fn refresh_building_inspector(
     icons: Res<UiIcons>,
     slots: Query<(&BuildingInspectorSlot, &Children)>,
     mut images: Query<&mut ImageNode>,
-    mut texts: Query<&mut Text, With<InspectorSlotCount>>,
+    mut texts: Query<&mut Text, With<ItemSlotCount>>,
     mut scratch: Local<String>,
 ) {
     let Some(world) = state.world.as_ref() else {
@@ -46,6 +46,7 @@ pub(crate) fn refresh_building_inspector(
 /// Пишет текст и цвет только при реальном изменении.
 pub(crate) fn refresh_hut_residents(
     state: Res<GameState>,
+    localization: Res<Localization>,
     mut rows: Query<(&HutResidentText, &mut Text, &mut TextColor)>,
     mut scratch: Local<String>,
 ) {
@@ -71,28 +72,36 @@ pub(crate) fn refresh_hut_residents(
                     entity.state == EntityState::Lying && entity.pos.tile() == row.pos
                 });
                 if inside {
-                    ("внутри", style::GREEN)
+                    (localization.get("ui.inside.text"), style::GREEN)
                 } else {
-                    ("снаружи", style::RED)
+                    (localization.get("ui.outside.text"), style::RED)
                 }
             }
         } else if id == 0 {
-            ("пусто", style::TEXT_DIM)
+            (localization.get("ui.empty.text"), style::TEXT_DIM)
         } else {
             scratch.clear();
             if let Some(entity) = world.entities.get(id) {
-                let role = entity
-                    .mind
-                    .as_ref()
-                    .map_or("—", |mind| mind.social_role.label());
-                let _ = write!(
-                    scratch,
-                    "Человек #{id} · пол: {} · возраст: {} лет · роль: {role}",
-                    entity.gender.label(),
-                    entity.age_years(),
+                let role = entity.mind.as_ref().map_or_else(
+                    || localization.get("ui.none.text").to_string(),
+                    |mind| localization.get(social_role_key(mind.social_role)).to_string(),
                 );
+                let text = localization.format(
+                    "ui.hut_resident_info.text",
+                    &[
+                        &id.to_string(),
+                        localization.get(gender_key(entity.gender)),
+                        &entity.age_years().to_string(),
+                        &role,
+                    ],
+                );
+                scratch.push_str(&text);
             } else {
-                let _ = write!(scratch, "Человек #{id}");
+                let text = localization.format(
+                    "ui.hut_resident_only.text",
+                    &[&id.to_string()],
+                );
+                scratch.push_str(&text);
             }
             (scratch.as_str(), style::TEXT)
         };
