@@ -227,7 +227,8 @@ impl World {
         let Some(recipe) = recipe else {
             return false;
         };
-        if plan_craft(book, catalog, &known, &mut inventory, recipe, 0) {
+        let (crafted_ok, crafted) = plan_craft(book, catalog, &known, &mut inventory, recipe, 0);
+        if crafted_ok {
             let old_kind = current.filter(|old| *old != recipe.result.kind);
             let mut discarded = None;
             if let Some(old) = old_kind {
@@ -240,6 +241,7 @@ impl World {
                 m.inventory = inventory;
                 select_item_with_class(&mut m.inventory, &mut m.selected_slot, class);
             }
+            crate::simulation::actions::add_craft_fatigue(self, id, crafted);
             if let Some(stack) = discarded
                 && let Some(entity) = self.entities.get(id)
             {

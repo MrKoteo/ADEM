@@ -671,6 +671,23 @@ impl ItemKind {
         }
     }
 
+    /// Эффективность инструмента для работы: во сколько раз меньше усилий
+    /// требует действие по сравнению с базовым инструментом. Не-инструменты
+    /// и примитивные инструменты имеют 1.0.
+    pub fn tool_efficiency(self) -> f32 {
+        match self {
+            ItemKind::AxeCopper
+            | ItemKind::PickaxeCopper
+            | ItemKind::HoeCopper
+            | ItemKind::ShovelCopper
+            | ItemKind::HammerCopper
+            | ItemKind::SickleCopper
+            | ItemKind::ShearsCopper => 1.5,
+            ItemKind::SawCopper => 2.0,
+            _ => 1.0,
+        }
+    }
+
     /// Время горения предмета как топлива в тиках печи; 0 — не топливо.
     /// Плавильная печь принимает только уголь (см. `containers.rs`).
     pub fn burn_time(self) -> u32 {

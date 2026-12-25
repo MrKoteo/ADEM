@@ -1,6 +1,7 @@
 //! Полосы потребностей захваченного существа в левом нижнем углу, снизу
-//! вверх: здоровье (красная), голод (оранжевая), броня (серая). Каждая —
-//! заливка на полупрозрачном фоне панели и число справа от полосы.
+//! вверх: здоровье (красная), голод (оранжевая), броня (серая), усталость
+//! (желтовато-белая). Каждая — заливка на полупрозрачном фоне панели и число
+//! справа от полосы.
 //!
 //! Видны только в режиме захвата (игрока): в наблюдателе полосы не должны
 //! занимать экран. У неразумного существа (волк) голода и брони нет — их
@@ -18,9 +19,11 @@ use bevy::ui::Pressed;
 use bevy::ui_widgets::{Activate, ActivateOnPress, Button};
 
 use crate::app::localization::Localization;
+use crate::app::settings::Settings;
 use crate::app::state::{GameMode, GameState};
 use crate::simulation::armor::{ARMOR_RATING_MAX, rating as armor_rating};
 use crate::simulation::entities::SimEntity;
+use crate::simulation::fatigue::FATIGUE_MAX;
 use crate::simulation::hunger::HUNGER_MAX;
 use crate::ui::UiFont;
 use crate::ui::style;
@@ -56,6 +59,9 @@ const BAR_GAP: f32 = 4.0;
 /// Цвет заливки шкалы брони.
 const ARMOR_COLOR: Color = Color::srgb_u8(0xCC, 0xCC, 0xCC);
 
+/// Цвет заливки шкалы усталости.
+const FATIGUE_COLOR: Color = Color::srgb_u8(0xEE, 0xEE, 0xCC);
+
 /// Цвет заливки шкалы голода.
 const HUNGER_COLOR: Color = Color::srgb_u8(0xFF, 0x88, 0x44);
 
@@ -66,6 +72,7 @@ const HEALTH_COLOR: Color = Color::srgb(0.78, 0.16, 0.14);
 #[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
 enum BarKind {
     Armor,
+    Fatigue,
     Hunger,
     Health,
 }
@@ -112,6 +119,7 @@ fn spawn_health_bar(mut commands: Commands, font: Res<UiFont>) {
             spawn_bar(root, &font, BarKind::Health, HEALTH_COLOR);
             spawn_bar(root, &font, BarKind::Hunger, HUNGER_COLOR);
             spawn_bar(root, &font, BarKind::Armor, ARMOR_COLOR);
+            spawn_bar(root, &font, BarKind::Fatigue, FATIGUE_COLOR);
         });
 }
 
@@ -183,14 +191,15 @@ fn toggle_health_visibility(
 }
 
 /// Значение шкалы и её максимум по типу. Максимум здоровья — максимум
-/// вида захваченного существа (волк 80, человек 100). Голод есть у всех
-/// видов; броня вычисляется из надетых предметов (без «ума» — 0.0).
+/// вида захваченного существа (волк 80, человек 100). Голод и усталость
+/// есть у всех видов; броня вычисляется из надетых предметов (без «ума» — 0.0).
 fn bar_value(kind: BarKind, entity: &SimEntity) -> (f32, f32) {
     match kind {
         BarKind::Armor => (
             entity.mind.as_ref().map_or(0.0, |m| armor_rating(&m.inventory)),
             ARMOR_RATING_MAX,
         ),
+        BarKind::Fatigue => (entity.fatigue.value(), FATIGUE_MAX),
         BarKind::Hunger => (entity.hunger.value(), HUNGER_MAX),
         BarKind::Health => (entity.hp, entity.kind.max_hp()),
     }
@@ -305,8 +314,7 @@ fn spawn_ai_toggle(mut commands: Commands, font: Res<UiFont>) {
 }
 
 /// Клик по кнопке: переключение автономности. Активация приходит только
-/// от помеченной кнопки; вне режима игрока кнопка скрыта, проверка —
-/// страховка.
+/// от помеченной кнопки; вне режима игрока кнопка скрыта.
 fn on_ai_toggle_activated(
     activate: On<Activate>,
     buttons: Query<(), With<AiToggleButton>>,
@@ -318,10 +326,15 @@ fn on_ai_toggle_activated(
     state.controlled_ai = !state.controlled_ai;
 }
 
-/// Кнопка видна только в режиме игрока, как полосы потребностей.
-fn toggle_ai_visibility(state: Res<GameState>, mut roots: Query<&mut Node, With<AiToggleRoot>>) {
+
+fn toggle_ai_visibility(
+    state: Res<GameState>,
+    settings: Res<Settings>,
+    mut roots: Query<&mut Node, With<AiToggleRoot>>,
+) {
+    let visible = state.mode == GameMode::Player && settings.ai_button_on_capture;
     for mut node in &mut roots {
-        let want = if state.mode == GameMode::Player {
+        let want = if visible {
             Display::Flex
         } else {
             Display::None

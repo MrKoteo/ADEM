@@ -8,7 +8,8 @@ use bevy::prelude::*;
 use bevy::ui_widgets::{Activate, Button};
 
 use crate::app::localization::Localization;
-use crate::app::state::GameState;
+use crate::app::state::{CommandQueueRes, GameState};
+use crate::simulation::commands::Command;
 use crate::simulation::crafts::CrafterKind;
 use crate::simulation::items::{ItemKind, SlotArea, SlotRef, ItemStack};
 use crate::simulation::objects::{BuildingKind, ObjectKind};
@@ -268,6 +269,7 @@ pub(crate) fn on_station_result_activated(
     mut station: ResMut<StationUi>,
     book: Res<CraftBookRes>,
     mut state: ResMut<GameState>,
+    mut queue: ResMut<CommandQueueRes>,
     results: Query<(), With<StationResultSlot>>,
 ) {
     if !results.contains(activate.entity) {
@@ -302,12 +304,19 @@ pub(crate) fn on_station_result_activated(
     };
     if keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
         let max = recipe.max_crafts(&station.grid, &p.inventory);
+        let mut crafted = 0_u32;
         for _ in 0..max {
             if !recipe.try_craft_one(&mut station.grid, &mut p.inventory) {
                 break;
             }
+            crafted += 1;
+        }
+        if crafted > 0 {
+            queue.0.push(Command::PlayerCraft { count: crafted });
         }
         return;
     }
-    recipe.try_craft_one(&mut station.grid, &mut p.inventory);
+    if recipe.try_craft_one(&mut station.grid, &mut p.inventory) {
+        queue.0.push(Command::PlayerCraft { count: 1 });
+    }
 }

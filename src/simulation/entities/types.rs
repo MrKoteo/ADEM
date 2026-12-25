@@ -49,6 +49,18 @@ impl EntityKind {
         }
     }
 
+    /// Базовая скорость метаболизма вида за тик в покое: мелкие виды
+    /// тратят больше сытости на единицу массы.
+    pub fn base_metabolism_rate(self) -> f32 {
+        use crate::simulation::metabolism::BASE_METABOLISM_RATE;
+        let multiplier = match self {
+            EntityKind::Rabbit => 1.8,
+            EntityKind::Wolf => 1.15,
+            EntityKind::Human => 1.0,
+        };
+        BASE_METABOLISM_RATE * multiplier
+    }
+
     /// Разумен ли вид (есть ли «ум»: инвентарь, голод, автономное поведение).
     pub fn is_sentient(self) -> bool {
         matches!(self, EntityKind::Human)

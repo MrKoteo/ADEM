@@ -93,7 +93,7 @@ pub(super) fn read_entity(r: &mut Reader<'_>) -> Result<SimEntity, SaveError> {
     let id = r.read_u64()?;
     let kind = EntityKind::from_discriminant(r.read_u8()?)
         .ok_or(SaveError::BadData("вид существа"))?;
-    // Пол, возраст и продолжительность жизни (v5).
+    // Пол, возраст и продолжительность жизни.
     let gender = Gender::from_discriminant(r.read_u8()?)
         .ok_or(SaveError::BadData("пол существа"))?;
     let age_ticks = r.read_u64()?;
@@ -113,10 +113,33 @@ pub(super) fn read_entity(r: &mut Reader<'_>) -> Result<SimEntity, SaveError> {
     if !hp.is_finite() || hp < 0.0 || hp > kind.max_hp() {
         return Err(SaveError::BadData("HP существа"));
     }
-    // Голод — свойство существа (v4): пишется сразу после HP.
     let hunger = r.read_f32()?;
     if !hunger.is_finite() || !(0.0..=crate::simulation::hunger::HUNGER_MAX).contains(&hunger) {
         return Err(SaveError::BadData("голод существа"));
+    }
+    let fatigue = r.read_f32()?;
+    if !fatigue.is_finite() || !(0.0..=crate::simulation::fatigue::FATIGUE_MAX).contains(&fatigue) {
+        return Err(SaveError::BadData("усталость существа"));
+    }
+    let sleeping = match r.read_u8()? {
+        0 => false,
+        1 => true,
+        _ => return Err(SaveError::BadData("сон существа")),
+    };
+    let sleep_ticks = r.read_u64()?;
+    if sleep_ticks > crate::simulation::fatigue::SLEEP_MAX_TICKS
+        || (!sleeping && sleep_ticks != 0) || (sleeping && !kind.is_sentient())
+    {
+        return Err(SaveError::BadData("параметры сна существа"));
+    }
+    let metabolism_base = r.read_f32()?;
+    let metabolism_factor = r.read_f32()?;
+    if !metabolism_base.is_finite()
+        || metabolism_base < 0.0
+        || !metabolism_factor.is_finite()
+        || metabolism_factor < 0.0
+    {
+        return Err(SaveError::BadData("метаболизм существа"));
     }
     let water_ticks = r.read_u16()?;
     let state_ticks = r.read_u64()?;
@@ -136,6 +159,8 @@ pub(super) fn read_entity(r: &mut Reader<'_>) -> Result<SimEntity, SaveError> {
         return Err(SaveError::BadData("ум не соответствует виду существа"));
     }
 
+    let mut metabolism = crate::simulation::metabolism::Metabolism::new(metabolism_base);
+    metabolism.set_factor(metabolism_factor);
     Ok(SimEntity {
         id,
         kind,
@@ -148,6 +173,10 @@ pub(super) fn read_entity(r: &mut Reader<'_>) -> Result<SimEntity, SaveError> {
         state,
         hp,
         hunger: crate::simulation::hunger::Hunger::with_value(hunger),
+        metabolism,
+        fatigue: crate::simulation::fatigue::Fatigue::with_value(fatigue),
+        sleeping,
+        sleep_ticks,
         water_ticks,
         state_ticks,
         state_duration,

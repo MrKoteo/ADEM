@@ -51,9 +51,9 @@ impl EntityStore {
                 }
             }
 
-            // Голод — общая потребность всех видов: расход по активности,
-            // урон при пустой сытости. Смерть от голода исполняет
-            // вызывающая сторона (нужен мир для дропа лута).
+            // Голод и усталость — общие потребности всех видов: движение и
+            // работа копят усталость, покой и сон восстанавливают её за счёт
+            // сытости. Смерть от голода исполняет вызывающая сторона.
             let activity = if terrain.is_water(entity.pos) {
                 Activity::Swimming
             } else if entity.state == EntityState::Walking {
@@ -61,7 +61,7 @@ impl EntityStore {
             } else {
                 Activity::Idle
             };
-            let damage = entity.hunger.tick(activity);
+            let damage = entity.tick_needs(activity);
             if damage > 0.0 {
                 entity.hp -= damage;
             }
@@ -177,6 +177,7 @@ fn choose_from_standing(
 /// Нужно для погони/побега: цель обновляется каждый тик, а `state_ticks`
 /// продолжает листать кадры ходьбы.
 pub(super) fn set_walk_target(entity: &mut SimEntity, target: WorldPos, duration: u64) {
+    entity.wake();
     if entity.state != EntityState::Walking {
         entity.state = EntityState::Walking;
         entity.state_ticks = 0;
@@ -194,6 +195,7 @@ pub(super) fn set_walk_target(entity: &mut SimEntity, target: WorldPos, duration
 /// не задерживает действие: `tick_fauna` сразу задаст цель. Прямой переход
 /// «лежание → ходьба» запрещён.
 pub(super) fn stand_up_for_action(entity: &mut SimEntity) {
+    entity.wake();
     entity.state = EntityState::Standing;
     entity.state_ticks = 0;
     entity.state_duration = TICKS_PER_SEC as u64;
@@ -228,6 +230,7 @@ fn enter_walking(
 
 /// Переводит существо в стояние.
 fn enter_standing(entity: &mut SimEntity, rng: &mut SplitMix64) {
+    entity.wake();
     entity.state = EntityState::Standing;
     entity.state_ticks = 0;
     entity.state_duration = random_duration(rng, STAND_SECS);

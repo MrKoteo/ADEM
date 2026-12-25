@@ -26,11 +26,12 @@ pub fn interact(world: &mut World, actor: u64, pos: TilePos, tick: u64) -> bool 
         return harvest_object(world, actor, pos, obj);
     }
     if world.crop_at(pos).is_some() {
-        if selected_item(world, actor)
-            .and_then(ItemKind::tool_class)
-            .is_some_and(|class| matches!(class, ToolClass::Hoe | ToolClass::Shovel))
-        {
+        let tool = selected_item(world, actor).filter(|kind| {
+            matches!(kind.tool_class(), Some(ToolClass::Hoe | ToolClass::Shovel))
+        });
+        if let Some(tool) = tool {
             world.set_crop(pos, None);
+            add_work_fatigue(world, actor, tool_load(WORK_LOAD_LIGHT, Some(tool)));
             return true;
         }
         return harvest_crop_at(world, actor, pos, tick);
@@ -77,6 +78,7 @@ pub(crate) fn harvest_crop_at(
         }
     }
     world.set_crop(pos, None);
+    add_work_fatigue(world, actor, WORK_LOAD_LIGHT);
     true
 }
 
@@ -115,6 +117,7 @@ pub fn sow(world: &mut World, actor: u64, pos: TilePos) -> bool {
         m.inventory.items[slot] = Some(ItemStack { count: stack.count - 1, ..stack });
     }
     world.set_crop(pos, Some(Crop::planted(crop_kind)));
+    add_work_fatigue(world, actor, WORK_LOAD_LIGHT);
     true
 }
 
@@ -123,7 +126,12 @@ pub fn sow(world: &mut World, actor: u64, pos: TilePos) -> bool {
 /// (перехвачен `interact`). Вскапывание земли в пашню с редким шансом
 /// выкапывает странный клубень. `false` — тайл не пахотный.
 fn plow(world: &mut World, actor: u64, pos: TilePos) -> bool {
-    match world.terrain_kind(pos) {
+    let Some(tool) = selected_item(world, actor)
+        .filter(|kind| kind.tool_class() == Some(ToolClass::Hoe))
+    else {
+        return false;
+    };
+    let plowed = match world.terrain_kind(pos) {
         TileType::Grass | TileType::ForestGrass | TileType::Moss => {
             world.set_terrain(pos, TileType::Dirt);
             true
@@ -139,7 +147,11 @@ fn plow(world: &mut World, actor: u64, pos: TilePos) -> bool {
             true
         }
         _ => false,
+    };
+    if plowed {
+        add_work_fatigue(world, actor, tool_load(WORK_LOAD_HEAVY, Some(tool)));
     }
+    plowed
 }
 
 /// Обратная пахота мотыгой (ПКМ): пустая пашня превращается обратно в землю.
@@ -149,9 +161,11 @@ pub fn unplow(world: &mut World, actor: u64, pos: TilePos) -> bool {
     if !reachable(world, actor, pos) {
         return false;
     }
-    if !matches!(selected_item(world, actor).and_then(ItemKind::tool_class), Some(ToolClass::Hoe | ToolClass::Shovel)) {
+    let Some(tool) = selected_item(world, actor).filter(|kind| {
+        matches!(kind.tool_class(), Some(ToolClass::Hoe | ToolClass::Shovel))
+    }) else {
         return false;
-    }
+    };
     if world.terrain_kind(pos) != TileType::Farmland
         || world.crop_at(pos).is_some()
         || world.object_at(pos).is_some()
@@ -159,6 +173,7 @@ pub fn unplow(world: &mut World, actor: u64, pos: TilePos) -> bool {
         return false;
     }
     world.set_terrain(pos, TileType::Dirt);
+    add_work_fatigue(world, actor, tool_load(WORK_LOAD_HEAVY, Some(tool)));
     true
 }
 
@@ -189,23 +204,20 @@ pub fn harvest_fruit(world: &mut World, actor: u64, pos: TilePos) -> bool {
     let mut object = obj;
     object.charge = amount - 1;
     world.set_object(pos, Some(object));
+    add_work_fatigue(world, actor, WORK_LOAD_VERY_LIGHT);
     true
 }
 
-/// Удар топором по дереву. Прогресс копится в `World::tree_chops`:
-/// `TREE_CHOP_HITS` ударов с паузой не больше `TREE_CHOP_RESET_TICKS`
-/// валят дерево. Удар расходует общий кулдаун атаки существа
-/// (`attack_ready_tick`), поэтому зажатая ЛКМ рубит не чаще раза в
-/// `TREE_CHOP_COOLDOWN_TICKS` — так же, как бьют существ оружием.
+/// Удар по дереву топором или пилой. Прогресс копится в `World::tree_chops`:
+/// `TREE_CHOP_HITS` ударов с паузой не больше `TREE_CHOP_RESET_TICKS` валят дерево.
 ///
-/// Дроп: сосна (`Tree`) даёт `TREE_LOG_YIELD` брёвен, яблоня — меньше
-/// брёвен и все оставшиеся плоды. `false` — в руке не топор, кулдаун
-/// ещё не прошёл, дерево далеко или это не последний удар (тогда на
-/// земле ничего не меняется, но прогресс и тряска видны).
+/// `false` — рубка невозможна в данный момент.
 fn chop_tree(world: &mut World, actor: u64, pos: TilePos, obj: WorldObject, tick: u64) -> bool {
-    if selected_item(world, actor).and_then(ItemKind::tool_class) != Some(ToolClass::Axe) {
+    let Some(tool) = selected_item(world, actor).filter(|kind| {
+        matches!(kind.tool_class(), Some(ToolClass::Axe | ToolClass::Saw))
+    }) else {
         return false;
-    }
+    };
     let Some(m) = mind_mut(world, actor) else {
         return false;
     };
@@ -213,6 +225,7 @@ fn chop_tree(world: &mut World, actor: u64, pos: TilePos, obj: WorldObject, tick
         return false;
     }
     m.attack_ready_tick = tick + TREE_CHOP_COOLDOWN_TICKS;
+    add_work_fatigue(world, actor, tool_load(WORK_LOAD_HEAVY, Some(tool)));
 
     // Счёт непрерывен, пока удары идут с паузой не больше лимита.
     let key = crate::simulation::world::PackedTilePos::from_tile(pos);
@@ -271,11 +284,9 @@ fn harvest_object(world: &mut World, actor: u64, pos: TilePos, obj: WorldObject)
     let Some((resource, amount)) = obj.harvest_yield() else {
         return false;
     };
-    // Добыча камня требует класс pickaxe (любая кирка) или по-старому
-    // палку/камень в руке (выбранный слот хотбара).
+    let selected = selected_item(world, actor);
+
     if obj.kind == ObjectKind::Rock {
-        let selected = mind(world, actor)
-            .and_then(|m| m.selected_item());
         let ok = matches!(
             selected,
             Some(ItemKind::Stick) | Some(ItemKind::Rock)
@@ -320,6 +331,13 @@ fn harvest_object(world: &mut World, actor: u64, pos: TilePos, obj: WorldObject)
         // Остальные объекты руками не добываются (harvest_yield = None).
         _ => return false,
     }
+    let load = if obj.kind == ObjectKind::Rock {
+        let tool = selected.filter(|kind| kind.tool_class() == Some(ToolClass::Pickaxe));
+        tool_load(WORK_LOAD_HEAVY, tool)
+    } else {
+        tool_load(WORK_LOAD_LIGHT, selected)
+    };
+    add_work_fatigue(world, actor, load);
     true
 }
 
@@ -335,15 +353,15 @@ fn gather_grass(world: &mut World, actor: u64, pos: TilePos, tick: u64) -> bool 
         return false;
     }
     let amount = GRASS_YIELD_PER_TILE;
+    let selected = selected_item(world, actor);
     // Пучок травы в руке не мешает: первый же собранный пучок автоматически
-    // попадает в выбранный слот, и без этого повторный сбор с того же тайла
-    // блокировался бы собственным результатом.
+    // попадает в выбранный слот.
     {
         let Some(m) = mind_mut(world, actor) else {
             return false;
         };
         let allowed = matches!(
-            m.selected_item(),
+            selected,
             None | Some(ItemKind::KnifePrimal) | Some(ItemKind::GrassBunch)
         );
         if !allowed || !m.inventory.can_fit(ItemKind::GrassBunch, amount) {
@@ -357,12 +375,12 @@ fn gather_grass(world: &mut World, actor: u64, pos: TilePos, tick: u64) -> bool 
     if action_roll(seed, pos, tick, GRASS_GATHER_ROLL_SALT) < GRASS_TO_DIRT_CHANCE {
         world.set_terrain(pos, TileType::Dirt);
     }
+    add_work_fatigue(world, actor, tool_load(WORK_LOAD_VERY_LIGHT, selected));
     true
 }
 
 /// Выпас захваченного кролика (ЛКМ по траве): восстанавливает сытость,
-/// рельеф не меняется — как у автономного выпаса. Кулдаун общий с ИИ
-/// (`next_graze_tick`), чтобы игрок не кормил кролика без ограничений.
+/// рельеф не меняется — как у автономного выпаса.
 /// `false` — не кролик, далеко, не трава или кулдаун ещё не вышел.
 pub fn graze(world: &mut World, actor: u64, pos: TilePos, tick: u64) -> bool {
     let Some(entity) = world.entities.get(actor) else {

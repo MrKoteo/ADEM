@@ -13,6 +13,7 @@ mod containers;
 mod crafts;
 mod crops;
 mod entities;
+mod fatigue;
 mod fishing;
 mod generation;
 mod heightmap;

@@ -12,6 +12,17 @@ pub(super) fn apply(
     sched: &mut Scheduler,
     tick: u64,
 ) -> bool {
+    // Спящее существо не действует: пока сон не прерван, команды кроме
+    // пробуждения и засыпания игнорируются.
+    if let Some(actor_id) = actor
+        && world
+            .entities
+            .get(actor_id)
+            .is_some_and(|entity| entity.sleeping)
+        && !matches!(command, Command::PlayerWake | Command::PlayerSleepInHut { .. })
+    {
+        return false;
+    }
     match command {
         Command::PlayerInteract { pos } => {
             let Some(actor) = actor else { return false };
@@ -188,6 +199,7 @@ pub(super) fn apply(
                 combat::SPEAR_THROW_RANGE_TILES,
             );
             world.spawn_projectile(combat::ProjectileKind::ThrownSpear, origin, target, actor);
+            actions::add_work_fatigue(world, actor, crate::simulation::fatigue::WORK_LOAD_NORMAL);
             true
         },
         Command::PlayerShootBow { target } => {
@@ -215,6 +227,7 @@ pub(super) fn apply(
                 combat::BOW_RANGE_TILES,
             );
             world.spawn_projectile(combat::ProjectileKind::Arrow, origin, target, actor);
+            actions::add_work_fatigue(world, actor, crate::simulation::fatigue::WORK_LOAD_NORMAL);
             true
         },
         Command::PlayerUseRod { target } => {
@@ -237,6 +250,36 @@ pub(super) fn apply(
             }
             true
         },
-            _ => false,
+        Command::PlayerSleepInHut { pos } => {
+            let Some(actor) = actor else { return false };
+            actions::sleep_in_hut(
+                world,
+                actor,
+                pos,
+                crate::simulation::fatigue::SLEEP_MAX_TICKS,
+            );
+            true
+        },
+        Command::PlayerWake => {
+            let Some(actor) = actor else { return false };
+            let Some(entity) = world.entities.get_mut(actor) else {
+                return false;
+            };
+            if entity.sleeping {
+                entity.wake();
+                true
+            } else {
+                false
+            }
+        },
+        Command::PlayerCraft { count } => {
+            let Some(actor) = actor else { return false };
+            if count == 0 {
+                return false;
+            }
+            actions::add_craft_fatigue(world, actor, count);
+            true
+        },
+        _ => false,
     }
 }

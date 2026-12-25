@@ -250,6 +250,15 @@ pub(crate) fn world_click_input(
         hold.reset();
         return;
     }
+    if state
+        .controlled_entity()
+        .is_some_and(|entity| entity.sleeping)
+    {
+        *spear_hold = None;
+        *drag = None;
+        hold.reset();
+        return;
+    }
     let Some(world) = state.world.as_ref() else {
         hold.reset();
         return;
@@ -520,11 +529,19 @@ pub(crate) fn player_pickup_input(
         Res<crate::app::localization::Localization>,
     ),
     station_roots: Query<Entity, With<crate::ui::stations::StationRoot>>,
+    mut hut_menu: ResMut<crate::ui::hut_menu::HutMenuUi>,
     mut hold: Local<HarvestHold>,
     cameras: Query<(&Camera, &Transform), With<Camera2d>>,
     blockers: Query<(&ComputedNode, &UiGlobalTransform, &Visibility), With<BlocksWorldInput>>,
 ) {
     if state.mode != GameMode::Player || state.paused {
+        hold.reset();
+        return;
+    }
+    if state
+        .controlled_entity()
+        .is_some_and(|entity| entity.sleeping)
+    {
         hold.reset();
         return;
     }
@@ -609,6 +626,8 @@ pub(crate) fn player_pickup_input(
             &font,
             &localization,
             &station_roots,
+            &mut hut_menu,
+            window.cursor_position(),
             true,
         );
         hold.start();
@@ -625,6 +644,8 @@ pub(crate) fn player_pickup_input(
             &font,
             &localization,
             &station_roots,
+            &mut hut_menu,
+            window.cursor_position(),
             false,
         );
     }
@@ -642,6 +663,8 @@ fn rmb_action(
     font: &UiFont,
     localization: &crate::app::localization::Localization,
     station_roots: &Query<Entity, With<crate::ui::stations::StationRoot>>,
+    hut_menu: &mut crate::ui::hut_menu::HutMenuUi,
+    cursor: Option<Vec2>,
     allow_hut: bool,
 ) {
     let Some(actor) = state.controlled else {
@@ -677,11 +700,11 @@ fn rmb_action(
         );
         return;
     }
-    // Шалаш — вход/выход по нажатию (не по зажатию). Повторный клик по
-    // тому же шалашу выводит наружу; движение тоже снимает `Lying`.
+    // Шалаш — всплывающее меню по нажатию (не по зажатию): «Зайти/Выйти»
+    // или «Спать». Движение из состояния лежания тоже выводит наружу.
     if has_mind && object.is_some_and(|obj| obj.kind == ObjectKind::Building(BuildingKind::Hut)) {
         if allow_hut && actions::reachable(world, actor, tile) {
-            queue.0.push(Command::PlayerUseHut { pos: tile });
+            hut_menu.open(tile, cursor.unwrap_or_default());
         }
         return;
     }

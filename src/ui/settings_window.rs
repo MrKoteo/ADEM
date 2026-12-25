@@ -186,6 +186,14 @@ pub(crate) fn apply_settings_action(
                 focus_loss_label(settings, localization),
             );
         }
+        MenuAction::ToggleAiButtonOnCapture => {
+            settings.ai_button_on_capture = !settings.ai_button_on_capture;
+            update_first_button_text(
+                children,
+                texts,
+                ai_button_label(settings, localization),
+            );
+        }
         MenuAction::CycleFpsLimit => {
             settings.fps_limit = settings.fps_limit.next();
             update_first_button_text(children, texts, fps_label(settings, localization));
@@ -233,6 +241,15 @@ fn focus_loss_label(settings: &Settings, loc: &Localization) -> String {
         loc.get("ui.no.text")
     };
     loc.format("ui.pause_on_focus_loss.text", &[value])
+}
+
+fn ai_button_label(settings: &Settings, loc: &Localization) -> String {
+    let value = if settings.ai_button_on_capture {
+        loc.get("ui.enabled.text")
+    } else {
+        loc.get("ui.disabled.text")
+    };
+    loc.format("ui.ai_button_on_capture.text", &[value])
 }
 
 /// Подпись кнопки «Ограничение FPS».
@@ -439,6 +456,7 @@ pub(crate) fn build_category(
     match category {
         SettingsCategory::Gameplay => {
             action_button(parent, fonts, &focus_loss_label(settings, loc), MenuAction::TogglePauseOnFocusLoss, style::TEXT);
+            action_button(parent, fonts, &ai_button_label(settings, loc), MenuAction::ToggleAiButtonOnCapture, style::TEXT);
         }
         SettingsCategory::Graphics => {
             action_button(parent, fonts, &fps_label(settings, loc), MenuAction::CycleFpsLimit, style::TEXT);

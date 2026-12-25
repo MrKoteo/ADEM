@@ -11,18 +11,36 @@ use crate::simulation::scheduler::{Scheduler, TaskKind};
 use crate::simulation::settlement::Settlements;
 use crate::simulation::time::GameClock;
 use crate::simulation::world::{HutClaim, TilePos, World};
-use super::{MAGIC, SAVE_FORMAT_VERSION};
+use super::{MAGIC, SAVE_FORMAT_VERSION, SavedControl};
 
-/// Записывает состояние симуляции в байты.
-///
-/// `game_version` — версия игры (константа проекта), пишется в заголовок
-/// для диагностики; на совместимость не влияет — за это отвечает
-/// `SAVE_FORMAT_VERSION`.
+/// Записывает состояние симуляции в байты без захвата (наблюдатель).
+#[cfg(test)]
 pub fn save_game(
     world: &World,
     clock: &GameClock,
     scheduler: &Scheduler,
     game_version: &str,
+) -> Vec<u8> {
+    save_game_with_control(
+        world,
+        clock,
+        scheduler,
+        game_version,
+        SavedControl::default(),
+    )
+}
+
+/// Записывает состояние симуляции и захват в байты.
+///
+/// `game_version` — версия игры (константа проекта), пишется в заголовок
+/// для диагностики; на совместимость не влияет — за это отвечает
+/// `SAVE_FORMAT_VERSION`.
+pub fn save_game_with_control(
+    world: &World,
+    clock: &GameClock,
+    scheduler: &Scheduler,
+    game_version: &str,
+    control: SavedControl,
 ) -> Vec<u8> {
     let mut w = Vec::with_capacity(1024);
     w.extend_from_slice(&MAGIC);
@@ -131,6 +149,15 @@ pub fn save_game(
         write_task_kind(&mut w, &task.kind);
     }
 
+    match control.controlled {
+        Some(id) => {
+            w.push(1);
+            write_u64(&mut w, id);
+        }
+        None => w.push(0),
+    }
+    w.push(u8::from(control.controlled_ai && control.controlled.is_some()));
+
     w
 }
 /// Пишет разреженный слой по возрастанию индексов (слой уже отсортирован).
@@ -193,6 +220,11 @@ fn write_entities(w: &mut Vec<u8>, store: &EntityStore) {
         w.push(entity.facing as u8);
         write_f32(w, entity.hp);
         write_f32(w, entity.hunger.value());
+        write_f32(w, entity.fatigue.value());
+        w.push(u8::from(entity.sleeping));
+        write_u64(w, entity.sleep_ticks);
+        write_f32(w, entity.metabolism.base_rate());
+        write_f32(w, entity.metabolism.factor());
         write_u16(w, entity.water_ticks);
         write_u64(w, entity.state_ticks);
         write_u64(w, entity.state_duration);

@@ -26,6 +26,9 @@ pub(crate) const BUILDING_INSPECTOR_Z: i32 = 50;
 /// Слой окна творческого меню: виджет ниже окон инспекторов.
 pub(crate) const CREATIVE_Z: i32 = 40;
 
+/// Слой всплывающего меню шалаша: выше HUD, ниже плавающих окон.
+pub(crate) const HUT_MENU_Z: i32 = 200;
+
 /// Модальные меню (технологии, социум).
 pub(crate) const MODAL_Z: i32 = 1000;
 

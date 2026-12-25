@@ -11,6 +11,9 @@ use super::crops::{Crop, CropKind};
 use super::entities::{
     EntityKind, EntityState, HumanMind, RABBIT_GRAZE_AMOUNT, RABBIT_GRAZE_COOLDOWN_TICKS,
 };
+use super::fatigue::{
+    WORK_FATIGUE, WORK_LOAD_HEAVY, WORK_LOAD_LIGHT, WORK_LOAD_VERY_HEAVY, WORK_LOAD_VERY_LIGHT,
+};
 use super::items::{ItemKind, ItemStack, MISC_SLOTS, ToolClass};
 use super::objects::{BuildingKind, ObjectKind, WorldObject};
 use super::rng::{SplitMix64, mix_seed};
@@ -20,10 +23,10 @@ use super::world::{TilePos, World, WorldPos};
 /// Радиус взаимодействия с тайлом: от существа до центра тайла, в тайлах.
 pub const INTERACT_REACH: f32 = 2.0;
 
-/// Сколько тиков человек остаётся «внутри» шалаша при входе контроллером.
-/// Пока существо захвачено, FSM его не тикает, поэтому срок — страховка на
-/// случай отпускания/загрузки: NPC передают точное время до утра, а игрок
-/// выходит движением или повторным ПКМ. Восемь игровых часов — ночь.
+/// Сколько тиков человек остаётся «внутри» шалаша при обычном входе
+/// контроллером: четверть игровых суток — страховка на случай отпускания
+/// или загрузки. NPC передают точное время до утра, а игрок выходит
+/// движением или повторным ПКМ.
 pub const HUT_STAY_TICKS: u64 = super::time::TICKS_PER_DAY / 4;
 
 /// Сколько тиков непрерывного зажатия ЛКМ ломают постройку.
@@ -66,6 +69,41 @@ const HARVEST_ROLL_SALT: u64 = 0xC2B2_AE3D_27D4_EB4F;
 /// неразумное (волк): действия с инвентарём ему недоступны.
 fn mind_mut(world: &mut World, actor: u64) -> Option<&mut HumanMind> {
     world.entities.get_mut(actor)?.mind.as_deref_mut()
+}
+
+/// Нагрузка от работы: долг усталости и разовый расход сытости по
+/// метаболизму существа. `effort` — число рабочих действий (крафт может
+/// выполнить несколько за один вызов).
+fn apply_work_load(world: &mut World, actor: u64, effort: f32) {
+    if effort <= 0.0 {
+        return;
+    }
+    if let Some(entity) = world.entities.get_mut(actor) {
+        entity.fatigue.add(WORK_FATIGUE * effort);
+        let calories = entity.metabolism.work_cost() * effort;
+        entity.hunger.spend(calories);
+    }
+}
+
+/// Эффективная нагрузка действия с учётом эффективности инструмента:
+/// чем эффективнее инструмент, тем меньше усилий требуется.
+pub(crate) fn tool_load(base_load: f32, tool: Option<ItemKind>) -> f32 {
+    let efficiency = tool.map_or(1.0, ItemKind::tool_efficiency);
+    base_load / efficiency.max(0.1)
+}
+
+/// Долг усталости и расход сытости за результативное рабочее действие с
+/// указанной нагрузкой (из спектра `WORK_LOAD_*`, уже с учётом инструмента).
+pub(crate) fn add_work_fatigue(world: &mut World, actor: u64, load: f32) {
+    apply_work_load(world, actor, load);
+}
+
+/// Нагрузка за `count` успешных крафтов; общее правило для захваченного
+/// существа и ИИ.
+pub(crate) fn add_craft_fatigue(world: &mut World, actor: u64, count: u32) {
+    if count > 0 {
+        apply_work_load(world, actor, WORK_LOAD_LIGHT * count as f32);
+    }
 }
 
 /// Ум существа по id (только чтение).
@@ -136,7 +174,8 @@ mod interact;
 mod items;
 mod movement;
 
-pub use building::{break_building, build, enter_hut, exit_hut, use_hut};
+pub use building::{break_building, build, enter_hut, exit_hut, sleep_in_hut, use_hut};
+pub(crate) use building::ai_sleep_in_hut;
 pub(crate) use interact::harvest_crop_at;
 pub use interact::{graze, harvest_fruit, interact, sow, unplow};
 pub use items::{drop_item, pickup_item, throw_items, throw_selected, throw_stack};

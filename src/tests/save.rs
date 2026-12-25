@@ -556,6 +556,81 @@ fn generation_places_moss_patches_in_forest() {
     );
 }
 
+/// Захват существа, флаг ИИ, усталость и состояние сна переживают
+/// сохранение и загрузку.
+#[test]
+fn save_roundtrip_capture_fatigue_and_sleep() {
+    use crate::simulation::entities::EntityKind;
+    use crate::simulation::fatigue::Fatigue;
+    use crate::simulation::metabolism::Metabolism;
+    use crate::simulation::objects::{BuildingKind, WorldObject};
+    use crate::simulation::save::{SavedControl, load_game, save_game_with_control};
+    use crate::simulation::time::GameClock;
+    use crate::simulation::world::WorldPos;
+    use crate::simulation::Scheduler;
+
+    let mut world = crate::simulation::world::World::new(WorldSize::new(256), 1);
+    let pos = TilePos { x: 10, y: 10 };
+    world.set_object(pos, Some(WorldObject::building(BuildingKind::Hut)));
+    let id = world
+        .entities
+        .spawn(EntityKind::Human, WorldPos::of_tile_center(pos));
+    let mut metabolism = Metabolism::new(0.0008);
+    metabolism.set_factor(1.5);
+    {
+        let entity = world.entities.get_mut(id).unwrap();
+        entity.fatigue = Fatigue::with_value(42.5);
+        entity.sleeping = true;
+        entity.sleep_ticks = 123;
+        entity.state = crate::simulation::entities::EntityState::Lying;
+        entity.metabolism = metabolism;
+    }
+    assert!(world.claim_hut(pos, id));
+
+    let control = SavedControl {
+        controlled: Some(id),
+        controlled_ai: true,
+    };
+    let bytes = save_game_with_control(
+        &world,
+        &GameClock { tick: 0 },
+        &Scheduler::default(),
+        "0.6.0",
+        control,
+    );
+    let loaded = load_game(&bytes).expect("сохранение разбирается");
+
+    let entity = loaded.world.entities.get(id).expect("человек сохранился");
+    assert_eq!(entity.fatigue, Fatigue::with_value(42.5));
+    assert!(entity.sleeping);
+    assert_eq!(entity.sleep_ticks, 123);
+    assert_eq!(entity.metabolism, metabolism);
+    assert_eq!(loaded.control, control);
+}
+
+/// Захват несуществующего существа в файле — повреждённые данные.
+#[test]
+fn save_rejects_missing_controlled_entity() {
+    use crate::simulation::save::{SaveError, SavedControl, load_game, save_game_with_control};
+    use crate::simulation::time::GameClock;
+
+    let world = crate::simulation::World::new(WorldSize::new(256), 1);
+    let bytes = save_game_with_control(
+        &world,
+        &GameClock { tick: 0 },
+        &crate::simulation::Scheduler::default(),
+        "0.6.0",
+        SavedControl {
+            controlled: Some(999),
+            controlled_ai: false,
+        },
+    );
+    assert!(matches!(
+        load_game(&bytes),
+        Err(SaveError::BadData("захваченное существо не найдено"))
+    ));
+}
+
 /// Заявки на ночлег в шалашах переживают сохранение: жители остаются
 /// привязанными к своим шалашам.
 #[test]

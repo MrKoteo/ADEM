@@ -11,6 +11,8 @@
 //! - `Biting` — окно подсечки; ПКМ ловит рыбу;
 //! - `Missed` — окно пропущено; леска остаётся, но нужен новый заброс.
 
+use super::actions::add_work_fatigue;
+use super::fatigue::WORK_LOAD_LIGHT;
 use super::items::{ItemKind, ItemStack, ToolClass};
 use super::rng::{SplitMix64, mix_seed};
 use super::time::TICKS_PER_SEC;
@@ -191,6 +193,7 @@ fn start_cast(world: &mut World, actor: u64, target: TilePos, tick: u64) -> bool
         phase_end_tick: tick + delay,
         bite_tick: 0,
     });
+    add_work_fatigue(world, actor, WORK_LOAD_LIGHT);
     true
 }
 
@@ -218,6 +221,7 @@ fn catch_fish(world: &mut World, actor: u64, tick: u64) -> bool {
             tick,
         );
     }
+    add_work_fatigue(world, actor, WORK_LOAD_LIGHT);
     true
 }
 

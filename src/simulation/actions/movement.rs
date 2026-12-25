@@ -52,6 +52,12 @@ pub fn step_direction(world: &mut World, actor: u64, dir: (f32, f32)) {
         }
         return;
     }
+    // Спящее существо просыпается от попытки движения.
+    if entity.sleeping {
+        entity.wake();
+        entity.prev_pos = entity.pos;
+        return;
+    }
     let pos = entity.pos;
     let base_speed = entity.walk_speed();
 
@@ -132,7 +138,7 @@ pub fn tick_hunger(world: &mut World, actor: u64, moving: bool) -> bool {
         // остаётся за вызывающей стороной.
         return true;
     };
-    let damage = entity.hunger.tick(activity);
+    let damage = entity.tick_needs(activity);
     if damage > 0.0 {
         entity.hp -= damage;
     }

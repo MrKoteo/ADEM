@@ -31,7 +31,9 @@ pub(crate) fn find_manual_recipe<'a>(
 }
 
 /// Рекурсивно крафтит предмет из инвентаря, сначала создавая недостающие
-/// промежуточные предметы. Возвращает `true`, если рецепт выполнен.
+/// промежуточные предметы. Возвращает `(выполнен ли рецепт, число
+/// успешных крафтов)` — счётчик нужен для общего с игроком расхода
+/// усталости на каждый крафт.
 pub(crate) fn plan_craft(
     book: &CraftBook,
     catalog: &KnowledgeCatalog,
@@ -39,27 +41,34 @@ pub(crate) fn plan_craft(
     inventory: &mut Inventory,
     recipe: &CraftRecipe,
     depth: u32,
-) -> bool {
+) -> (bool, u32) {
     if depth > MAX_CRAFT_DEPTH || !recipe.knowledge_satisfied(known, catalog) {
-        return false;
+        return (false, 0);
     }
+    let mut crafted = 0_u32;
     for &(kind, tag, count) in recipe.cost() {
         let mut have = inventory.count_of_tagged(kind, tag);
         while have < count {
             let Some(sub) = find_manual_recipe(book, catalog, known, kind) else {
-                return false;
+                return (false, crafted);
             };
-            if !plan_craft(book, catalog, known, inventory, sub, depth + 1) {
-                return false;
+            let (done, sub_crafted) = plan_craft(book, catalog, known, inventory, sub, depth + 1);
+            crafted += sub_crafted;
+            if !done {
+                return (false, crafted);
             }
             let now = inventory.count_of_tagged(kind, tag);
             if now <= have {
-                return false;
+                return (false, crafted);
             }
             have = now;
         }
     }
-    recipe.try_craft_from_inventory(inventory)
+    let done = recipe.try_craft_from_inventory(inventory);
+    if done {
+        crafted += 1;
+    }
+    (done, crafted)
 }
 
 /// Первый базовый ресурс, которого не хватает для рецепта. Нужен, чтобы
@@ -118,14 +127,16 @@ mod tests {
         assert!(inventory.add(ItemKind::Rock, 3) == 0);
         assert!(inventory.add(ItemKind::Stick, 2) == 0);
         assert!(inventory.add(ItemKind::PlantFiber, 3) == 0);
-        assert!(plan_craft(
+        let (done, crafted) = plan_craft(
             &loaded.book,
             &catalog,
             &known,
             &mut inventory,
             recipe,
             0
-        ));
+        );
+        assert!(done);
+        assert!(crafted >= 1, "промежуточные и финальный крафты учтены");
         assert_eq!(inventory.count_of(ItemKind::AxePrimal), 1);
     }
 }

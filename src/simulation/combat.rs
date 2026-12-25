@@ -10,6 +10,8 @@
 //! Небольшая высота дуги = «смягчённое» движение вверх/вниз. Всё
 //! детерминировано, без RNG; порядок в `Vec` стабилен для сохранений.
 
+use super::actions::add_work_fatigue;
+use super::fatigue::WORK_LOAD_NORMAL;
 use super::entities::{EntityKind, WOLF_BITE_COOLDOWN_TICKS, WOLF_BITE_DAMAGE, WOLF_BITE_REACH_TILES};
 use super::items::{self, ItemStack, ItemKind};
 use super::world::{TilePos, World, WorldPos};
@@ -345,6 +347,7 @@ pub fn try_melee_attack(world: &mut World, actor: u64, target: TilePos, tick: u6
     {
         mind.attack_ready_tick = tick + stats.cooldown_ticks;
     }
+    add_work_fatigue(world, actor, WORK_LOAD_NORMAL);
     apply_damage(world, victim, stats.damage, tick, Some(actor));
     true
 }
@@ -380,6 +383,7 @@ pub fn attack_entity(world: &mut World, actor: u64, victim_id: u64, tick: u64) -
     {
         mind.attack_ready_tick = tick + stats.cooldown_ticks;
     }
+    add_work_fatigue(world, actor, WORK_LOAD_NORMAL);
     apply_damage(world, victim_id, stats.damage, tick, Some(actor));
     true
 }
@@ -459,6 +463,7 @@ pub(crate) fn wolf_bite_entity(
             wolf.facing = facing;
         }
     }
+    add_work_fatigue(world, wolf_id, WORK_LOAD_NORMAL);
     apply_damage(world, victim_id, WOLF_BITE_DAMAGE, tick, Some(wolf_id));
     true
 }

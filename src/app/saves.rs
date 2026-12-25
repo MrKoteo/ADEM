@@ -23,7 +23,7 @@ use crate::app::generation::WorldGeneration;
 use crate::app::localization::Localization;
 use crate::app::settings::Settings;
 use crate::app::state::{ClockRes, GameState, SchedulerRes, TickAccumulator};
-use crate::simulation::save::{self, SaveHeader, SavedGame};
+use crate::simulation::save::{self, SaveHeader, SavedControl, SavedGame};
 use crate::simulation::{GameClock, Scheduler, World};
 use crate::ui::pause_menu::{
     PauseMenuRoot, PauseMenuView, SaveStatusText, SlotLabel, close_menu, set_status_text,
@@ -143,6 +143,13 @@ fn handle_save_request(
             );
             continue;
         };
+        let controlled = state
+            .controlled
+            .filter(|&id| world.entities.get(id).is_some());
+        let control = SavedControl {
+            controlled,
+            controlled_ai: controlled.is_some() && state.controlled_ai,
+        };
         let scheduler = std::mem::take(&mut sched.0);
         let clock = clock.0;
         state.saving = true;
@@ -152,7 +159,13 @@ fn handle_save_request(
         std::thread::Builder::new()
             .name("save-game".to_string())
             .spawn(move || {
-                let bytes = save::save_game(&world, &clock, &scheduler, crate::app::GAME_VERSION);
+                let bytes = save::save_game_with_control(
+                    &world,
+                    &clock,
+                    &scheduler,
+                    crate::app::GAME_VERSION,
+                    control,
+                );
                 let dir = saves_dir();
                 let path = dir.join(format!("save_{slot}.adem"));
                 let result = fs::create_dir_all(&dir)
@@ -339,9 +352,17 @@ fn poll_load_task(
             // Аккумулятор старого мира не переносится: тики начинаются с файла.
             acc.seconds = 0.0;
             // Новая эпоха мира: камера один раз центрируется на загруженной
-            // карте, рендер сбрасывает блоки и спрайты. Управление всегда
-            // начинается с наблюдателя — существо можно захватить заново по F1.
+            // карте, рендер сбрасывает блоки и спрайты.
             state.mark_world_replaced();
+            if let Some(id) = loaded.control.controlled
+                && state
+                    .world
+                    .as_ref()
+                    .is_some_and(|world| world.entities.get(id).is_some())
+            {
+                state.set_controlled(Some(id));
+                state.controlled_ai = loaded.control.controlled_ai;
+            }
             close_menu(&mut commands, &roots, &mut state, &mut view, &settings);
         }
         Ok((_slot, Err(message))) => {

@@ -160,6 +160,11 @@ impl ItemTooltipStats {
                 });
             }
             if kind.tool_class().is_some() {
+                let efficiency = format!("{:.1}", kind.tool_efficiency());
+                lines.push(StatLine {
+                    text: loc.format("ui.tooltip_efficiency.text", &[&efficiency]),
+                    color: style::PURPLE,
+                });
                 let cooldown = weapon
                     .map_or(HAND_ATTACK.cooldown_ticks, |stats| stats.cooldown_ticks);
                 let per_second = TICKS_PER_SEC as f32 / cooldown as f32;

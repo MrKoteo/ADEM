@@ -21,7 +21,8 @@ use crate::app::audio::{SoundGate, UiSounds, hover_just_entered, play_menu_sound
 use crate::app::localization::Localization;
 use crate::app::saves::{LoadGameRequest, SAVE_SLOTS, SaveGameRequest, slot_info};
 use crate::app::settings::{Settings, settings_path};
-use crate::app::state::{GameState, MenuKind, WindowFocusState};
+use crate::app::state::{CommandQueueRes, GameMode, GameState, MenuKind, WindowFocusState};
+use crate::simulation::commands::Command;
 use crate::simulation::save::SaveHeader;
 use crate::simulation::GameClock;
 use crate::ui::UiFont;
@@ -118,6 +119,8 @@ pub enum MenuAction {
     SetLanguage(usize),
     /// Тумблер «Пауза при потере фокуса».
     TogglePauseOnFocusLoss,
+    /// Тумблер «Кнопка AI при захвате».
+    ToggleAiButtonOnCapture,
     /// Цикл «Ограничение FPS».
     CycleFpsLimit,
     /// Цикл «Режим окна».
@@ -183,6 +186,8 @@ fn handle_escape(
     mut building: ResMut<BuildingInspectorUi>,
     mut creative: ResMut<CreativeUi>,
     mut construction: ResMut<ConstructionUi>,
+    mut hut_menu: ResMut<crate::ui::hut_menu::HutMenuUi>,
+    mut queue: ResMut<CommandQueueRes>,
     (capture, focus, text_inputs, fonts, settings, localization, mut generation_menu): (
         Res<BindingCapture>,
         Res<InputFocus>,
@@ -213,6 +218,12 @@ fn handle_escape(
         return;
     }
     if text_input_focused(&focus, &text_inputs) {
+        return;
+    }
+
+    // Всплывающее меню шалаша закрывается первым.
+    if hut_menu.target.is_some() {
+        hut_menu.close();
         return;
     }
 
@@ -296,6 +307,17 @@ fn handle_escape(
                 close_menu(&mut commands, &roots, &mut state, &mut view, &settings);
             }
         }
+        return;
+    }
+
+    // Сон прерывается ESC без открытия паузы и оставляет существо внутри
+    // шалаша; выполняется после закрытия окон, чтобы ESC обслуживал их.
+    if state.mode == GameMode::Player
+        && state
+            .controlled_entity()
+            .is_some_and(|entity| entity.sleeping)
+    {
+        queue.0.push(Command::PlayerWake);
         return;
     }
 
@@ -436,6 +458,7 @@ fn on_menu_button_activate(
         | MenuAction::BackToSettings
         | MenuAction::ResetSettings
         | MenuAction::TogglePauseOnFocusLoss
+        | MenuAction::ToggleAiButtonOnCapture
         | MenuAction::CycleFpsLimit
         | MenuAction::CycleWindowMode
         | MenuAction::CycleAntialias

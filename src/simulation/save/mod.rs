@@ -28,6 +28,8 @@
 //!     next_id u64
 //!     count   u32 + [id u64, kind u8, x f32, y f32, prev_x f32, prev_y f32,
 //!                    state u8, facing u8, hp f32, hunger f32,
+//!                    fatigue f32, sleeping u8, sleep_ticks u64,
+//!                    metabolism_base f32, metabolism_factor f32,
 //!                    water_ticks u16,
 //!                    state_ticks u64, state_duration u64,
 //!                    target_x f32, target_y f32, stuck_ticks u16,
@@ -60,6 +62,9 @@
 //!     ближнее окно:    u64 число бакетов + бакеты
 //!                      [u64 count + [id u64, вид задачи] на бакет]
 //!     дальние:         u64 count + [tick u64, id u64, вид задачи] по (tick, id)
+//!   управление:
+//!     controlled u8: 0 = наблюдатель | 1 = id захваченного существа u64,
+//!     controlled_ai u8
 //!
 //! Стек (`stack`): байт вида (бит `0x80` — есть тег), при теге байт
 //! дискриминанта культуры, затем `count u32`. Пустой тег не пишется.
@@ -79,7 +84,7 @@ use std::fmt;
 
 /// Версия формата сохранения. При несовместимых изменениях — увеличить
 /// и решить, поддерживать ли чтение старых версий.
-pub const SAVE_FORMAT_VERSION: u32 = 12;
+pub const SAVE_FORMAT_VERSION: u32 = 13;
 
 /// MAGIC в начале файла.
 pub(super) const MAGIC: [u8; 4] = *b"ADEM";
@@ -123,12 +128,20 @@ pub struct SaveHeader {
     pub world_side: u32,
 }
 
+/// Состояние захвата в сохранении: id существа и автономность ИИ.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SavedControl {
+    pub controlled: Option<u64>,
+    pub controlled_ai: bool,
+}
+
 /// Полностью разобранное сохранение.
 pub struct SavedGame {
     pub seed: u64,
     pub tick: u64,
     pub world: super::world::World,
     pub scheduler: super::scheduler::Scheduler,
+    pub control: SavedControl,
 }
 
 mod read;
@@ -136,4 +149,6 @@ mod validate;
 mod write;
 
 pub use read::{load_game, read_header};
-pub use write::save_game;
+pub use write::save_game_with_control;
+#[cfg(test)]
+pub(crate) use write::save_game;

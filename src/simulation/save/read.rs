@@ -19,7 +19,7 @@ use crate::simulation::settlement::{Settlement, Settlements};
 use crate::simulation::tile::{ResourceKind, TileType};
 use crate::simulation::world::{ChunkPos, HutClaim, TilePos, World, WorldPos};
 use super::validate::{validate_container_layer, validate_scheduler_tick, validate_world_size};
-use super::{SaveError, SaveHeader, SavedGame, MAGIC, SAVE_FORMAT_VERSION};
+use super::{SaveError, SaveHeader, SavedControl, SavedGame, MAGIC, SAVE_FORMAT_VERSION};
 mod entities;
 mod reader;
 mod scheduler;
@@ -194,6 +194,22 @@ pub fn load_game(bytes: &[u8]) -> Result<SavedGame, SaveError> {
         far.push((far_tick, Task { id, kind }));
     }
 
+    // Управление: id захваченного существа и флаг ИИ.
+    let controlled = match r.read_u8()? {
+        0 => None,
+        1 => Some(r.read_u64()?),
+        _ => return Err(SaveError::BadData("тег захвата")),
+    };
+    let controlled_ai = match r.read_u8()? {
+        0 => false,
+        1 => true,
+        _ => return Err(SaveError::BadData("флаг ИИ захвата")),
+    };
+    let control = SavedControl {
+        controlled,
+        controlled_ai,
+    };
+
     // Лишние данные в конце файла считаются повреждением.
     if r.remaining() != 0 {
         return Err(SaveError::BadData("лишние данные в конце файла"));
@@ -251,10 +267,18 @@ pub fn load_game(bytes: &[u8]) -> Result<SavedGame, SaveError> {
         }
     }
     world.rebuild_object_index();
+    if let Some(id) = control.controlled {
+        if id == 0 || world.entities.get(id).is_none() {
+            return Err(SaveError::BadData("захваченное существо не найдено"));
+        }
+    } else if control.controlled_ai {
+        return Err(SaveError::BadData("флаг ИИ без захвата"));
+    }
     Ok(SavedGame {
         seed,
         tick,
         world,
         scheduler,
+        control,
     })
 }

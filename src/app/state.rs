@@ -312,7 +312,8 @@ impl Default for GameState {
 impl GameState {
     /// Мир заменён целиком (генерация, загрузка сейва): новая эпоха для
     /// камеры, полная перерисовка рендера, чистое состояние редактирования.
-    /// Захват снимается: id существ из прежнего мира больше не валидны.
+    /// Захват снимается: id существ прежнего мира не относятся к новому;
+    /// загрузка вызывает `set_controlled` по сохранённому id после этого.
     pub fn mark_world_replaced(&mut self) {
         self.world_epoch = self.world_epoch.wrapping_add(1);
         self.pending_rerender = true;

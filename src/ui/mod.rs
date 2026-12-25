@@ -7,6 +7,7 @@ pub mod fps;
 pub mod generation_menu;
 pub mod health;
 pub mod hotbar;
+pub mod hut_menu;
 pub mod icons;
 pub mod inspector;
 pub mod inventory;
@@ -154,6 +155,7 @@ impl Plugin for UiPlugin {
             .add_plugins(inventory::InventoryPlugin)
             .add_plugins(health::HealthPlugin)
             .add_plugins(hotbar::HotbarPlugin)
+            .add_plugins(hut_menu::HutMenuPlugin)
             .add_plugins(construction::ConstructionPlugin)
             .add_plugins(stations::StationPlugin)
             .add_plugins(inspector::InspectorPlugin)

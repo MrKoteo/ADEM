@@ -6,7 +6,7 @@ use super::*;
 /// которые понадобятся будущим механикам (HP, инвентарь и т. п.).
 #[derive(Clone, PartialEq, Debug)]
 pub struct SimEntity {
-    /// Стабильный идентификатор в пределах мира (для планировщика и команд).
+    /// Стабильный идентификатор в пределах мира.
     pub id: u64,
     pub kind: EntityKind,
     /// Пол особи: случайный при спавне (детерминированно от id).
@@ -28,6 +28,16 @@ pub struct SimEntity {
     /// волк тоже голодает и получает урон от голода. Еда для волка —
     /// будущая механика; пока его сытость только расходуется.
     pub hunger: Hunger,
+    /// Метаболизм: скорость расхода сытости с учётом нагрузки и внешних
+    /// факторов (`simulation/metabolism.rs`).
+    pub metabolism: Metabolism,
+    /// Усталость: долг от движения и работы, восстанавливается в покое и
+    /// во сне, тратя сытость (`simulation/fatigue.rs`).
+    pub fatigue: Fatigue,
+    /// Существо спит в шалаше: восстановление усталости ускорено.
+    pub sleeping: bool,
+    /// Тиков подряд в текущем сне; ограничивает сессию сна.
+    pub sleep_ticks: u64,
     /// Тиков подряд, проведённых в воде. Сбрасывается на суше; после
     /// `WATER_PANIC_TICKS` волк идёт к ближайшему берегу.
     pub water_ticks: u16,
@@ -72,6 +82,9 @@ impl SimEntity {
         // Стартовый возраст — от 20% до 80% жизни (не новорождённые).
         let age_ticks = ((lifetime_ticks as f64 * (0.2 + 0.6 * rng.next_f32() as f64)) as u64)
             .min(lifetime_ticks.saturating_sub(1));
+        // Индивидуальный разброс метаболизма ±10%: стабилен для id.
+        let mut metabolism_rng = SplitMix64::new(mix_seed(id, 0xA6E0_0000_0000_0002));
+        let metabolism_variation = 0.9 + 0.2 * metabolism_rng.next_f32();
         Self {
             id,
             kind,
@@ -84,6 +97,10 @@ impl SimEntity {
             state: EntityState::Standing,
             hp: kind.max_hp(),
             hunger: Hunger::new(),
+            metabolism: Metabolism::new(kind.base_metabolism_rate() * metabolism_variation),
+            fatigue: Fatigue::new(),
+            sleeping: false,
+            sleep_ticks: 0,
             water_ticks: 0,
             state_ticks: 0,
             state_duration: INITIAL_STAND_TICKS,
@@ -111,12 +128,37 @@ impl SimEntity {
     /// существа, чтобы цель и `u64::MAX`-длительность ручного движения
     /// не блокировали его FSM.
     pub fn reset_fsm_motion(&mut self) {
+        self.wake();
         self.state = EntityState::Standing;
         self.state_ticks = 0;
         self.state_duration = INITIAL_STAND_TICKS;
         self.target = self.pos;
         self.stuck_ticks = 0;
         self.prev_pos = self.pos;
+    }
+
+    /// Общий тик потребностей существа: метаболизм, усталость и пробуждение по порогам. 
+    /// Возвращает урон от голода; здоровье применяет вызывающая сторона.
+    pub fn tick_needs(&mut self, activity: crate::simulation::hunger::Activity) -> f32 {
+        if self.sleeping {
+            self.sleep_ticks = self.sleep_ticks.saturating_add(1);
+        }
+        let drain = self.metabolism.drain_per_tick(activity, self.sleeping);
+        let cost = self.fatigue.tick(activity, self.sleeping);
+        if cost > 0.0 {
+            self.hunger.spend(cost);
+        }
+        let damage = self.hunger.tick(drain);
+        if self.sleeping && self.fatigue.sleep_finished(self.hunger.value(), self.sleep_ticks) {
+            self.wake();
+        }
+        damage
+    }
+
+    /// Сон и его счётчик сбрасываются, позиция в шалаше сохраняется, пока существо не выйдет явно.
+    pub fn wake(&mut self) {
+        self.sleeping = false;
+        self.sleep_ticks = 0;
     }
 
     /// Возраст в игровых годах (для UI).

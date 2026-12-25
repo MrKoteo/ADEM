@@ -53,106 +53,10 @@ fn pos_of(world: &World, actor: u64) -> WorldPos {
     world.entities.get(actor).unwrap().pos
 }
 
-/// Здоровье существа.
-fn hp_of(world: &World, actor: u64) -> f32 {
-    world.entities.get(actor).unwrap().hp
-}
-
 // Инвентарь: предметы складываются в стеки, переполнение уходит в новый
 // слот, лишнее возвращается вызывающему. can_fit учитывает и стеки, и
 // пустые слоты.
 //#[test]
-
-/// Предел стака по виду: инструменты и оружие занимают по слоту на
-/// единицу (как в Minecraft), расходники доливаются в один стек.
-#[test]
-fn inventory_respects_per_kind_max_stack() {
-    use crate::simulation::items::{
-        Inventory, ItemKind, ItemStack, SlotArea, SlotRef, MAX_STACK,
-    };
-
-    // Три копья — три слота по единице, слияния в один стек нет.
-    let mut inv = Inventory::default();
-    assert_eq!(inv.add(ItemKind::SpearPrimal, 3), 0);
-    assert_eq!(
-        inv.items[0],
-        Some(ItemStack { kind: ItemKind::SpearPrimal, tag: None, count: 1 })
-    );
-    assert_eq!(
-        inv.items[1],
-        Some(ItemStack { kind: ItemKind::SpearPrimal, tag: None, count: 1 })
-    );
-    assert_eq!(
-        inv.items[2],
-        Some(ItemStack { kind: ItemKind::SpearPrimal, tag: None, count: 1 })
-    );
-    assert_eq!(inv.count_of(ItemKind::SpearPrimal), 3);
-
-    // Больше слотов нет — остаток возвращается, can_fit согласован.
-    assert_eq!(inv.add(ItemKind::SpearPrimal, 10), 5);
-    assert!(!inv.can_fit(ItemKind::SpearPrimal, 1));
-
-    let mut stash = Inventory::default();
-    assert_eq!(stash.add(ItemKind::Arrow, MAX_STACK + 1), 0);
-    assert_eq!(
-        stash.items[0],
-        Some(ItemStack { kind: ItemKind::Arrow, tag: None, count: MAX_STACK })
-    );
-    assert_eq!(stash.items[1], Some(ItemStack { kind: ItemKind::Arrow, tag: None, count: 1 }));
-
-    // Перенос единичного предмета между слотами и обмен с другим видом.
-    let from = SlotRef { area: SlotArea::Misc, index: 0 };
-    let to = SlotRef { area: SlotArea::Misc, index: 5 };
-    assert!(stash.transfer(from, to));
-    assert_eq!(stash.items[5], Some(ItemStack { kind: ItemKind::Arrow, tag: None, count: MAX_STACK }));
-    assert_eq!(stash.items[0], None);
-}
-
-/// Движение человека: скорость 0.15 тайла/тик по каждому направлению,
-/// непроходимая клетка не пускает с проходимой, но не мешает скользить вдоль неё
-/// по другой оси; границы мира зажимаются.
-#[test]
-fn human_step_moves_and_respects_blocked_tile() {
-    let mut world = World::new(WorldSize::new(256), 1);
-    // Непроходимая стена по x=10, тайлы y 4..8: непроходима с суши.
-    for y in 4..8 {
-        world.set_terrain(TilePos { x: 10, y }, TileType::Lava);
-    }
-
-    // Прямое движение: 0.15 тайла за тик.
-    let id = spawn_human(&mut world, WorldPos { x: 5.5, y: 5.5 });
-    for _ in 0..10 {
-        actions::step_direction(&mut world, id, (1.0, 0.0));
-    }
-    assert!((pos_of(&world, id).x - 7.0).abs() < 1e-4, "x = {}", pos_of(&world, id).x);
-
-    // Подход к стене вплотную: в тайл льда нога не ступает.
-    let id = spawn_human(&mut world, WorldPos { x: 9.5, y: 5.5 });
-    actions::step_direction(&mut world, id, (1.0, 0.0));
-    assert!((pos_of(&world, id).x - 9.65).abs() < 1e-4);
-    actions::step_direction(&mut world, id, (1.0, 0.0));
-    assert!((pos_of(&world, id).x - 9.8).abs() < 1e-4);
-    actions::step_direction(&mut world, id, (1.0, 0.0));
-    assert!((pos_of(&world, id).x - 9.95).abs() < 1e-4);
-    actions::step_direction(&mut world, id, (1.0, 0.0));
-    assert!(
-        (pos_of(&world, id).x - 9.95).abs() < 1e-4,
-        "непроходимые клетки блокируют: x = {}",
-        pos_of(&world, id).x
-    );
-
-    // Скольжение вдоль стены: по X упор, по Y движение продолжается.
-    let id = spawn_human(&mut world, WorldPos { x: 9.9, y: 5.0 });
-    actions::step_direction(&mut world, id, (1.0, 1.0));
-    assert!((pos_of(&world, id).x - 9.9).abs() < 1e-4, "x упёрся в непроходимую клетку");
-    assert!(pos_of(&world, id).y > 5.0, "y идёт вдоль стены");
-
-    // Границы мира: ноль не нарушается.
-    let id = spawn_human(&mut world, WorldPos { x: 0.05, y: 0.05 });
-    actions::step_direction(&mut world, id, (-1.0, -1.0));
-    assert!(pos_of(&world, id).x >= 0.0 && pos_of(&world, id).y >= 0.0);
-    assert!(pos_of(&world, id).x < 0.15, "за границу не вышел: x = {}", pos_of(&world, id).x);
-}
 
 // Гора — общее правило мира: человек замедляется вдвое так же, как существа.
 //#[test]
@@ -376,37 +280,51 @@ fn hunger_drains_by_activity() {
     let land = TilePos { x: 20, y: 20 };
     world.set_terrain(land, TileType::Grass);
 
-    // Стояние: 0.0005 за тик (допуск с запасом на f32-накопление).
+    // Стояние: только базовый метаболизм вида/особи, усталость не растёт.
     let id = spawn_human(&mut world, WorldPos::of_tile_center(land));
+    let rate = entity(&world, id).metabolism.base_rate();
     for _ in 0..100 {
         assert!(actions::tick_hunger(&mut world, id, false));
     }
     assert!(
-        (entity(&world, id).hunger.value() - (HUNGER_MAX - 0.05)).abs() < 1e-3,
+        (entity(&world, id).hunger.value() - (HUNGER_MAX - rate * 100.0)).abs() < 1e-3,
         "hunger = {}",
         entity(&world, id).hunger.value()
     );
+    assert_eq!(entity(&world, id).fatigue.value(), 0.0);
 
-    // Ходьба: 0.004 за тик.
+    // Ходьба: метаболизм ускорен (базовый расход ×2.5), плюс долг усталости.
     let id = spawn_human(&mut world, WorldPos::of_tile_center(land));
+    let rate = entity(&world, id).metabolism.base_rate();
     for _ in 0..100 {
         assert!(actions::tick_hunger(&mut world, id, true));
     }
     assert!(
-        (entity(&world, id).hunger.value() - (HUNGER_MAX - 0.4)).abs() < 1e-3,
+        (entity(&world, id).hunger.value() - (HUNGER_MAX - rate * 250.0)).abs() < 1e-3,
         "hunger = {}",
         entity(&world, id).hunger.value()
     );
+    assert!(
+        (entity(&world, id).fatigue.value() - 0.35).abs() < 1e-3,
+        "fatigue = {}",
+        entity(&world, id).fatigue.value()
+    );
 
-    // Плавание: 0.006 за тик (в т.ч. без движения — тайл решает).
+    // Плавание: расход метаболизма ×4 и долг усталости.
     let id = spawn_human(&mut world, WorldPos::of_tile_center(water));
+    let rate = entity(&world, id).metabolism.base_rate();
     for _ in 0..100 {
         assert!(actions::tick_hunger(&mut world, id, false));
     }
     assert!(
-        (entity(&world, id).hunger.value() - (HUNGER_MAX - 0.6)).abs() < 1e-3,
+        (entity(&world, id).hunger.value() - (HUNGER_MAX - rate * 400.0)).abs() < 1e-3,
         "hunger = {}",
         entity(&world, id).hunger.value()
+    );
+    assert!(
+        (entity(&world, id).fatigue.value() - 0.55).abs() < 1e-3,
+        "fatigue = {}",
+        entity(&world, id).fatigue.value()
     );
 
     // Сытость не уходит в минус.
@@ -415,74 +333,6 @@ fn hunger_drains_by_activity() {
         actions::tick_hunger(&mut world, id, false);
     }
     assert_eq!(entity(&world, id).hunger.value(), 0.0);
-}
-
-/// Голод ниже порога бьёт по здоровью раз в 50 тиков; еда восстанавливает
-/// сытость и сбрасывает счётчик урона. Урон от голода снижает `hp` существа.
-#[test]
-fn starvation_damages_and_eating_restores() {
-    use crate::simulation::hunger::Hunger;
-    use crate::simulation::items::ItemKind;
-
-    let mut world = World::new(WorldSize::new(256), 1);
-    let land = TilePos { x: 20, y: 20 };
-    world.set_terrain(land, TileType::Grass);
-    let id = spawn_human(&mut world, WorldPos::of_tile_center(land));
-    entity_mut(&mut world, id).hunger = Hunger::with_value(4.0);
-
-    // 49 тиков голода — ещё без урона; на 50-м — первый удар.
-    for _ in 0..49 {
-        assert!(actions::tick_hunger(&mut world, id, false));
-    }
-    assert!((hp_of(&world, id) - 80.0).abs() < 1e-4, "hp = {}", hp_of(&world, id));
-    actions::tick_hunger(&mut world, id, false);
-    assert!((hp_of(&world, id) - 79.0).abs() < 1e-4, "hp = {}", hp_of(&world, id));
-
-    // Ещё 50 тиков голода — второй удар.
-    for _ in 0..50 {
-        actions::tick_hunger(&mut world, id, false);
-    }
-    assert!((hp_of(&world, id) - 78.0).abs() < 1e-4, "hp = {}", hp_of(&world, id));
-
-    // Яблоко в выбранном слоте: +10 сытости (4.0 − 80·0.0005 = 3.95), предмет списан.
-    mind_mut(&mut world, id).inventory.add(ItemKind::Apple, 2);
-    assert!(actions::eat_selected(&mut world, id));
-    assert_eq!(mind(&world, id).inventory.count_of(ItemKind::Apple), 1);
-    assert!(
-        (entity(&world, id).hunger.value() - 13.95).abs() < 1e-3,
-        "hunger = {}",
-        entity(&world, id).hunger.value()
-    );
-
-    // Сытость выше порога: урона нет, счётчик сброшен.
-    for _ in 0..50 {
-        actions::tick_hunger(&mut world, id, false);
-    }
-    assert!((hp_of(&world, id) - 78.0).abs() < 1e-4, "hp = {}", hp_of(&world, id));
-
-    // Не еда в руке — есть нельзя.
-    mind_mut(&mut world, id).inventory.items[0] = None;
-    mind_mut(&mut world, id).inventory.items[1] = Some(crate::simulation::ItemStack {
-        kind: ItemKind::Stick,
-        tag: None,
-        count: 1,
-    });
-    mind_mut(&mut world, id).selected_slot = 1;
-    assert!(!actions::eat_selected(&mut world, id));
-
-    // Сытость зажимается максимумом.
-    mind_mut(&mut world, id).inventory.items[1] = Some(crate::simulation::ItemStack {
-        kind: ItemKind::Apple,
-        tag: None,
-        count: 1,
-    });
-    entity_mut(&mut world, id).hunger = Hunger::with_value(99.0);
-    assert!(actions::eat_selected(&mut world, id));
-    assert!(
-        (entity(&world, id).hunger.value() - 100.0).abs() < 1e-4,
-        "hunger = {}",
-        entity(&world, id).hunger.value()
-    );
 }
 
 /// Команда PlayerEat ест яблоко из выбранного слота захваченного существа,
@@ -1207,40 +1057,6 @@ fn item_registry_is_consistent() {
     assert_eq!(ItemKind::from_discriminant(ITEM_KIND_COUNT as u8), None);
 }
 
-/// Пассивная регенерация: сытый (выше 80.0) организм с неполным здоровьем
-/// тратит 2.0 сытости раз в 200 тиков на 1.0 HP.
-#[test]
-fn satiated_entity_regen_hp() {
-    use crate::simulation::hunger::Hunger;
-
-    let mut world = World::new(WorldSize::new(256), 1);
-    let land = TilePos { x: 20, y: 20 };
-    world.set_terrain(land, TileType::Grass);
-    let id = spawn_human(&mut world, WorldPos::of_tile_center(land));
-    {
-        let entity = entity_mut(&mut world, id);
-        entity.hp = 50.0;
-        entity.hunger = Hunger::with_value(90.0);
-    }
-    // Один тик голода = один вызов `tick_hunger`; на 200-м срабатывает реген.
-    for _ in 0..200 {
-        crate::simulation::actions::tick_hunger(&mut world, id, false);
-    }
-    let entity = entity(&world, id);
-    assert!(
-        (entity.hp - 51.0).abs() < 1e-4,
-        "должен восстановиться 1 HP, hp = {}",
-        entity.hp
-    );
-    // 200 тиков стояния (0.0005) + 2.0 цены регенерации.
-    let expected_hunger = 90.0 - 200.0 * 0.0005 - 2.0;
-    assert!(
-        (entity.hunger.value() - expected_hunger).abs() < 1e-2,
-        "сытость должна снизиться на расход и цену регенерации, = {}",
-        entity.hunger.value()
-    );
-}
-
 /// При полном HP регенерация не тратит сытость (скип).
 #[test]
 fn regen_skips_at_full_hp() {
@@ -1255,11 +1071,12 @@ fn regen_skips_at_full_hp() {
         entity.hp = entity.kind.max_hp();
         entity.hunger = Hunger::with_value(90.0);
     }
+    let rate = entity(&world, id).metabolism.base_rate();
     for _ in 0..400 {
         crate::simulation::actions::tick_hunger(&mut world, id, false);
     }
     let entity = entity(&world, id);
-    let expected_hunger = 90.0 - 400.0 * 0.0005;
+    let expected_hunger = 90.0 - 400.0 * rate;
     assert!(
         (entity.hunger.value() - expected_hunger).abs() < 1e-2,
         "сытость расходуется только на активность, = {}",

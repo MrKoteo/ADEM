@@ -11,7 +11,9 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::chunk::Chunk;
+use super::fatigue::Fatigue;
 use super::hunger::{Activity, Hunger};
+use super::metabolism::Metabolism;
 use super::items::{Inventory, ItemKind};
 use super::knowledge::KnowledgeSet;
 use super::objects::{BuildingKind, ObjectKind};

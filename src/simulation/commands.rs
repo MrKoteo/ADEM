@@ -151,6 +151,13 @@ pub enum Command {
     SetRole { id: u64, role: SocialRole },
     /// Начать/сменить изучаемое знание человеку (интерактивное дерево).
     Study { id: u64, knowledge: u16 },
+    /// Действие игрока: лечь спать в шалаш по ПКМ-меню. Доступно только
+    /// при усталости выше порога; снаружи существо сначала входит.
+    PlayerSleepInHut { pos: TilePos },
+    /// Действие игрока: проснуться в шалаше (вручную, по ESC/движению).
+    PlayerWake,
+    /// Действие UI: учёт усталости за `count` изготовленных предметов.
+    PlayerCraft { count: u32 },
 }
 
 /// Очередь команд FIFO. Применяется app-слоем каждый кадр; порядок
@@ -228,7 +235,12 @@ impl CommandQueue {
                 | Command::PlayerThrowSpear { .. }
                 | Command::PlayerShootBow { .. }
                 | Command::PlayerUseRod { .. }
-                | Command::PlayerEat => player::apply(world, actor, command, dirty, sched, tick),
+                | Command::PlayerEat
+                | Command::PlayerSleepInHut { .. }
+                | Command::PlayerWake
+                | Command::PlayerCraft { .. } => {
+                    player::apply(world, actor, command, dirty, sched, tick)
+                }
                 Command::StationMoveItem { .. }
                 | Command::ContainerMoveItem { .. }
                 | Command::ContainerDropItem { .. }

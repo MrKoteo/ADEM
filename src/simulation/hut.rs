@@ -20,11 +20,17 @@ impl World {
             return;
         };
         for id in claim.residents.into_iter().filter(|&id| id != 0) {
-            let Some(mind) = self
-                .entities
-                .get_mut(id)
-                .and_then(|entity| entity.mind.as_mut())
-            else {
+            let Some(entity) = self.entities.get_mut(id) else {
+                continue;
+            };
+            if entity.sleeping {
+                entity.wake();
+                entity.state = super::entities::EntityState::Standing;
+                entity.state_ticks = 0;
+                entity.state_duration = super::time::TICKS_PER_SEC as u64;
+                entity.target = entity.pos;
+            }
+            let Some(mind) = entity.mind.as_mut() else {
                 continue;
             };
             if mind.known_hut.is_some_and(|hut| hut.unpack() == pos) {

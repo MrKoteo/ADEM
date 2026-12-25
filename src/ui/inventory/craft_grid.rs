@@ -393,6 +393,7 @@ pub(crate) fn on_result_activated(
     mut craft: ResMut<CraftingUi>,
     book: Res<CraftBookRes>,
     mut state: ResMut<GameState>,
+    mut queue: ResMut<CommandQueueRes>,
 ) {
     // `Activate` — глобальное событие UI: его шлёт любая кнопка (слоты
     // инвентаря и сетки, кнопки нижней панели). Крафт должен срабатывать
@@ -429,10 +430,15 @@ pub(crate) fn on_result_activated(
         } else {
             max
         };
+        let mut crafted = 0_u32;
         for _ in 0..crafts {
             if !recipe.try_craft_one(&mut craft.slots, &mut p.inventory) {
                 break;
             }
+            crafted += 1;
+        }
+        if crafted > 0 {
+            queue.0.push(Command::PlayerCraft { count: crafted });
         }
         craft.selected = None;
         return;
@@ -442,7 +448,9 @@ pub(crate) fn on_result_activated(
     if !left_click {
         return;
     }
-    recipe.try_craft_one(&mut craft.slots, &mut p.inventory);
+    if recipe.try_craft_one(&mut craft.slots, &mut p.inventory) {
+        queue.0.push(Command::PlayerCraft { count: 1 });
+    }
     craft.selected = None;
 }
 

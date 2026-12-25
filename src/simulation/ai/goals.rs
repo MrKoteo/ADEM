@@ -437,10 +437,18 @@ impl World {
             return;
         };
         if entity.pos.dist_squared(center) <= HUT_ARRIVE_TILES * HUT_ARRIVE_TILES {
-            if entity.state != EntityState::Lying {
-                // Общая с контроллером операция входа: прижимает к центру
-                // тайла и скрывает спрайт; спит до утра.
-                crate::simulation::actions::enter_hut(self, id, hut, ticks_until_morning(tick).max(1));
+            let resting_awake = entity.state == EntityState::Lying
+                && (!entity.sleeping)
+                && entity.fatigue.value() > crate::simulation::fatigue::SLEEP_WAKE_FATIGUE
+                && entity.hunger.value() >= crate::simulation::fatigue::SLEEP_WAKE_HUNGER;
+            if entity.state != EntityState::Lying || resting_awake {
+                // Вход и сон до утра.
+                crate::simulation::actions::ai_sleep_in_hut(
+                    self,
+                    id,
+                    hut,
+                    ticks_until_morning(tick).max(1),
+                );
             }
             return;
         }

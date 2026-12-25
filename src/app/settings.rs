@@ -563,6 +563,9 @@ pub struct Settings {
     /// Ставить ли игру на паузу при потере фокуса или сворачивании.
     #[serde(default = "default_true")]
     pub pause_on_focus_loss: bool,
+    /// Показывать ли кнопку «ИИ» в HUD захваченного существа.
+    #[serde(default = "default_true")]
+    pub ai_button_on_capture: bool,
 
     /// Перебиндиваемые клавиши.
     #[serde(default)]
@@ -584,6 +587,7 @@ impl Default for Settings {
             antialias: AntiAlias::default(),
             lighting: true,
             pause_on_focus_loss: true,
+            ai_button_on_capture: true,
             controls: Controls::default(),
         }
     }
@@ -714,6 +718,12 @@ mod tests {
             ControlAction::MoveUp.default_key()
         );
     }
+    #[test]
+    fn old_settings_show_ai_button_by_default() {
+        let settings: Settings = serde_json::from_str("{}").unwrap();
+        assert!(settings.ai_button_on_capture);
+    }
+
     #[test]
     fn arrow_aliases_parse_without_heap_allocating() {
         assert_eq!(parse_keycode("ArrowUp"), Some(KeyCode::ArrowUp));
