@@ -11,7 +11,7 @@ pub const GREEN: Color = Color::srgba(0.45, 0.85, 0.36, 0.95);
 
 pub const YELLOW: Color = Color::srgba(0.96, 0.84, 0.32, 1.0);
 
-pub const PURPLE: Color = Color::srgba(0.50, 0.25, 1.0, 1.0);
+pub const PURPLE: Color = Color::srgba(0.50, 0.37, 1.0, 1.0);
 
 // ##################################################
 

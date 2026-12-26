@@ -670,22 +670,19 @@ fn commands_apply_fifo_and_report_dirty() {
     assert!(queue.is_empty());
 }
 
-/// Сброс стека (остатков сетки крафта) на землю: стек того же вида доливается
-/// в лежащую стопку, стек другого вида ложится на ближайший свободный тайл
-/// по кольцам вокруг указанного. Предмет не должен пропадать «в никуда»,
-/// когда тайл под существом занят.
+/// Сброс стека (остатков сетки крафта) создаёт item-сущности в центре
+/// тайла с разбросом и не занимает тайловый слой лежащих предметов.
 #[test]
-fn command_drop_stack_finds_free_tile() {
+fn command_drop_stack_spawns_scattered_item_entities() {
     use crate::simulation::commands::{Command, CommandQueue};
+    use crate::simulation::item_entity::SCATTER_TILES;
     use crate::simulation::items::{ItemKind, ItemStack};
 
     let mut world = World::new(WorldSize::new(256), 1);
     let mut queue = CommandQueue::default();
     let mut sched = crate::simulation::Scheduler::default();
     let center = TilePos { x: 10, y: 10 };
-
-    // На центральном тайле лежат палки: доливка того же вида, обход чужого.
-    world.set_item(center, Some(ItemStack { kind: ItemKind::Stick, tag: None, count: 10 }));
+    let center_pos = WorldPos::of_tile_center(center);
 
     queue.push(Command::PlayerDropStack {
         pos: center,
@@ -699,31 +696,27 @@ fn command_drop_stack_finds_free_tile() {
     let mut dirty = DirtyTiles::default();
     queue.apply_all(&mut world, None, &mut dirty, &mut sched, 0, &CraftBook::default());
 
-    // Палки долились в центральную стопку.
-    assert_eq!(world.item_at(center).map(|s| (s.kind, s.count)), Some((ItemKind::Stick, 15)));
-    // Камни легли на первый свободный тайл кольца радиуса 1: обход кольца
-    // начинается с (dx, dy) = (-1, -1), то есть тайл (9, 9).
-    assert_eq!(
-        world.item_at(TilePos { x: 9, y: 9 }).map(|s| (s.kind, s.count)),
-        Some((ItemKind::Rock, 3))
-    );
-    // Оба изменённых тайла лежат в одном чанке и схлопнулись в одну запись
-    // decor-канала рендера.
-    assert_eq!(dirty.decor, vec![crate::simulation::ChunkPos { x: 0, y: 0 }]);
+    assert!(world.item_at(center).is_none(), "тайловый слой не занят");
+    assert_eq!(world.item_entities.len(), 2);
+    for entity in &world.item_entities.items {
+        assert!(
+            entity.pos.dist(center_pos) <= SCATTER_TILES + 1e-3,
+            "дроп не дальше разброса от центра тайла"
+        );
+    }
 }
 
-/// Сброс стека не теряет предметы, когда всё вокруг занято чужими видами:
-/// поиск по кольцам расширяется до края мира.
+/// Тайловый слой предметов не влияет на дроп item-сущностей: стек падает
+/// в центре указанного тайла независимо от занятости соседних тайлов.
 #[test]
-fn command_drop_stack_searches_until_free_tile() {
+fn command_drop_stack_ignores_tile_item_layer() {
     use crate::simulation::commands::{Command, CommandQueue};
+    use crate::simulation::item_entity::SCATTER_TILES;
     use crate::simulation::items::{ItemKind, ItemStack};
 
     let mut world = World::new(WorldSize::new(256), 1);
     let mut queue = CommandQueue::default();
     let mut sched = crate::simulation::Scheduler::default();
-
-    // Замусориваем кольца радиусами 1–2 вокруг центра камнями.
     let center = TilePos { x: 20, y: 20 };
     for dy in -2..=2_i32 {
         for dx in -2..=2_i32 {
@@ -739,11 +732,13 @@ fn command_drop_stack_searches_until_free_tile() {
     let mut dirty = DirtyTiles::default();
     queue.apply_all(&mut world, None, &mut dirty, &mut sched, 0, &CraftBook::default());
 
-    // Первый свободный тайл — на кольце радиуса 3, обход начинается
-    // с угла (dx, dy) = (-3, -3).
-    assert_eq!(
-        world.item_at(TilePos { x: 17, y: 17 }).map(|s| (s.kind, s.count)),
-        Some((ItemKind::Stick, 2))
+    assert!(world.item_at(center).map(|s| s.kind) == Some(ItemKind::Rock));
+    assert_eq!(world.item_entities.len(), 1);
+    let drop = &world.item_entities.items[0];
+    assert_eq!(drop.stack, ItemStack { kind: ItemKind::Stick, tag: None, count: 2 });
+    assert!(
+        drop.pos.dist(WorldPos::of_tile_center(center)) <= SCATTER_TILES + 1e-3,
+        "дроп в пределах разброса вокруг центра тайла"
     );
 }
 
@@ -794,7 +789,12 @@ fn throw_selected_flies_and_is_picked_up_again() {
         Some(ItemStack { kind: ItemKind::Apple, tag: None, count: 3 });
 
     // Бросок в соседний тайл: улетел один предмет, слот не опустел.
-    actions::throw_selected(&mut world, id, TilePos { x: 11, y: 10 }, 100);
+    actions::throw_selected(
+        &mut world,
+        id,
+        crate::simulation::world::WorldPos::of_tile_center(TilePos { x: 11, y: 10 }),
+        100,
+    );
     assert_eq!(mind(&world, id).inventory.count_of(ItemKind::Apple), 2);
     assert_eq!(world.item_entities.len(), 1);
 
@@ -815,6 +815,25 @@ fn throw_selected_flies_and_is_picked_up_again() {
     world.tick_item_entities(100 + THROW_PICKUP_DELAY_TICKS);
     assert!(world.item_entities.is_empty());
     assert_eq!(mind(&world, id).inventory.count_of(ItemKind::Apple), 3);
+}
+
+/// Бросок летит в точку под курсором внутри тайла, а не в его центр.
+#[test]
+fn throw_lands_at_free_cursor_position_in_tile() {
+    use crate::simulation::item_entity::THROW_PICKUP_DELAY_TICKS;
+    use crate::simulation::items::{ItemKind, ItemStack};
+
+    let mut world = World::new(WorldSize::new(256), 1);
+    let id = spawn_human(&mut world, WorldPos::of_tile_center(TilePos { x: 10, y: 10 }));
+    mind_mut(&mut world, id).inventory.items[0] =
+        Some(ItemStack { kind: ItemKind::Apple, tag: None, count: 2 });
+    let target = WorldPos { x: 12.2, y: 11.0 };
+
+    actions::throw_selected(&mut world, id, target, 100);
+    world.tick_item_entities(100 + THROW_PICKUP_DELAY_TICKS);
+
+    assert_eq!(world.item_entities.len(), 1);
+    assert_eq!(world.item_entities.items[0].pos, target);
 }
 
 /// Каждое действие собирает с плодового объекта один плод (яблоко или

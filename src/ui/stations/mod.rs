@@ -27,12 +27,11 @@ mod window;
 
 use bevy::prelude::*;
 
-use crate::simulation::crafts::GRID_SLOTS;
 use crate::simulation::items::ItemStack;
 use crate::simulation::objects::ObjectKind;
 use crate::simulation::TilePos;
 
-pub(crate) use crafting::{on_station_craft_slot_activated, on_station_result_activated};
+pub(crate) use crafting::on_station_result_activated;
 pub(crate) use drag::on_station_slot_activated;
 pub(crate) use furnace::indicator_state;
 pub(crate) use shared::{SlotIndex, StationPlayerSlot, StationRoot, StationSlot};
@@ -48,7 +47,6 @@ impl Plugin for StationPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<StationUi>()
             .add_observer(on_station_slot_activated)
-            .add_observer(on_station_craft_slot_activated)
             .add_observer(on_station_result_activated)
             .add_systems(
                 Update,
@@ -60,6 +58,7 @@ impl Plugin for StationPlugin {
                     drag::station_drag,
                     drag::station_digit_transfer,
                     shared::refresh_station_slots,
+                    crafting::refresh_station_result,
                     furnace::refresh_furnace_indicators,
                 )
                     .chain(),
@@ -75,15 +74,29 @@ pub struct StationUi {
     pub pos: Option<TilePos>,
     /// Вид станции на момент открытия.
     pub kind: Option<ObjectKind>,
-    /// Сетка крафта верстака/кузнечного стола (временная, живёт в UI).
-    pub(crate) grid: [Option<ItemStack>; GRID_SLOTS],
     /// Инструменты кузнечного стола (временные, не расходуются).
     pub(crate) tools: [Option<ItemStack>; 4],
-    /// Выбранный адрес-источник для переноса.
+    /// Выбранный адрес-источник для переноса в контейнерных станциях.
     pub(crate) selected: Option<StationAddress>,
     /// Идущее перетаскивание стека (призрак под курсором). Реального
     /// снятия стека нет: перенос/выброс исполняются командой на отпускании.
     pub(crate) drag: Option<StationDragState>,
+}
+
+impl StationUi {
+    /// Открыта ли станция с общей сеткой крафта (мастерская/кузнечный стол).
+    pub(crate) fn crafting_active(&self) -> bool {
+        self.open && self.kind.is_some_and(has_craft_grid)
+    }
+}
+
+/// Есть ли у станции временная сетка крафта из общей логики инвентаря.
+pub(crate) fn has_craft_grid(kind: ObjectKind) -> bool {
+    matches!(
+        kind.building_kind(),
+        Some(crate::simulation::objects::BuildingKind::Workshop
+            | crate::simulation::objects::BuildingKind::SmithingTable)
+    )
 }
 
 /// Идущее перетаскивание в окне станции: слот-источник и призрак-иконка.
@@ -92,16 +105,12 @@ pub(crate) struct StationDragState {
     ghost: Entity,
 }
 
-/// Адрес слота в окне станции: контейнерный слот станции, misc игрока,
-/// клетка сетки крафта или слот инструмента кузнечного стола.
+/// Адрес слота в контейнерной станции: слот контейнера или misc игрока.
+/// Сетка крафта и слоты инструментов используют общие правила инвентаря.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum StationAddress {
     /// Слот контейнера станции (индекс в `Container::slots`).
     Container(usize),
     /// Слот misc инвентаря игрока (индекс).
     Player(usize),
-    /// Клетка сетки крафта (UI-локальная).
-    Grid(usize),
-    /// Слот инструмента кузнечного стола (UI-локальный).
-    Tool(usize),
 }

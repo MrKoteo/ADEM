@@ -613,6 +613,13 @@ fn hovered_tooltip(
                 None => TooltipTarget::Text(slot_hint_key(kind, slot.index)?),
             });
         }
+        if let Some((slot, _)) = craft_slots
+            .iter()
+            .find(|(_, hovered)| hovered.get())
+            && let Some(stack) = craft.slots.get(slot.index).copied().flatten()
+        {
+            return Some(TooltipTarget::Item(stack));
+        }
         if let Some((_, index, _)) = station_player_slots
             .iter()
             .find(|(_, _, hovered)| hovered.get())

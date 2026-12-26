@@ -21,7 +21,7 @@ mod helpers;
 mod player;
 
 pub(crate) use editor::{editor_delete_input, editor_entity_drag};
-pub(crate) use helpers::cursor_world_tile;
+pub(crate) use helpers::{cursor_world_position, cursor_world_tile};
 pub(crate) use player::{
     world_click_input, player_drop_input, player_move_input, player_pickup_input,
     player_throw_input, toggle_player_mode,

@@ -19,10 +19,11 @@ use crate::simulation::items::ItemKind;
 use crate::simulation::objects::{BuildingKind, ObjectKind};
 use crate::simulation::{EntityKind, TILE_SIZE, TilePos, TileType, ToolClass};
 use crate::ui::UiFont;
+use crate::ui::inventory::{InventoryRoot, InventoryUi};
 use crate::ui::pause_menu::BindingCapture;
 use crate::ui::{BlocksWorldInput, UiDragBlockers, cursor_over_ui, text_input_focused};
 
-use super::helpers::{cursor_world_pos, cursor_world_tile, entity_at};
+use super::helpers::{cursor_world_pos, cursor_world_position, cursor_world_tile, entity_at};
 
 /// Сколько секунд ЛКМ нужно удержать с копьём, чтобы отпускание бросило
 /// его, а не укололо. Меньше удержания — удар в ближнем бою.
@@ -461,8 +462,8 @@ pub(crate) fn player_drop_input(
     queue.0.push(Command::PlayerDropItem { pos: tile });
 }
 
-/// Клавиша «Бросить предмет»: один предмет из выбранного слота летит в
-/// сторону тайла под курсором (дальность ограничена симуляцией). Вне
+/// Клавиша «Бросить предмет»: один предмет из выбранного слота летит к
+/// точке под курсором внутри тайла (дальность ограничена симуляцией). Вне
 /// режима игрока, на паузе, при наборе текста и над UI не срабатывает.
 pub(crate) fn player_throw_input(
     mut queue: ResMut<CommandQueueRes>,
@@ -491,7 +492,10 @@ pub(crate) fn player_throw_input(
     if cursor_over_ui(window, &blockers) {
         return;
     }
-    let Some(tile) = cursor_world_tile(window, &cameras, state.world.as_ref()) else {
+    let Some(world) = state.world.as_ref() else {
+        return;
+    };
+    let Some(target) = cursor_world_position(window, &cameras, world) else {
         return;
     };
     // Shift/Ctrl + бросок — вылетает весь слот (до стака), без — один предмет.
@@ -500,10 +504,10 @@ pub(crate) fn player_throw_input(
         && let Some(m) = state.controlled_mind()
     {
         let slot = m.selected_slot.min(crate::simulation::MISC_SLOTS - 1) as u8;
-        queue.0.push(Command::PlayerThrowStack { target: tile, slot });
+        queue.0.push(Command::PlayerThrowStack { target, slot });
         return;
     }
-    queue.0.push(Command::PlayerThrowItem { target: tile });
+    queue.0.push(Command::PlayerThrowItem { target });
 }
 
 /// ПКМ по лежащей стопке предметов — подобрать её; по яблоне с плодами —
@@ -523,12 +527,14 @@ pub(crate) fn player_pickup_input(
     construction: Res<crate::ui::construction::ConstructionUi>,
     mut queue: ResMut<CommandQueueRes>,
     mut station: ResMut<crate::ui::stations::StationUi>,
+    mut inventory: ResMut<InventoryUi>,
     mut commands: Commands,
     (font, localization): (
         Res<UiFont>,
         Res<crate::app::localization::Localization>,
     ),
     station_roots: Query<Entity, With<crate::ui::stations::StationRoot>>,
+    inventory_roots: Query<Entity, With<InventoryRoot>>,
     mut hut_menu: ResMut<crate::ui::hut_menu::HutMenuUi>,
     mut hold: Local<HarvestHold>,
     cameras: Query<(&Camera, &Transform), With<Camera2d>>,
@@ -622,10 +628,12 @@ pub(crate) fn player_pickup_input(
             &state,
             tile,
             &mut station,
+            &mut inventory,
             &mut commands,
             &font,
             &localization,
             &station_roots,
+            &inventory_roots,
             &mut hut_menu,
             window.cursor_position(),
             true,
@@ -640,10 +648,12 @@ pub(crate) fn player_pickup_input(
             &state,
             tile,
             &mut station,
+            &mut inventory,
             &mut commands,
             &font,
             &localization,
             &station_roots,
+            &inventory_roots,
             &mut hut_menu,
             window.cursor_position(),
             false,
@@ -659,10 +669,12 @@ fn rmb_action(
     state: &GameState,
     tile: Option<TilePos>,
     station: &mut crate::ui::stations::StationUi,
+    inventory: &mut InventoryUi,
     commands: &mut Commands,
     font: &UiFont,
     localization: &crate::app::localization::Localization,
     station_roots: &Query<Entity, With<crate::ui::stations::StationRoot>>,
+    inventory_roots: &Query<Entity, With<InventoryRoot>>,
     hut_menu: &mut crate::ui::hut_menu::HutMenuUi,
     cursor: Option<Vec2>,
     allow_hut: bool,
@@ -689,6 +701,20 @@ fn rmb_action(
             .filter(|kind| kind.is_station())
             .filter(|_| actions::reachable(world, actor, tile))
     {
+        // Окна инвентаря и станции взаимоисключающие: у станции с крафтом
+        // общая сетка и правило слотов инвентаря. Первый ПКМ закрывает
+        // инвентарь и возвращает его сетку, следующий открывает станцию.
+        if inventory.open {
+            if inventory.drag.is_some() {
+                return;
+            }
+            inventory.open = false;
+            inventory.selected = None;
+            for e in inventory_roots {
+                commands.entity(e).try_despawn();
+            }
+            return;
+        }
         crate::ui::stations::toggle_station(
             commands,
             station,

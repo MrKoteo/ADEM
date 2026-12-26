@@ -65,9 +65,9 @@ pub fn pickup_item(world: &mut World, actor: u64, pos: TilePos) -> bool {
     true
 }
 
-/// Бросает один предмет из выбранного слота в сторону тайла (бинд
+/// Бросает один предмет из выбранного слота к точке под курсором (бинд
 /// «Бросить предмет»). Предмет «пролетает» до `THROW_DISTANCE_TILES`.
-pub fn throw_selected(world: &mut World, actor: u64, target: TilePos, tick: u64) {
+pub fn throw_selected(world: &mut World, actor: u64, target: WorldPos, tick: u64) {
     let Some(origin) = pos_of(world, actor) else {
         return;
     };
@@ -88,9 +88,9 @@ pub fn throw_selected(world: &mut World, actor: u64, target: TilePos, tick: u64)
     throw_items(world, origin, ItemStack { count: 1, ..stack }, target, tick);
 }
 
-/// Бросает весь стек из слота misc в сторону тайла (перетаскивание за
+/// Бросает весь стек из слота misc к точке под курсором (перетаскивание за
 /// пределы окна GUI). Стек списывается из слота.
-pub fn throw_stack(world: &mut World, actor: u64, slot: u8, target: TilePos, tick: u64) {
+pub fn throw_stack(world: &mut World, actor: u64, slot: u8, target: WorldPos, tick: u64) {
     let Some(origin) = pos_of(world, actor) else {
         return;
     };
@@ -109,12 +109,12 @@ pub fn throw_stack(world: &mut World, actor: u64, slot: u8, target: TilePos, tic
     throw_items(world, origin, stack, target, tick);
 }
 
-/// Бросок стека предметов в сторону тайла: предмет «пролетает» до
+/// Бросок стека предметов к точке под курсором: предмет «пролетает» до
 /// `THROW_DISTANCE_TILES` (или до цели, если она ближе) и остаётся лежать
-/// дроп-сущностью с задержкой автоподбора. Позиция зажимается в мир.
-pub fn throw_items(world: &mut World, from: WorldPos, stack: ItemStack, target: TilePos, tick: u64) {
-    let aim = WorldPos::of_tile_center(target);
-    let (dx, dy) = (aim.x - from.x, aim.y - from.y);
+/// дроп-сущностью в свободной точке тайла с задержкой автоподбора.
+/// Точка приземления зажимается в мир.
+pub fn throw_items(world: &mut World, from: WorldPos, stack: ItemStack, target: WorldPos, tick: u64) {
+    let (dx, dy) = (target.x - from.x, target.y - from.y);
     let dist = (dx * dx + dy * dy).sqrt();
     if dist < f32::EPSILON {
         // Цель под ногами: направление неизвестно — бросок не имеет смысла.

@@ -10,6 +10,7 @@ use crate::rendering::isometric::{
     WORLD_TILE_SIZE, ground_position_from_viewport, terrain_tile_from_viewport,
 };
 use crate::rendering::{EntitySpriteVisuals, TextureAtlases, entity_sprite_size};
+use crate::simulation::world::WorldPos;
 use crate::simulation::{TilePos, World, TILE_SIZE};
 
 /// Радиус выделения существа курсором, тайлов (задача «инспектор»):
@@ -32,6 +33,20 @@ pub(crate) fn cursor_world_pos(
         camera, &GlobalTransform::from(*transform), cursor, world,
     )?;
     Some(point.truncate() / WORLD_TILE_SIZE * TILE_SIZE)
+}
+
+/// Непрерывная позиция курсора на земле в координатах симуляции (тайлах).
+/// `None` — курсор вне окна или луч не пересёк рельеф мира.
+pub(crate) fn cursor_world_position(
+    window: &Window,
+    cameras: &Query<(&Camera, &Transform), With<Camera2d>>,
+    world: &World,
+) -> Option<WorldPos> {
+    let point = cursor_world_pos(window, cameras, world)?;
+    Some(WorldPos {
+        x: point.x / TILE_SIZE,
+        y: point.y / TILE_SIZE,
+    })
 }
 
 /// Тайл мира под курсором окна. `None` — курсор вне окна или за границами

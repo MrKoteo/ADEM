@@ -912,37 +912,4 @@ pub(crate) fn try_place_item(world: &mut World, pos: TilePos, stack: ItemStack) 
     }
 }
 
-/// Ищет тайл, куда стек помещается целиком: указанный, затем кольца
-/// соседних тайлов в порядке удаления (кольцо построчно — детерминированно).
-/// Нужно для сброса остатков сетки крафта при закрытии инвентаря: тайл под
-/// игроком может быть занят. Поиск идёт до края мира, поэтому стек
-/// теряется только если занята вся карта.
-pub(super) fn find_drop_tile(world: &World, center: TilePos, stack: ItemStack) -> Option<TilePos> {
-    let size = world.size.tiles() as i32;
-    let max_radius = center.x.max(center.y).max(size - 1 - center.x).max(size - 1 - center.y);
-    for radius in 0..=max_radius {
-        for dy in -radius..=radius {
-            for dx in -radius..=radius {
-                // Внутренность кольца покрыта меньшими радиусами.
-                if dx.abs() != radius && dy.abs() != radius {
-                    continue;
-                }
-                let pos = TilePos { x: center.x + dx, y: center.y + dy };
-                // Предел стака на тайле — по виду предмета.
-                let fits = in_bounds(world, pos)
-                    && match world.item_at(pos) {
-                        None => true,
-                        Some(existing) => {
-                            existing.kind == stack.kind
-                                && existing.tag == stack.tag
-                                && existing.count + stack.count <= stack.kind.max_stack()
-                        }
-                    };
-                if fits {
-                    return Some(pos);
-                }
-            }
-        }
-    }
-    None
-}
+

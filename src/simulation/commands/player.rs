@@ -2,7 +2,6 @@
 
 use super::*;
 use super::helpers::*;
-use super::transfer::{find_drop_tile, try_place_item};
 
 pub(super) fn apply(
     world: &mut World,
@@ -97,13 +96,13 @@ pub(super) fn apply(
             true
         },
         Command::PlayerDropStack { pos, stack } => {
-            if !in_bounds(world, pos) {
-                // вне мира — пропускаем.
-            } else if let Some(target) = find_drop_tile(world, pos, stack) {
-                // Свободный тайл нашёлся: предмет не исчезает «в никуда».
-                try_place_item(world, target, stack);
-                dirty.decor(target);
-                vegetation::after_tile_changed(world, sched, tick, target);
+            if in_bounds(world, pos) {
+                world.item_entities.drop_stack(
+                    world.seed,
+                    WorldPos::of_tile_center(pos),
+                    stack,
+                    tick,
+                );
             }
             true
         },
@@ -115,6 +114,14 @@ pub(super) fn apply(
         Command::PlayerThrowStack { target, slot } => {
             let Some(actor) = actor else { return false };
             actions::throw_stack(world, actor, slot, target, tick);
+            true
+        },
+        Command::PlayerThrowLooseStack { target, stack } => {
+            let Some(actor) = actor else { return false };
+            let Some(origin) = actions::pos_of(world, actor) else {
+                return false;
+            };
+            actions::throw_items(world, origin, stack, target, tick);
             true
         },
         Command::PlayerPickupItem { pos } => {

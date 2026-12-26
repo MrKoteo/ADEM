@@ -87,7 +87,6 @@ pub(crate) fn render_world(
     assets: TerrainAssets,
     mut sprite_assets: ResMut<crate::rendering::sprites::WorldSpriteAssets>,
     atlases: Option<Res<TextureAtlases>>,
-    font: Res<UiFont>,
     camera: Query<(&Camera, &Transform, &Projection), With<WorldCamera>>,
     terrain_blocks: Query<&Children, With<TerrainBlock>>,
     mut mesh_scratch: Local<BlockMeshScratch>,
@@ -218,7 +217,7 @@ pub(crate) fn render_world(
     if !dirty_batch.is_empty() {
         rebuild_dirty_blocks(
             &mut commands, &mut meshes, &mut materials, &mut sprite_assets, world,
-            &material, camera_transform.rotation, &atlases, &font, show_item_counts,
+            &material, camera_transform.rotation, &atlases, show_item_counts,
             dirty_batch.as_slice(), &mut render, &mut metrics,
             &mut mesh_scratch, &mut mesh_pool,
         );
@@ -228,7 +227,7 @@ pub(crate) fn render_world(
     if !dirty.decor.is_empty() {
         refresh_decor(
             &mut commands, &mut meshes, &mut materials, &mut sprite_assets, world,
-            camera_transform.rotation, &atlases, &font, show_item_counts, &dirty.decor,
+            camera_transform.rotation, &atlases, show_item_counts, &dirty.decor,
             &mut render,
         );
     }
@@ -405,7 +404,7 @@ pub(crate) fn render_world(
             }
             let built = build_block(
                 &mut commands, &mut meshes, &mut materials, &mut sprite_assets, world,
-                &material, camera_transform.rotation, &atlases, &font, show_item_counts,
+                &material, camera_transform.rotation, &atlases, show_item_counts,
                 &mut metrics, block, render.lod, Visibility::Visible,
                 &mut mesh_scratch, &mut mesh_pool,
             );
@@ -498,7 +497,7 @@ pub(crate) fn render_world(
             }
             let built = build_block(
                 &mut commands, &mut meshes, &mut materials, &mut sprite_assets,
-                world, &material, camera_transform.rotation, &atlases, &font, show_item_counts,
+                world, &material, camera_transform.rotation, &atlases, show_item_counts,
                 &mut metrics, block, incoming_lod, Visibility::Hidden, &mut mesh_scratch,
                 &mut mesh_pool,
             );
@@ -628,7 +627,6 @@ fn rebuild_dirty_blocks(
     material: &Handle<TerrainMaterial>,
     camera_rotation: Quat,
     atlases: &TextureAtlases,
-    font: &Res<UiFont>,
     show_item_counts: bool,
     dirty: &[TilePos],
     render: &mut TerrainRender,
@@ -649,7 +647,6 @@ fn rebuild_dirty_blocks(
         material,
         camera_rotation,
         atlases,
-        font,
         show_item_counts,
         dirty,
         metrics,
@@ -670,7 +667,6 @@ fn rebuild_dirty_blocks(
             material,
             camera_rotation,
             atlases,
-            font,
             show_item_counts,
             dirty,
             metrics,
@@ -693,7 +689,6 @@ fn rebuild_dirty_scene(
     material: &Handle<TerrainMaterial>,
     camera_rotation: Quat,
     atlases: &TextureAtlases,
-    font: &Res<UiFont>,
     show_item_counts: bool,
     dirty: &[TilePos],
     metrics: &mut RenderMetrics,
@@ -750,7 +745,7 @@ fn rebuild_dirty_scene(
 
         let built = build_block(
             commands, meshes, materials, sprite_assets, world, material,
-            camera_rotation, atlases, font, show_item_counts, metrics, pos, lod,
+            camera_rotation, atlases, show_item_counts, metrics, pos, lod,
             visibility, scratch, pool,
         );
         scene.insert(pos, built);
@@ -774,7 +769,6 @@ fn refresh_decor(
     world: &World,
     camera_rotation: Quat,
     atlases: &TextureAtlases,
-    font: &Res<UiFont>,
     show_item_counts: bool,
     decor: &[ChunkPos],
     render: &mut TerrainRender,
@@ -789,7 +783,6 @@ fn refresh_decor(
         world,
         camera_rotation,
         atlases,
-        font,
         show_item_counts,
         decor,
     );
@@ -805,7 +798,6 @@ fn refresh_decor(
             world,
             camera_rotation,
             atlases,
-            font,
             show_item_counts,
             decor,
         );
@@ -823,7 +815,6 @@ fn refresh_decor_scene(
     world: &World,
     camera_rotation: Quat,
     atlases: &TextureAtlases,
-    font: &Res<UiFont>,
     show_item_counts: bool,
     decor: &[ChunkPos],
 ) {
@@ -843,7 +834,7 @@ fn refresh_decor_scene(
         if let Some(built) = scene.get_mut(&block) {
             refresh_block_decor(
                 built, commands, meshes, materials, sprite_assets, world,
-                camera_rotation, atlases, font, show_item_counts, block, step,
+                camera_rotation, atlases, show_item_counts, block, step,
             );
         }
     }
@@ -859,7 +850,6 @@ fn refresh_block_decor(
     world: &World,
     camera_rotation: Quat,
     atlases: &TextureAtlases,
-    font: &Res<UiFont>,
     show_item_counts: bool,
     block: BlockPos,
     step: i32,
@@ -879,7 +869,7 @@ fn refresh_block_decor(
     let origin = block_origin(block, step);
     let handles = spawn_block_decor(
         &mut entity, meshes, materials, sprite_assets, world, block, step, origin, camera_rotation,
-        atlases, &font.0, show_item_counts,
+        atlases, show_item_counts,
     );
     built.decor_meshes = handles;
 }
@@ -946,7 +936,6 @@ fn build_block(
     material: &Handle<TerrainMaterial>,
     camera_rotation: Quat,
     atlases: &TextureAtlases,
-    font: &Res<UiFont>,
     show_item_counts: bool,
     metrics: &mut RenderMetrics,
     block: BlockPos,
@@ -988,7 +977,7 @@ fn build_block(
     let decor_meshes = if decor_visible_at(lod) {
         spawn_block_decor(
             &mut entity, meshes, materials, sprite_assets, world, block, step, origin,
-            camera_rotation, atlases, &font.0, show_item_counts,
+            camera_rotation, atlases, show_item_counts,
         )
     } else {
         Vec::new()

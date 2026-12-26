@@ -2,6 +2,108 @@
 
 use super::*;
 
+/// Пиксельный шрифт счётчиков: 5×7 глифы цифр в одной маленькой текстуре.
+/// Текст счётчика собирается из квадов цифр в общий меш блока, поэтому не
+/// зависит от 2D-слоя и участвует в обычном Z-тесте мира.
+const ITEM_COUNT_DISPLAY_SCALE: f32 = 0.6;
+const ITEM_COUNT_GLYPH_W: usize = 5;
+const ITEM_COUNT_GLYPH_H: usize = 7;
+/// Ширина ячейки атласа: глиф и один прозрачный столбец зазора.
+const ITEM_COUNT_CELL_W: u32 = 6;
+const ITEM_COUNT_ATLAS_W: u32 = ITEM_COUNT_CELL_W * 10;
+const ITEM_COUNT_ATLAS_H: u32 = 8;
+/// Битовая строка сверху вниз; старший бит — левый пиксель глифа.
+const ITEM_COUNT_GLYPHS: [[u8; ITEM_COUNT_GLYPH_H]; 10] = [
+    [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
+    [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+    [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111],
+    [0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110],
+    [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
+    [0b11111, 0b10000, 0b10000, 0b11110, 0b00001, 0b00001, 0b11110],
+    [0b01110, 0b10000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110],
+    [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
+    [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
+    [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00001, 0b01110],
+];
+
+/// Текстура пиксельных цифр для счётчиков предметов (создаётся один раз).
+pub(super) fn item_count_atlas_image() -> Image {
+    let width = ITEM_COUNT_ATLAS_W;
+    let height = ITEM_COUNT_ATLAS_H;
+    let mut data = vec![0_u8; (width * height * 4) as usize];
+    for (digit, rows) in ITEM_COUNT_GLYPHS.iter().enumerate() {
+        for (row, bits) in rows.iter().enumerate() {
+            for col in 0..ITEM_COUNT_GLYPH_W {
+                if bits & (1 << (ITEM_COUNT_GLYPH_W - 1 - col)) == 0 {
+                    continue;
+                }
+                let x = digit as u32 * ITEM_COUNT_CELL_W + col as u32;
+                let y = row as u32;
+                let index = ((y * width + x) * 4) as usize;
+                data[index..index + 4].copy_from_slice(&[255, 255, 255, 255]);
+            }
+        }
+    }
+    let mut image = Image::new(
+        Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    );
+    image.sampler = ImageSampler::nearest();
+    image
+}
+
+/// UV-прямоугольник цифры в атласе счётчиков.
+fn item_count_digit_uv(digit: usize) -> [f32; 4] {
+    let x0 = digit as f32 * ITEM_COUNT_CELL_W as f32;
+    let x1 = x0 + ITEM_COUNT_GLYPH_W as f32;
+    [
+        x0 / ITEM_COUNT_ATLAS_W as f32,
+        0.0,
+        x1 / ITEM_COUNT_ATLAS_W as f32,
+        ITEM_COUNT_GLYPH_H as f32 / ITEM_COUNT_ATLAS_H as f32,
+    ]
+}
+
+/// Добавляет квады цифр числа в батч подписей блока. Число центрируется в
+/// `anchor` и ориентируется осями камеры, как остальные billboard-спрайты.
+fn push_item_count_label(batch: &mut QuadBatch, anchor: Vec3, count: u32, offsets: DecorOffsets) {
+    if count < 2 {
+        return;
+    }
+    let mut digits = [0_u8; 10];
+    let mut len = 0;
+    let mut value = count;
+    while value > 0 && len < digits.len() {
+        digits[len] = (value % 10) as u8;
+        len += 1;
+        value /= 10;
+    }
+    let world_height = ITEM_COUNT_FONT_SIZE * ITEM_COUNT_SCALE * ITEM_COUNT_DISPLAY_SCALE;
+    let pixel = world_height / ITEM_COUNT_GLYPH_H as f32;
+    let glyph_width = ITEM_COUNT_GLYPH_W as f32 * pixel;
+    let spacing = pixel;
+    let total_width = len as f32 * glyph_width + len.saturating_sub(1) as f32 * spacing;
+    let mut x = -total_width * 0.5 + glyph_width * 0.5;
+    for index in (0..len).rev() {
+        let uv = item_count_digit_uv(digits[index] as usize);
+        let center = anchor + offsets.camera_right * x;
+        batch.push_axes(
+            uv,
+            center,
+            offsets.camera_right * (glyph_width * 0.5),
+            offsets.camera_up * (world_height * 0.5),
+        );
+        x += glyph_width + spacing;
+    }
+}
+
 /// Геометрия декора одного блока, сгруппированная по атласу. Все квады
 /// сливаются в один меш на атлас: в мире остаются единицы дочерних
 /// Bevy-сущностей на блок вместо тысячи спрайтов-объектов. Визуал не
@@ -14,9 +116,8 @@ pub(crate) struct BlockDecor {
     /// добавляются после всех объектов, как и раньше, — порядок квадов и
     /// глубинная сортировка не меняются.
     crops: QuadBatch,
-    /// Счётчики количеств у лежащих предметов: они текстовые и остаются
-    /// отдельными `Text2d`-детьми (их немного).
-    labels: Vec<(Transform, String)>,
+    /// Квады количества у лежащих предметов (один меш на блок).
+    labels: QuadBatch,
 }
 
 /// Буфер квадов одного атласа: позиции, UV и индексы для одного меша.
@@ -154,8 +255,8 @@ impl BlockDecor {
         );
     }
 
-    /// Создаёт дочерние меши блока и текстовые счётчики. Один меш на атлас
-    /// (до двух на блок) вместо сущности на каждый объект.
+    /// Создаёт дочерние меши блока: атласы предметов и спрайтов, а также
+    /// общий меш счётчиков количества с отдельным материалом цифр.
     pub(crate) fn spawn(
         self,
         parent: &mut EntityCommands,
@@ -163,14 +264,14 @@ impl BlockDecor {
         meshes: &mut Assets<Mesh>,
         materials: &mut Assets<StandardMaterial>,
         sprite_assets: &mut WorldSpriteAssets,
-        font: &Handle<Font>,
         show_item_counts: bool,
     ) -> Vec<Handle<Mesh>> {
         let items = self.items.into_mesh();
         let mut sprites_batch = self.sprites;
         sprites_batch.append(self.crops);
         let sprites = sprites_batch.into_mesh();
-        let mut handles = Vec::with_capacity(2);
+        let labels = self.labels.into_mesh();
+        let mut handles = Vec::with_capacity(3);
         parent.with_children(|parent| {
             for (kind, mesh) in [(AtlasKind::Items, items), (AtlasKind::Sprites, sprites)] {
                 let Some(mesh) = mesh else {
@@ -185,25 +286,22 @@ impl BlockDecor {
                     Transform::default(),
                 ));
             }
-            for (transform, text) in self.labels {
-                // Счётчик растрируется крупным шрифтом и уменьшается
-                // трансформом: при font_size = 4 глифы состоят из
-                // нескольких пикселей и на экране выглядят мылом.
+            if let Some(mesh) = labels
+                && let Some(material) = sprite_assets.item_count_material()
+            {
+                let handle = meshes.add(mesh);
+                handles.push(handle.clone());
+                // Один меш счётчиков на блок; видимость по зуму переключает общий компонент `ItemCountLabel`.
                 parent.spawn((
-                    Text2d::new(text),
+                    Mesh3d(handle),
+                    MeshMaterial3d(material),
+                    Transform::default(),
                     if show_item_counts {
                         Visibility::Visible
                     } else {
                         Visibility::Hidden
                     },
                     ItemCountLabel,
-                    TextFont {
-                        font: font.clone().into(),
-                        font_size: ITEM_COUNT_FONT_SIZE.into(),
-                        ..default()
-                    },
-                    TextColor(Color::WHITE),
-                    transform,
                 ));
             }
         });
@@ -225,7 +323,6 @@ pub(crate) fn spawn_block_decor(
     origin: Vec3,
     camera_rotation: Quat,
     atlases: &TextureAtlases,
-    font: &Handle<Font>,
     show_item_counts: bool,
 ) -> Vec<Handle<Mesh>> {
     let offsets = sprite_assets.decor_offsets(camera_rotation);
@@ -273,7 +370,6 @@ pub(crate) fn spawn_block_decor(
                 tile_x0,
                 tile_y0,
                 origin,
-                camera_rotation,
                 offsets,
                 allow_labels,
             );
@@ -285,7 +381,6 @@ pub(crate) fn spawn_block_decor(
         meshes,
         materials,
         sprite_assets,
-        font,
         show_item_counts,
     )
 }
@@ -401,7 +496,7 @@ fn collect_chunk_crops(
 }
 
 /// Собирает предметы на тайлах одного чанка (слой `Chunk.items`) в общий
-/// батч. Счётчики количеств складываются в `labels` и спавнятся текстом.
+/// батч; счётчики количеств добавляются квадами цифр в `labels`.
 fn collect_chunk_items(
     decor: &mut BlockDecor,
     atlases: &TextureAtlases,
@@ -409,7 +504,6 @@ fn collect_chunk_items(
     tile_x0: i32,
     tile_y0: i32,
     origin: Vec3,
-    camera_rotation: Quat,
     offsets: DecorOffsets,
     allow_labels: bool,
 ) {
@@ -431,14 +525,8 @@ fn collect_chunk_items(
             item_half_y,
         );
         if allow_labels && stack.count > 1 {
-            let label_anchor = item_anchor + offsets.item_offset
-                + Vec3::new(TILE_SIZE * 0.25, -TILE_SIZE * 0.25, 2.0);
-            decor.labels.push((
-                Transform::from_translation(label_anchor)
-                    .with_rotation(camera_rotation)
-                    .with_scale(Vec3::splat(ITEM_COUNT_SCALE)),
-                stack.count.to_string(),
-            ));
+            let label_anchor = item_anchor + offsets.item_offset  +  Vec3::new(TILE_SIZE * 0.25, -TILE_SIZE * 0.25, 2.0);
+            push_item_count_label(&mut decor.labels, label_anchor, stack.count, offsets);
         }
     }
 }

@@ -25,6 +25,7 @@ mod rendering;
 mod save;
 mod settlement;
 mod spatial;
+mod stations;
 mod time_scheduler;
 mod vegetation;
 mod world;

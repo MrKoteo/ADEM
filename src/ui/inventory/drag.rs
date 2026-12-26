@@ -7,11 +7,12 @@
 use bevy::input::mouse::MouseButton;
 use bevy::prelude::*;
 
-use crate::app::input::cursor_world_tile;
+use crate::app::input::cursor_world_position;
 use crate::app::state::{CommandQueueRes, GameMode, GameState, WindowFocusState};
 use crate::simulation::commands::Command;
 use crate::simulation::items::{Inventory, ItemKind, SlotArea, SlotRef};
-use crate::simulation::{ItemStack, TilePos};
+use crate::simulation::world::WorldPos;
+use crate::simulation::ItemStack;
 use crate::ui::icons::UiIcons;
 use crate::ui::cursor_over_node;
 
@@ -37,9 +38,9 @@ pub(crate) fn inventory_drag(
     mut state: ResMut<GameState>,
     mut inv: ResMut<InventoryUi>,
     mut craft: ResMut<CraftingUi>,
+    (station, icons): (Res<crate::ui::stations::StationUi>, Res<UiIcons>),
     mut craft_press: Local<Option<(usize, Vec2)>>,
     mut queue: ResMut<CommandQueueRes>,
-    icons: Res<UiIcons>,
     windows: Query<&Window>,
     cameras: Query<(&Camera, &Transform), With<Camera2d>>,
     slots: Query<(&InvSlot, &ComputedNode, &UiGlobalTransform)>,
@@ -60,11 +61,16 @@ pub(crate) fn inventory_drag(
         }
         return;
     }
-    // Окно инвентаря открыто — его слоты и хотбар; иначе перетаскивание
-    // доступно по видимому хотбару (в том числе при открытом творческом
-    // виджете: бросок стека на его панель удаляет предмет, как в Minecraft).
-    let hotbar_only = !inv.open && state.mode == GameMode::Player && state.active_menu.is_none();
-    if !inv.open && !hotbar_only {
+    // Окно инвентаря или станции с сеткой крафта открыто — его слоты и
+    // сетка; иначе перетаскивание доступно по видимому хотбару (в том числе
+    // при открытом творческом виджете: бросок стека на его панель удаляет
+    // предмет, как в Minecraft).
+    let window_open = inv.open || station.crafting_active();
+    let hotbar_only = !window_open
+        && !station.open
+        && state.mode == GameMode::Player
+        && state.active_menu.is_none();
+    if !window_open && !hotbar_only {
         // Режим сменился/открылось меню посреди перетаскивания — стек
         // возвращается в исходный слот, а не остаётся «в руке» навсегда.
         *craft_press = None;
@@ -93,8 +99,7 @@ pub(crate) fn inventory_drag(
     // если кнопку успели отпустить в том же кадре (быстрый клик между
     // кадрами), ниже сработает и завершение перетаскивания.
     if mouse.just_pressed(MouseButton::Left) && inv.drag.is_none() {
-        let cell = inv
-            .open
+        let cell = window_open
             .then(|| hovered_craft_cell(window, &craft_slots, cursor))
             .flatten();
         if let Some(index) = cell {
@@ -168,11 +173,12 @@ pub(crate) fn inventory_drag(
             finish_drag(&mut commands, &mut inv, &mut craft, &mut state, Some(t));
         } else if over_creative {
             delete_drag(&mut commands, &mut inv);
-        } else if inv.open
+        } else if window_open
             && !over_panel
-            && let Some(tile) = cursor_world_tile(window, &cameras, state.world.as_ref())
+            && let Some(target) =
+                state.world.as_ref().and_then(|world| cursor_world_position(window, &cameras, world))
         {
-            throw_drag(&mut commands, &mut inv, &mut state, &mut queue, tile);
+            throw_drag(&mut commands, &mut inv, &mut state, &mut queue, target);
         } else {
             finish_drag(&mut commands, &mut inv, &mut craft, &mut state, None);
         }
@@ -188,17 +194,17 @@ fn delete_drag(commands: &mut Commands, inv: &mut InventoryUi) {
     commands.entity(drag.ghost).despawn();
 }
 
-/// Бросает перетащенный стек в мир в сторону курсора. Из слота инвентаря
-/// стек возвращается на место, а команда `PlayerThrowStack` списывает его
-/// оттуда и бросает (симуляция сама считает дальность и задержку подбора);
-/// бросать так можно только предмет из misc. Стек из сетки крафта уже снят
-/// с клетки, поэтому бросается командой `PlayerDropStack` напрямую.
+/// Бросает перетащенный стек к точке курсора. Из слота инвентаря стек
+/// возвращается на место, а команда `PlayerThrowStack` списывает его оттуда
+/// и бросает (симуляция сама считает дальность и задержку подбора); бросать
+/// так можно только предмет из misc. Стек из сетки крафта уже снят с клетки,
+/// поэтому бросается командой `PlayerThrowLooseStack` напрямую.
 fn throw_drag(
     commands: &mut Commands,
     inv: &mut InventoryUi,
     state: &mut GameState,
     queue: &mut CommandQueueRes,
-    target: TilePos,
+    target: WorldPos,
 ) {
     let Some(drag) = inv.drag.take() else {
         return;
@@ -218,8 +224,8 @@ fn throw_drag(
             }
         }
         DragSource::Craft(_) => {
-            queue.0.push(Command::PlayerDropStack {
-                pos: target,
+            queue.0.push(Command::PlayerThrowLooseStack {
+                target,
                 stack: drag.stack,
             });
         }

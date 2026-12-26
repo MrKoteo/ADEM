@@ -10,6 +10,7 @@ use crate::simulation::commands::Command;
 use crate::simulation::items::ItemStack;
 use crate::simulation::objects::{BuildingKind, ObjectKind};
 use crate::simulation::TilePos;
+use crate::ui::inventory::InventoryPanel;
 use crate::ui::stations::shared::{spawn_player_misc, StationPanel, StationRoot};
 use crate::ui::style;
 use crate::ui::UiFont;
@@ -46,7 +47,9 @@ pub fn toggle_station(
 }
 
 /// Сносит окно станции, когда флаг открытости снят, и возвращает
-/// содержимое временной сетки крафта/инструментов в инвентарь.
+/// инструменты кузнечного стола в инвентарь (сетка крафта возвращается
+/// общей логикой инвентаря). Состояние изымается до возврата, поэтому
+/// повторного возмещения на следующем кадре не возникает.
 pub(crate) fn close_station_window(
     mut commands: Commands,
     mut station: ResMut<StationUi>,
@@ -62,45 +65,30 @@ pub(crate) fn close_station_window(
             commands.entity(e).try_despawn();
         }
     }
-    // Сетка/инструменты не заполнены — обычный случай, выходим сразу.
-    if station.grid.iter().all(|c| c.is_none()) && station.tools.iter().all(|c| c.is_none()) {
+    station.selected = None;
+    let tools = std::mem::take(&mut station.tools);
+    if tools.iter().all(|c| c.is_none()) {
         return;
     }
-    // Центр сброса невлезшего — тайл существа (как в reset_crafting_on_close).
+    // Центр сброса невлезшего — тайл существа.
     let Some(actor) = state.controlled else {
-        station.grid = Default::default();
-        station.tools = Default::default();
         return;
     };
-    let center = state
-        .world
-        .as_ref()
-        .map(|world| {
-            let size = world.size.tiles() as i32;
-            let pos = world
-                .entities
-                .get(actor)
-                .map(|e| e.pos)
-                .unwrap_or_default();
-            TilePos {
-                x: (pos.x.floor() as i32).clamp(0, size - 1),
-                y: (pos.y.floor() as i32).clamp(0, size - 1),
-            }
-        });
+    let center = state.world.as_ref().and_then(|world| {
+        let size = world.size.tiles() as i32;
+        let pos = world.entities.get(actor)?.pos;
+        Some(TilePos {
+            x: (pos.x.floor() as i32).clamp(0, size - 1),
+            y: (pos.y.floor() as i32).clamp(0, size - 1),
+        })
+    });
     let Some(center) = center else {
         return;
     };
     let Some(p) = state.controlled_mind_mut() else {
-        station.grid = Default::default();
-        station.tools = Default::default();
         return;
     };
-    let mut cells: Vec<Option<ItemStack>> =
-        station.grid.iter().chain(station.tools.iter()).copied().collect();
-    for cell in cells.iter_mut() {
-        let Some(stack) = *cell else {
-            continue;
-        };
+    for stack in tools.into_iter().flatten() {
         let left = p.inventory.add_stack(stack);
         if left > 0 {
             queue.0.push(Command::PlayerDropStack {
@@ -108,7 +96,6 @@ pub(crate) fn close_station_window(
                 stack: ItemStack { count: left, ..stack },
             });
         }
-        *cell = None;
     }
 }
 
@@ -152,6 +139,7 @@ fn spawn_station_window(
                     BorderColor::from(style::BORDER),
                     crate::ui::BlocksWorldInput,
                     StationPanel,
+                    InventoryPanel,
                 ))
                 .with_children(|panel| {
                     panel.spawn((

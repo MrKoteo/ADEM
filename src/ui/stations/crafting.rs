@@ -10,18 +10,21 @@ use bevy::ui_widgets::{Activate, Button};
 use crate::app::localization::Localization;
 use crate::app::state::{CommandQueueRes, GameState};
 use crate::simulation::commands::Command;
-use crate::simulation::crafts::CrafterKind;
-use crate::simulation::items::{ItemKind, SlotArea, SlotRef, ItemStack};
+use crate::simulation::crafts::{CrafterKind, GRID_SLOTS};
+use crate::simulation::items::{ItemKind, ItemStack};
 use crate::simulation::objects::{BuildingKind, ObjectKind};
+use crate::simulation::KnowledgeSet;
 use crate::ui::bottom_panel::FitIcon;
-use crate::ui::inventory::{ICON_BOX, SLOT_GAP, SLOT_SIZE};
+use crate::ui::icons::UiIcons;
+use crate::ui::inventory::{craft_result_click, CraftingUi, ICON_BOX, SLOT_GAP, SLOT_SIZE};
 use crate::ui::stations::shared::{
-    spawn_addressed_slot, StationCraftSlot, StationResultSlot, StationSlotCount, StationToolSlot,
+    paint_slot, spawn_addressed_slot, spawn_craft_slot, StationResultSlot, StationSlotCount,
+    StationToolSlot,
 };
 use crate::ui::style;
 use crate::ui::{CraftBookRes, UiFont};
 
-use super::{StationAddress, StationUi};
+use super::StationUi;
 
 /// Группы рецептов станции (верстак наследует ручные, кузнечный — свои).
 pub fn station_categories(kind: ObjectKind) -> &'static [CrafterKind] {
@@ -118,7 +121,7 @@ pub(crate) fn spawn_station_crafting(
                                 for _ in 0..3 {
                                     let i = idx;
                                     idx += 1;
-                                    spawn_addressed_slot::<StationCraftSlot>(r, i, font);
+                                    spawn_craft_slot(r, i, font);
                                 }
                             });
                         }
@@ -167,106 +170,92 @@ fn spawn_station_result(row: &mut ChildSpawnerCommands, font: &UiFont) {
     });
 }
 
-/// Активация клетки сетки крафта станции: ЛКМ кладёт один предмет из
-/// выбранного misc-слота, ПКМ забирает один, Shift+ЛКМ возвращает весь.
-pub(crate) fn on_station_craft_slot_activated(
-    activate: On<Activate>,
-    mouse: Res<ButtonInput<MouseButton>>,
-    keys: Res<ButtonInput<KeyCode>>,
-    mut station: ResMut<StationUi>,
-    mut state: ResMut<GameState>,
-    slots: Query<(&StationCraftSlot, &crate::ui::stations::shared::SlotIndex)>,
+/// Кэш результата станции: рецепт пересчитывается только при смене
+/// сетки, инструментов, вида станции или набора знаний.
+#[derive(Default)]
+pub(crate) struct StationResultCache {
+    key: Option<(
+        ObjectKind,
+        [Option<ItemStack>; GRID_SLOTS],
+        [Option<ItemKind>; 4],
+        Option<KnowledgeSet>,
+    )>,
+    result: Option<ItemStack>,
+    locked: bool,
+}
+
+/// Показывает в слоте результата станции предмет по текущей сетке и
+/// инструментам (синий — доступен, красный — не изучен).
+pub(crate) fn refresh_station_result(
+    mut commands: Commands,
+    station: Res<StationUi>,
+    craft: Res<CraftingUi>,
+    state: Res<GameState>,
+    book: Res<CraftBookRes>,
+    icons: Res<UiIcons>,
+    mut cache: Local<StationResultCache>,
+    mut results: Query<(&mut BorderColor, &Children), With<StationResultSlot>>,
+    mut images: Query<&mut ImageNode>,
+    mut texts: Query<&mut Text>,
 ) {
-    let Ok((_, index)) = slots.get(activate.entity) else {
+    if !station.crafting_active() {
+        return;
+    }
+    let Some(kind) = station.kind else {
         return;
     };
-    let target = index.0;
-    if mouse.just_released(MouseButton::Middle) {
-        return;
+    let known = state.controlled_mind().map(|mind| mind.knowledge);
+    let tools = [
+        station.tools[0].map(|stack| stack.kind),
+        station.tools[1].map(|stack| stack.kind),
+        station.tools[2].map(|stack| stack.kind),
+        station.tools[3].map(|stack| stack.kind),
+    ];
+    let key = (kind, craft.slots, tools, known);
+    if cache.key != Some(key) {
+        cache.key = Some(key);
+        let held_tools: Vec<ItemKind> = tools.into_iter().flatten().collect();
+        let recipe = book
+            .0
+            .matching_recipe_for(station_categories(kind), &craft.slots, &held_tools);
+        cache.result = recipe.map(|recipe| recipe.result);
+        cache.locked = recipe.is_some_and(|recipe| {
+            let Some(known) = known else {
+                return true;
+            };
+            let Some(world) = state.world.as_ref() else {
+                return true;
+            };
+            !recipe.knowledge_satisfied(&known, &world.knowledge)
+        });
     }
-    let Some(p) = state.controlled_mind_mut() else {
-        return;
-    };
-
-    // ПКМ: забрать один предмет обратно в инвентарь.
-    if mouse.just_released(MouseButton::Right) {
-        if let Some(stack) = station.grid[target]
-            && p.inventory.can_fit_stack(ItemStack { count: 1, ..stack })
-        {
-            p.inventory.add_stack(ItemStack { count: 1, ..stack });
-            take_from_station_cell(&mut station.grid, target, 1);
-        }
-        return;
-    }
-    // Shift+ЛКМ: вернуть весь слот.
-    if keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
-        if let Some(stack) = station.grid[target] {
-            let left = p.inventory.add_stack(stack);
-            take_from_station_cell(&mut station.grid, target, stack.count - left);
-        }
-        return;
-    }
-    // ЛКМ: перенос по одному из выбранного misc-слота (как в окне инвентаря).
-    if let Some(StationAddress::Player(src)) = station.selected {
-        let src_ref = SlotRef { area: SlotArea::Misc, index: src };
-        let Some(stack) = p.inventory.get(src_ref) else {
-            station.selected = None;
-            return;
-        };
-        let kind = stack.kind;
-        let can_place = match station.grid[target] {
-            None => true,
-            Some(existing) => {
-                existing.kind == kind
-                    && existing.tag == stack.tag
-                    && existing.count < kind.max_stack()
-            }
-        };
-        if !can_place {
-            return;
-        }
-        let mut emptied = false;
-        if let Some(cell) = p.inventory.items.get_mut(src) && let Some(s) = cell {
-            s.count -= 1;
-            emptied = s.count == 0;
-            if emptied {
-                *cell = None;
-            }
-        }
-        match &mut station.grid[target] {
-            Some(existing) => existing.count += 1,
-            None => station.grid[target] = Some(ItemStack { count: 1, ..stack }),
-        }
-        if emptied {
-            station.selected = None;
-        }
-        return;
-    }
-    // Выбор источника в сетке.
-    if station.grid[target].is_some() {
-        station.selected = Some(StationAddress::Grid(target));
-    }
-}
-
-/// Списывает `count` предметов из клетки сетки станции.
-fn take_from_station_cell(cells: &mut [Option<ItemStack>], index: usize, count: u32) {
-    if let Some(cell) = cells.get_mut(index)
-        && let Some(stack) = cell
-    {
-        stack.count = stack.count.saturating_sub(count);
-        if stack.count == 0 {
-            *cell = None;
+    let result = cache.result;
+    let locked = cache.locked;
+    for (mut border, children) in &mut results {
+        paint_slot(
+            &mut commands,
+            &mut border,
+            children,
+            &mut images,
+            &mut texts,
+            &icons,
+            result,
+            result.is_some(),
+        );
+        if result.is_some() && locked {
+            *border = BorderColor::all(style::RED);
         }
     }
 }
 
-/// Клик по слоту результата верстака/кузнечного стола: один крафт,
-/// Shift+ЛКМ — максимум с добором ингредиентов из инвентаря.
+/// Клик по слоту результата верстака/кузнечного стола: общие с инвентарём
+/// правила — ЛКМ один крафт, Shift+ЛКМ максимум, Shift+ПКМ половина.
 pub(crate) fn on_station_result_activated(
     activate: On<Activate>,
     mouse: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
-    mut station: ResMut<StationUi>,
+    station: Res<StationUi>,
+    mut craft: ResMut<CraftingUi>,
     book: Res<CraftBookRes>,
     mut state: ResMut<GameState>,
     mut queue: ResMut<CommandQueueRes>,
@@ -275,7 +264,9 @@ pub(crate) fn on_station_result_activated(
     if !results.contains(activate.entity) {
         return;
     }
-    if !mouse.just_released(MouseButton::Left) {
+    let left_click = mouse.just_released(MouseButton::Left);
+    let right_click = mouse.just_released(MouseButton::Right);
+    if !left_click && !right_click {
         return;
     }
     let Some(kind) = station.kind else {
@@ -291,7 +282,7 @@ pub(crate) fn on_station_result_activated(
     let held_tools: Vec<ItemKind> = station.tools.iter().flatten().map(|s| s.kind).collect();
     let Some(recipe) = book
         .0
-        .matching_recipe_for(station_categories(kind), &station.grid, &held_tools)
+        .matching_recipe_for(station_categories(kind), &craft.slots, &held_tools)
         .cloned()
     else {
         return;
@@ -302,21 +293,19 @@ pub(crate) fn on_station_result_activated(
     let Some(p) = state.controlled_mind_mut() else {
         return;
     };
-    if keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
-        let max = recipe.max_crafts(&station.grid, &p.inventory);
-        let mut crafted = 0_u32;
-        for _ in 0..max {
-            if !recipe.try_craft_one(&mut station.grid, &mut p.inventory) {
-                break;
-            }
-            crafted += 1;
-        }
-        if crafted > 0 {
-            queue.0.push(Command::PlayerCraft { count: crafted });
-        }
-        return;
+    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    let crafted = craft_result_click(
+        &recipe,
+        &mut craft.slots,
+        &mut p.inventory,
+        left_click,
+        right_click,
+        shift,
+    );
+    if crafted > 0 {
+        queue.0.push(Command::PlayerCraft { count: crafted });
     }
-    if recipe.try_craft_one(&mut station.grid, &mut p.inventory) {
-        queue.0.push(Command::PlayerCraft { count: 1 });
+    if shift || left_click {
+        craft.selected = None;
     }
 }

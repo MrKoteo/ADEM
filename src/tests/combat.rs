@@ -89,13 +89,16 @@ fn wolf_bite_kills_and_drops_inventory() {
 
     assert!(wolf_bite(&mut world, wolf, TilePos { x: 10, y: 10 }, 100));
     assert!(world.entities.get(victim).is_none(), "жертва погибла");
+    let drop = world
+        .item_entities
+        .items
+        .iter()
+        .find(|drop| drop.stack.kind == ItemKind::Apple)
+        .expect("инвентарь жертвы выпал на землю");
     assert!(
-        world
-            .item_entities
-            .items
-            .iter()
-            .any(|drop| drop.stack.kind == ItemKind::Apple),
-        "инвентарь жертвы выпал на землю"
+        drop.pos.dist(WorldPos { x: 10.8, y: 10.0 })
+            <= crate::simulation::item_entity::SCATTER_TILES + 1e-3,
+        "дроп разбросан вокруг места смерти"
     );
 }
 

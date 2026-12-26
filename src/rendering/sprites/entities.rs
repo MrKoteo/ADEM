@@ -47,6 +47,7 @@ pub(crate) struct EntitySprites {
 struct ItemSpriteState {
     entity: Entity,
     last_pos: [f32; 2],
+    last_height: f32,
     seen: bool,
 }
 
@@ -78,7 +79,8 @@ pub(crate) const RABBIT_SPRITE_PX: f32 = TILE_SIZE * 2.0;
 /// до тайла; объекты масштабируются отдельно — см. `object_sprite_size`).
 const PLAYER_SPRITE_PX: f32 = TILE_SIZE;
 
-/// Кегль счётчика лежащих предметов и его масштаб. Растр крупный (40 px × 0.1).
+/// Условная высота счётчика лежащих предметов: логический кегль 40 ×
+/// масштаб 0.1 даёт высоту цифр в мировых пикселях.
 pub(super) const ITEM_COUNT_FONT_SIZE: f32 = 40.0;
 pub(super) const ITEM_COUNT_SCALE: f32 = 0.1;
 
@@ -155,17 +157,21 @@ pub(crate) fn update_item_entity_sprites(
             return;
         }
         let pos_xy = [entity.pos.x, entity.pos.y];
+        let terrain_height = item_world.z;
         if let Some(sprite) = sprites.map.get_mut(&entity.id) {
             sprite.seen = true;
             // Лежащий предмет не двигается; летящий — обновляем позицию
             // спрайта (интерполяция не нужна: шаг тика и так плавный).
-            if (sprite.last_pos[0] - pos_xy[0]).abs() > 1e-4
-                || (sprite.last_pos[1] - pos_xy[1]).abs() > 1e-4
-            {
+            // Изменение высоты тайла тоже поднимает/опускает спрайт.
+            let moved = (sprite.last_pos[0] - pos_xy[0]).abs() > 1e-4
+                || (sprite.last_pos[1] - pos_xy[1]).abs() > 1e-4;
+            let height_changed = (sprite.last_height - terrain_height).abs() > 1e-4;
+            if moved || height_changed {
                 if let Ok(mut transform) = sprite_transforms.get_mut(sprite.entity) {
                     transform.translation = item_world + camera_up * height;
                 }
                 sprite.last_pos = pos_xy;
+                sprite.last_height = terrain_height;
             }
             return;
         }
@@ -184,6 +190,7 @@ pub(crate) fn update_item_entity_sprites(
             ItemSpriteState {
                 entity: bevy_entity,
                 last_pos: pos_xy,
+                last_height: terrain_height,
                 seen: true,
             },
         );

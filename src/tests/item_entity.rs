@@ -4,7 +4,7 @@
 //! (`World::tick_item_entities`): подбирает ближайший человек в радиусе.
 
 use crate::simulation::entities::EntityKind;
-use crate::simulation::item_entity::{ItemEntities, PICKUP_DELAY_TICKS};
+use crate::simulation::item_entity::{ItemEntities, PICKUP_DELAY_TICKS, SCATTER_TILES};
 use crate::simulation::items::{ItemStack, MAX_STACK, MISC_SLOTS};
 use crate::simulation::world::{World, WorldPos, WorldSize};
 
@@ -39,7 +39,7 @@ fn drop_scatters_within_radius_and_assigns_ids() {
     assert!(id > 0);
     let entity = items.get(id).unwrap();
     // Разброс не дальше SCATTER_TILES от точки дропа.
-    assert!(entity.pos.dist(pos) <= 0.31);
+    assert!(entity.pos.dist(pos) <= SCATTER_TILES + 1e-3);
     // Подбор разрешён не сразу.
     assert_eq!(entity.pickup_after_tick, 100 + PICKUP_DELAY_TICKS);
 }

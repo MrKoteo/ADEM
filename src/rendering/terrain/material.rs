@@ -62,8 +62,12 @@ pub(crate) fn ensure_ground_material(
     mut render: ResMut<TerrainRender>,
     atlases: Option<Res<TextureAtlases>>,
     mut materials: ResMut<Assets<TerrainMaterial>>,
+    mut standard_materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
+    mut sprite_assets: ResMut<crate::rendering::sprites::WorldSpriteAssets>,
 ) {
+    // Атлас и материал счётчиков предметов нужны до первой сборки декора.
+    sprite_assets.ensure_item_count_material(&mut images, &mut standard_materials);
     if render.material.is_some() {
         return;
     }

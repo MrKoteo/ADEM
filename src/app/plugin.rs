@@ -285,6 +285,9 @@ fn tick_world(
         dirty.decor(pos.unpack());
     }
     let controlled_lost = manual_actor.is_some_and(|actor| world.entities.get(actor).is_none());
+    // Возвращаем dirty-тайлы в состояние до мутаций `state`: рендер
+    // изымает их из `GameState` в следующей системе кадра.
+    state.dirty_tiles = dirty;
     if controlled_lost {
         state.set_controlled(None);
     }

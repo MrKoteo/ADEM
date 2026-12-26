@@ -4,7 +4,7 @@
 use bevy::prelude::*;
 use bevy::ui_widgets::Activate;
 
-use crate::app::state::{GameMode, GameState, WindowFocusState};
+use crate::app::state::{EditorSelection, GameMode, GameState, WindowFocusState};
 use crate::ui::UiFont;
 use crate::ui::window::{WINDOW_Z_BASE, WindowCloseButton, viewport_size};
 
@@ -55,6 +55,7 @@ pub(crate) fn sync_inspector_windows(
     state: Res<GameState>,
     focus: Res<WindowFocusState>,
     mut inspector: ResMut<InspectorUi>,
+    mut selection: ResMut<EditorSelection>,
     font: Res<UiFont>,
     localization: Res<crate::app::localization::Localization>,
     windows: Query<&Window>,
@@ -125,6 +126,10 @@ pub(crate) fn sync_inspector_windows(
             );
             inspector.entries[index].root = Some(root);
         }
+    }
+
+    if let Some(id) = selection.selected && !inspector.contains(id) {
+        selection.selected = None;
     }
 
     for entity in inspector.retired.drain(..) {

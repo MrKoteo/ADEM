@@ -8,11 +8,13 @@ use bevy::ui_widgets::Button;
 use crate::app::localization::Localization;
 use crate::app::state::GameState;
 use crate::simulation::containers::{container_at, SLOT_AREA_PLAYER_MISC};
-use crate::simulation::items::{self, ItemStack};
+use crate::simulation::items::{self, ItemStack, SlotArea, SlotRef};
 use crate::simulation::ItemKind;
 use crate::ui::bottom_panel::{FitDone, FitIcon};
 use crate::ui::icons::UiIcons;
-use crate::ui::inventory::{ICON_BOX, SLOT_GAP, SLOT_SIZE};
+use crate::ui::inventory::{
+    CraftSlot, InventoryUi, InvSlot, ICON_BOX, SLOT_GAP, SLOT_SIZE,
+};
 use crate::ui::style;
 use crate::ui::{cursor_over_node, UiFont};
 
@@ -32,10 +34,6 @@ pub(crate) struct StationSlot {
 /// а не напрямую (мир мутрует только `apply_all`).
 #[derive(Component, Default)]
 pub(crate) struct StationPlayerSlot;
-
-/// Клетка сетки крафта станции (верстак/кузнечный стол).
-#[derive(Component, Default)]
-pub(crate) struct StationCraftSlot;
 
 /// Слот инструмента кузнечного стола.
 #[derive(Component, Default)]
@@ -108,8 +106,53 @@ pub(crate) fn spawn_addressed_slot<M: Component + Default>(
 #[derive(Component, Default)]
 pub(crate) struct SlotIndex(pub(crate) usize);
 
-/// Ряд misc-слотов игрока (хотбар в окне станции). Перенос — командой
-/// симуляции, поэтому слоты носят `StationPlayerSlot`, а не `InvSlot`.
+/// Клетка сетки крафта станции: общий `CraftSlot` инвентаря, чтобы
+/// клики, перетаскивание и заполнение шли одной логикой.
+pub(crate) fn spawn_craft_slot(
+    row: &mut ChildSpawnerCommands,
+    index: usize,
+    font: &UiFont,
+) {
+    row.spawn((
+        Button,
+        Node {
+            width: Val::Px(SLOT_SIZE),
+            height: Val::Px(SLOT_SIZE),
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            border: UiRect::all(Val::Px(1.0)),
+            ..default()
+        },
+        BackgroundColor(style::SURFACE),
+        BorderColor::all(style::BORDER),
+        Hovered::default(),
+        CraftSlot { index },
+    ))
+    .with_children(|slot| {
+        slot.spawn((ImageNode::default(), Node::default()))
+            .insert(FitIcon { box_px: ICON_BOX });
+        slot.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                right: Val::Px(3.0),
+                bottom: Val::Px(2.0),
+                ..default()
+            },
+            Text::new(String::new()),
+            TextFont {
+                font: font.0.clone().into(),
+                font_size: 12.0.into(),
+                ..default()
+            },
+            TextColor(style::TEXT),
+            StationSlotCount,
+        ));
+    });
+}
+
+/// Ряд misc-слотов игрока (хотбар в окне станции). Несёт общий `InvSlot`
+/// инвентаря: для станций с сеткой крафта выбор и перетаскивание идут
+/// общими правилами инвентаря, для контейнерных — переносом командами.
 pub(crate) fn spawn_player_misc(
     panel: &mut ChildSpawnerCommands,
     font: &UiFont,
@@ -139,10 +182,60 @@ pub(crate) fn spawn_player_misc(
                 })
                 .with_children(|row| {
                     for index in 0..items::MISC_SLOTS {
-                        spawn_addressed_slot::<StationPlayerSlot>(row, index, font);
+                        spawn_station_player_slot(row, index, font);
                     }
                 });
         });
+}
+
+/// Слот misc игрока в окне станции: визуально и по компонентам совпадает
+/// со слотом инвентаря, плюс маркер `StationPlayerSlot` для обновления окна
+/// станции и подсказок.
+fn spawn_station_player_slot(
+    row: &mut ChildSpawnerCommands,
+    index: usize,
+    font: &UiFont,
+) {
+    row.spawn((
+        Button,
+        Node {
+            width: Val::Px(SLOT_SIZE),
+            height: Val::Px(SLOT_SIZE),
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            border: UiRect::all(Val::Px(1.0)),
+            ..default()
+        },
+        BackgroundColor(style::SURFACE),
+        BorderColor::all(style::BORDER),
+        Hovered::default(),
+        StationPlayerSlot,
+        SlotIndex(index),
+        InvSlot {
+            area: SlotArea::Misc,
+            index,
+        },
+    ))
+    .with_children(|slot| {
+        slot.spawn((ImageNode::default(), Node::default()))
+            .insert(FitIcon { box_px: ICON_BOX });
+        slot.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                right: Val::Px(3.0),
+                bottom: Val::Px(2.0),
+                ..default()
+            },
+            Text::new(String::new()),
+            TextFont {
+                font: font.0.clone().into(),
+                font_size: 12.0.into(),
+                ..default()
+            },
+            TextColor(style::TEXT),
+            StationSlotCount,
+        ));
+    });
 }
 
 /// Стек по адресу (контейнер — из мира, инвентарь захваченного существа
@@ -165,8 +258,6 @@ pub(crate) fn stack_at(
             .get(i)
             .copied()
             .flatten(),
-        StationAddress::Grid(i) => station.grid.get(i).copied().flatten(),
-        StationAddress::Tool(i) => station.tools.get(i).copied().flatten(),
     }
 }
 
@@ -187,8 +278,6 @@ pub(crate) fn encode_address(address: StationAddress) -> (u8, u8) {
     match address {
         StationAddress::Container(i) => (i as u8, 0),
         StationAddress::Player(i) => (SLOT_AREA_PLAYER_MISC, i as u8),
-        // Сетка и инструменты — UI-локальные, в команду не попадают.
-        StationAddress::Grid(i) | StationAddress::Tool(i) => (i as u8, 0),
     }
 }
 
@@ -224,23 +313,16 @@ pub(crate) fn refresh_station_slots(
     mut commands: Commands,
     station: Res<StationUi>,
     state: Res<GameState>,
+    inv: Res<InventoryUi>,
     icons: Res<UiIcons>,
     mut container_slots: Query<(&StationSlot, &mut BorderColor, &Children)>,
     mut player_slots: Query<
         (&StationPlayerSlot, &SlotIndex, &mut BorderColor, &Children),
         Without<StationSlot>,
     >,
-    mut craft_slots: Query<
-        (&StationCraftSlot, &SlotIndex, &mut BorderColor, &Children),
-        (Without<StationSlot>, Without<StationPlayerSlot>),
-    >,
     mut tool_slots: Query<
         (&StationToolSlot, &SlotIndex, &mut BorderColor, &Children),
-        (
-            Without<StationSlot>,
-            Without<StationPlayerSlot>,
-            Without<StationCraftSlot>,
-        ),
+        (Without<StationSlot>, Without<StationPlayerSlot>),
     >,
     mut images: Query<&mut ImageNode>,
     mut texts: Query<&mut Text>,
@@ -254,6 +336,7 @@ pub(crate) fn refresh_station_slots(
         container.get(index)
     };
     let selected_of = |address: StationAddress| station.selected == Some(address);
+    let crafting = station.crafting_active();
 
     for (slot, mut border, children) in &mut container_slots {
         paint_slot(
@@ -271,6 +354,15 @@ pub(crate) fn refresh_station_slots(
         let stack = state
             .controlled_mind()
             .and_then(|m| m.inventory.items.get(index.0).copied().flatten());
+        let selected = if crafting {
+            inv.selected
+                == Some(SlotRef {
+                    area: SlotArea::Misc,
+                    index: index.0,
+                })
+        } else {
+            selected_of(StationAddress::Player(index.0))
+        };
         paint_slot(
             &mut commands,
             &mut border,
@@ -279,19 +371,7 @@ pub(crate) fn refresh_station_slots(
             &mut texts,
             &icons,
             stack,
-            selected_of(StationAddress::Player(index.0)),
-        );
-    }
-    for (_slot, index, mut border, children) in &mut craft_slots {
-        paint_slot(
-            &mut commands,
-            &mut border,
-            children,
-            &mut images,
-            &mut texts,
-            &icons,
-            station.grid.get(index.0).copied().flatten(),
-            selected_of(StationAddress::Grid(index.0)),
+            selected,
         );
     }
     for (_slot, index, mut border, children) in &mut tool_slots {
@@ -303,7 +383,7 @@ pub(crate) fn refresh_station_slots(
             &mut texts,
             &icons,
             station.tools.get(index.0).copied().flatten(),
-            selected_of(StationAddress::Tool(index.0)),
+            false,
         );
     }
 }

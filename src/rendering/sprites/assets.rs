@@ -18,6 +18,8 @@ pub(crate) struct WorldSpriteAssets {
     pub(crate) outlines: HashMap<AtlasTexture, OutlineAsset>,
     /// Кэш материалов голограммы: (атлас, зелёная/красная сторона).
     pub(crate) hologram_materials: [[Option<Handle<StandardMaterial>>; 2]; AtlasKind::COUNT],
+    /// Материал пиксельных цифр для счётчиков предметов на земле.
+    item_count_material: Option<Handle<StandardMaterial>>,
     /// Смещения декора в плоскости земли для последнего поворота камеры.
     /// Поворот обычно фиксирован, поэтому кэш хранит ровно одну запись.
     ground_offsets: Option<(Quat, DecorOffsets)>,
@@ -135,6 +137,29 @@ impl WorldSpriteAssets {
     /// Тайлы, у которых тряска изменилась в этом кадре.
     pub(crate) fn shaken_tiles(&self) -> &[TilePos] {
         &self.tree_shake_dirty
+    }
+
+    /// Создаёт (один раз) атлас и материал пиксельных цифр счётчиков.
+    pub(crate) fn ensure_item_count_material(
+        &mut self,
+        images: &mut Assets<Image>,
+        materials: &mut Assets<StandardMaterial>,
+    ) {
+        if self.item_count_material.is_some() {
+            return;
+        }
+        let atlas = images.add(super::decor::item_count_atlas_image());
+        self.item_count_material = Some(materials.add(StandardMaterial {
+            base_color_texture: Some(atlas),
+            alpha_mode: AlphaMode::Mask(0.5),
+            unlit: true,
+            cull_mode: None,
+            ..default()
+        }));
+    }
+    /// Материал счётчиков предметов, если он уже создан.
+    pub(crate) fn item_count_material(&self) -> Option<Handle<StandardMaterial>> {
+        self.item_count_material.clone()
     }
 }
 

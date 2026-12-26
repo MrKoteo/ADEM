@@ -33,7 +33,7 @@ pub const THROW_FLY_TICKS_PER_TILE: f32 = 8.0;
 pub const THROW_FLY_MIN_TICKS: u64 = 6;
 pub const THROW_FLY_MAX_TICKS: u64 = 60;
 /// Разброс позиции при дропе, тайлов (в каждую сторону).
-pub const SCATTER_TILES: f32 = 0.3;
+pub const SCATTER_TILES: f32 = 0.5;
 /// Радиус поедания мяса волком (как автоподбор — «наступил и съел»), тайлов.
 pub const WOLF_EAT_RADIUS: f32 = 0.75;
 /// Волк ест, пока сытость не близка к максимуму: упитанный хищник

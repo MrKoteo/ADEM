@@ -8,10 +8,12 @@ use bevy::ui_widgets::Activate;
 
 use crate::app::state::{CommandQueueRes, GameState};
 use crate::simulation::commands::Command;
-use crate::simulation::items::SlotRef;
+use crate::simulation::crafts::{CraftRecipe, GRID_SLOTS};
+use crate::simulation::items::{Inventory, SlotRef};
 use crate::simulation::ItemStack;
 use crate::simulation::TilePos;
 use crate::ui::cursor_over_node;
+use crate::ui::stations::StationUi;
 
 use super::{
     CraftBookRes, CraftResultSlot, CraftSlot, CraftingUi, DragSource, InventoryUi, InvSlot,
@@ -37,6 +39,7 @@ pub(crate) fn on_slot_activated(
     activate: On<Activate>,
     mouse: Res<ButtonInput<MouseButton>>,
     mut inv: ResMut<InventoryUi>,
+    station: Res<StationUi>,
     state: Res<GameState>,
     slots: Query<&InvSlot>,
 ) {
@@ -46,8 +49,8 @@ pub(crate) fn on_slot_activated(
         return;
     }
     // Слоты хотбара — тоже `InvSlot`, но выбор источника для крафта
-    // осмыслен только при открытом окне.
-    if !inv.open {
+    // осмыслен только при открытом окне инвентаря или станции с сеткой.
+    if !inv.open && !station.crafting_active() {
         return;
     }
     let Ok(clicked) = slots.get(activate.entity) else {
@@ -317,6 +320,7 @@ pub(crate) fn craft_grid_hold_fill(
     mut craft: ResMut<CraftingUi>,
     mut hold: ResMut<CraftHoldFill>,
     mut state: ResMut<GameState>,
+    station: Res<StationUi>,
     slots: Query<(&CraftSlot, &ComputedNode, &UiGlobalTransform)>,
 ) {
     // Кнопка отпущена: следующее нажатие начинается с чистого листа.
@@ -326,7 +330,7 @@ pub(crate) fn craft_grid_hold_fill(
     if !mouse.pressed(MouseButton::Right) {
         hold.last_rmb = None;
     }
-    if !inv.open || inv.drag.is_some() {
+    if !(inv.open || station.crafting_active()) || inv.drag.is_some() {
         return;
     }
     // Shift+ЛКМ по клетке — вернуть слот целиком (наблюдатель активации);
@@ -384,6 +388,39 @@ fn hovered_craft_slot(
 /// Shift+ЛКМ — скрафтить максимум доступного (с добором ингредиентов из
 /// инвентаря), Shift+ПКМ — половину максимума с округлением вниз (но не
 /// меньше одного крафта, если хоть один возможен).
+/// Общее правило клика по слоту результата сетки крафта: обычный ЛКМ —
+/// один крафт, Shift+ЛКМ — максимум, Shift+ПКМ — половина максимума
+/// (минимум один, если крафт возможен), ПКМ без Shift — ничего.
+pub(crate) fn craft_result_click(
+    recipe: &CraftRecipe,
+    grid: &mut [Option<ItemStack>; GRID_SLOTS],
+    inventory: &mut Inventory,
+    left_click: bool,
+    right_click: bool,
+    shift: bool,
+) -> u32 {
+    if shift {
+        let max = recipe.max_crafts(grid, inventory);
+        let crafts = if right_click {
+            if max > 0 { (max / 2).max(1) } else { 0 }
+        } else {
+            max
+        };
+        let mut crafted = 0_u32;
+        for _ in 0..crafts {
+            if !recipe.try_craft_one(grid, inventory) {
+                break;
+            }
+            crafted += 1;
+        }
+        return crafted;
+    }
+    if left_click && recipe.try_craft_one(grid, inventory) {
+        return 1;
+    }
+    0
+}
+
 pub(crate) fn on_result_activated(
     activate: On<Activate>,
     results: Query<(), With<CraftResultSlot>>,
@@ -421,37 +458,20 @@ pub(crate) fn on_result_activated(
         return;
     };
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-    if shift {
-        let max = recipe.max_crafts(&craft.slots, &p.inventory);
-        // SHIFT+ПКМ — половина максимума; при max = 1 всё равно один крафт,
-        // иначе кнопка выглядела бы «сломанной» при единственном доступном.
-        let crafts = if right_click {
-            if max > 0 { (max / 2).max(1) } else { 0 }
-        } else {
-            max
-        };
-        let mut crafted = 0_u32;
-        for _ in 0..crafts {
-            if !recipe.try_craft_one(&mut craft.slots, &mut p.inventory) {
-                break;
-            }
-            crafted += 1;
-        }
-        if crafted > 0 {
-            queue.0.push(Command::PlayerCraft { count: crafted });
-        }
+    let crafted = craft_result_click(
+        &recipe,
+        &mut craft.slots,
+        &mut p.inventory,
+        left_click,
+        right_click,
+        shift,
+    );
+    if crafted > 0 {
+        queue.0.push(Command::PlayerCraft { count: crafted });
+    }
+    if shift || left_click {
         craft.selected = None;
-        return;
     }
-
-    // Обычный клик — ровно один крафт. ПКМ без Shift ничего не делает.
-    if !left_click {
-        return;
-    }
-    if recipe.try_craft_one(&mut craft.slots, &mut p.inventory) {
-        queue.0.push(Command::PlayerCraft { count: 1 });
-    }
-    craft.selected = None;
 }
 
 /// Сброс сетки крафта при закрытом окне инвентаря: компоненты возвращаются
@@ -463,11 +483,16 @@ pub(crate) fn on_result_activated(
 pub(crate) fn reset_crafting_on_close(
     mut inv: ResMut<InventoryUi>,
     mut craft: ResMut<CraftingUi>,
+    station: Res<StationUi>,
     mut queue: ResMut<CommandQueueRes>,
     mut state: ResMut<GameState>,
 ) {
     if inv.open {
         // Окно открыто: сетка живёт, перетаскивание активно.
+        return;
+    }
+    if station.crafting_active() {
+        // Сетка принадлежит открытой станции с крафтом.
         return;
     }
     // Окно закрыто: выбора больше нет.
@@ -477,37 +502,30 @@ pub(crate) fn reset_crafting_on_close(
     if craft.slots.iter().all(|cell| cell.is_none()) {
         return;
     }
+    // Содержимое изымается до любых ранних выходов: сетка всегда остаётся
+    // пустой, и возмещение не может повториться на следующем кадре.
+    let cells = std::mem::take(&mut craft.slots);
 
     // Центр сброса остатков — тайл существа; зажимаем в границы мира.
     let Some(actor) = state.controlled else {
-        // Захвата нет — сетку очищаем: вернуть содержимое некуда.
-        craft.slots = Default::default();
         return;
     };
-    let center = state.world.as_ref().map(|world| {
+    let center = state.world.as_ref().and_then(|world| {
         let size = world.size.tiles() as i32;
-        let pos = world
-            .entities
-            .get(actor)
-            .map(|e| e.pos)
-            .unwrap_or_default();
-        TilePos {
+        let pos = world.entities.get(actor)?.pos;
+        Some(TilePos {
             x: (pos.x.floor() as i32).clamp(0, size - 1),
             y: (pos.y.floor() as i32).clamp(0, size - 1),
-        }
+        })
     });
     let Some(center) = center else {
         return;
     };
     let Some(p) = state.controlled_mind_mut() else {
-        craft.slots = Default::default();
         return;
     };
 
-    for cell in craft.slots.iter_mut() {
-        let Some(stack) = *cell else {
-            continue;
-        };
+    for stack in cells.into_iter().flatten() {
         let left = p.inventory.add_stack(stack);
         if left > 0 {
             queue.0.push(Command::PlayerDropStack {
@@ -515,6 +533,5 @@ pub(crate) fn reset_crafting_on_close(
                 stack: ItemStack { count: left, ..stack },
             });
         }
-        *cell = None;
     }
 }

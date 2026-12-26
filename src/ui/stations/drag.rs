@@ -7,12 +7,13 @@ use bevy::input::mouse::MouseButton;
 use bevy::prelude::*;
 use bevy::ui_widgets::Activate;
 
-use crate::app::input::cursor_world_tile;
+use crate::app::input::cursor_world_position;
 use crate::app::state::{CommandQueueRes, GameState, WindowFocusState};
 use crate::simulation::commands::Command;
 use crate::simulation::containers::{self, capacity, can_put_into, SLOT_AREA_PLAYER_MISC};
 use crate::simulation::items::{self, SlotArea, SlotRef};
 use crate::simulation::objects::ObjectKind;
+use crate::simulation::world::WorldPos;
 use crate::simulation::TilePos;
 use crate::ui::icons::UiIcons;
 use crate::ui::inventory::{DragGhost, GHOST_HALF};
@@ -48,6 +49,10 @@ pub(crate) fn on_station_slot_activated(
     station_slots: Query<&StationSlot>,
     player_slots: Query<(&StationPlayerSlot, &crate::ui::stations::shared::SlotIndex)>,
 ) {
+    // Слоты и сетка станции с крафтом работают общими правилами инвентаря.
+    if station.crafting_active() {
+        return;
+    }
     // Адрес слота: контейнерный или misc игрока.
     let address = if let Ok(slot) = station_slots.get(activate.entity) {
         StationAddress::Container(slot.index)
@@ -214,7 +219,6 @@ fn opposite_target(
                 })
                 .map(|slot| (slot as u8, 0))
         }
-        _ => None,
     }
 }
 
@@ -243,7 +247,7 @@ pub(crate) fn station_drag(
     panels: Query<(&ComputedNode, &UiGlobalTransform), With<StationPanel>>,
     mut ghosts: Query<&mut Node, With<DragGhost>>,
 ) {
-    if !station.open || !focus.focused {
+    if !station.open || !focus.focused || station.crafting_active() {
         // Окно закрылось (или потеряло фокус) посреди перетаскивания:
         // реального снятия стека не было — достаточно снять призрака.
         if let Some(drag) = station.drag.take() {
@@ -386,24 +390,25 @@ fn finish_station_drag(
     if over_panel {
         return;
     }
-    let Some(world) = state.world.as_ref() else {
+    let Some(target) = state
+        .world
+        .as_ref()
+        .and_then(|world| cursor_world_position(window, cameras, world))
+    else {
         return;
     };
-    let Some(tile) = cursor_world_tile(window, cameras, Some(world)) else {
-        return;
-    };
-    throw_station_drag(queue, state, drag.from, tile, pos);
+    throw_station_drag(queue, state, drag.from, target, pos);
     station.selected = None;
 }
 
-/// Бросает стек из слота-источника drag в мир: из misc — сразу командой;
-/// из контейнера — сначала перенос в первый свободный слот misc (команды
-/// одного кадра применяются по порядку), затем бросок.
+/// Бросает стек из слота-источника drag к точке курсора: из misc — сразу
+/// командой; из контейнера — сначала перенос в первый свободный слот misc
+/// (команды одного кадра применяются по порядку), затем бросок.
 fn throw_station_drag(
     queue: &mut CommandQueueRes,
     state: &GameState,
     from: StationAddress,
-    target: TilePos,
+    target: WorldPos,
     pos: TilePos,
 ) {
     match from {
@@ -433,7 +438,6 @@ fn throw_station_drag(
                 slot: free as u8,
             });
         }
-        _ => {}
     }
 }
 
@@ -454,7 +458,7 @@ pub(crate) fn station_digit_transfer(
     )>,
     player_slots: Query<(&StationPlayerSlot, &crate::ui::stations::shared::SlotIndex, &ComputedNode, &UiGlobalTransform)>,
 ) {
-    if !station.open {
+    if !station.open || station.crafting_active() {
         return;
     }
     let Some(digit) = DIGIT_KEYS.iter().position(|key| keys.just_pressed(*key)) else {
