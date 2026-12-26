@@ -10,6 +10,7 @@
 
 use bevy::input_focus::InputFocus;
 use bevy::picking::hover::Hovered;
+use bevy::picking::Pickable;
 use bevy::prelude::*;
 use bevy::ui_widgets::{Activate, Button, TextInput};
 
@@ -18,14 +19,17 @@ use crate::app::localization::Localization;
 use crate::app::settings::{ControlAction, Settings};
 use crate::app::state::{CommandQueueRes, GameMode, GameState};
 use crate::simulation::commands::Command;
-use crate::simulation::objects::{BuildingKind, ObjectKind, build_cost};
+use crate::simulation::items::ItemKind;
+use crate::simulation::objects::{
+    BuildingKind, ObjectKind, build_cost, missing_build_materials,
+};
 use crate::ui::UiFont;
 use crate::ui::bottom_panel::FitIcon;
 use crate::ui::icons::UiIcons;
 use crate::ui::pause_menu::BindingCapture;
 use crate::ui::style;
 use crate::ui::text_input_focused;
-use crate::ui::tooltip::ItemNames;
+use crate::ui::tooltip::{ItemNames, TOOLTIP_OFFSET};
 use crate::ui::{BlocksWorldInput, UiDragBlockers};
 
 pub struct ConstructionPlugin;
@@ -43,6 +47,7 @@ impl Plugin for ConstructionPlugin {
                     update_panel_visibility,
                     construction_place_input,
                     refresh_entries,
+                    update_missing_tooltip,
                 )
                     .chain(),
             )
@@ -84,7 +89,8 @@ impl ConstructionUi {
     }
 }
 
-/// Маркер корня окна (сносится целиком при закрытии). Виден ESC-цепочке пауз-меню.
+/// Маркер корня окна и его тултипа (сносятся целиком при закрытии).
+/// Виден ESC-цепочке пауз-меню.
 #[derive(Component)]
 pub(crate) struct ConstructionRoot;
 
@@ -98,6 +104,14 @@ struct ConstructionPanel;
 /// Строка постройки в меню.
 #[derive(Component)]
 struct BuildEntry(BuildingKind);
+
+/// Всплывающая подсказка о нехватке материалов у наведённой строки.
+/// Хранит показанный набор, чтобы не пересоздавать узлы без изменений.
+#[derive(Component, PartialEq, Eq)]
+struct MissingTooltip {
+    kind: BuildingKind,
+    missing: Vec<(ItemKind, u32)>,
+}
 
 /// Тогл окна по бинду. Как окно инвентаря: модальные меню (пауза,
 /// технологии) перекрывают, захват бинда и текстовый ввод отключают тогл.
@@ -438,4 +452,103 @@ fn refresh_entries(
             bg.0 = want_bg;
         }
     }
+}
+
+/// Показывает у наведённой строки, каких материалов не хватает для
+/// постройки: подпись «Не хватает:» красным и список обычным цветом.
+/// Если материалов достаточно, строка не наведена или меню скрыто,
+/// тултипа нет. Он следует за курсором и не перехватывает ввод.
+fn update_missing_tooltip(
+    mut commands: Commands,
+    windows: Query<&Window>,
+    construction: Res<ConstructionUi>,
+    state: Res<GameState>,
+    names: Res<ItemNames>,
+    localization: Res<Localization>,
+    font: Res<UiFont>,
+    entries: Query<(&BuildEntry, &Hovered)>,
+    mut tooltips: Query<(Entity, &MissingTooltip, &mut Node)>,
+) {
+    let hovered = if construction.open && construction.selected.is_none() {
+        entries
+            .iter()
+            .find_map(|(entry, hovered)| hovered.get().then_some(entry.0))
+    } else {
+        None
+    };
+    let missing = hovered
+        .zip(state.controlled_mind())
+        .map(|(kind, mind)| (kind, missing_build_materials(kind, &mind.inventory)))
+        .filter(|(_, missing)| !missing.is_empty());
+    let cursor = windows
+        .single()
+        .ok()
+        .and_then(|window| window.cursor_position());
+    let (Some((kind, missing)), Some(cursor)) = (missing, cursor) else {
+        for (entity, _, _) in &mut tooltips {
+            commands.entity(entity).despawn();
+        }
+        return;
+    };
+    let left = cursor.x + TOOLTIP_OFFSET;
+    let top = cursor.y + TOOLTIP_OFFSET;
+
+    let mut current = false;
+    if let Some((_, shown, mut node)) = tooltips.iter_mut().next()
+        && shown.kind == kind && shown.missing == missing
+    {
+        node.left = Val::Px(left);
+        node.top = Val::Px(top);
+        current = true;
+    }
+    if current {
+        return;
+    }
+
+    for (entity, _, _) in &mut tooltips {
+        commands.entity(entity).despawn();
+    }
+    let list = missing
+        .iter()
+        .map(|&(item, count)| format!("{} × {}", count, names.name(item)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(left),
+                top: Val::Px(top),
+                flex_direction: FlexDirection::Row,
+                column_gap: Val::Px(4.0),
+                padding: UiRect::all(Val::Px(6.0)),
+                ..default()
+            },
+            BackgroundColor(style::BACKGROUND),
+            BorderColor::all(style::BORDER),
+            Pickable::IGNORE,
+            GlobalZIndex(i32::MAX - 1),
+            ConstructionRoot,
+            MissingTooltip { kind, missing },
+        ))
+        .with_children(|tip| {
+            tip.spawn((
+                Text::new(localization.get("ui.construction_missing.text")),
+                TextFont {
+                    font: font.0.clone().into(),
+                    font_size: 13.0.into(),
+                    ..default()
+                },
+                TextColor(style::RED),
+            ));
+            tip.spawn((
+                Text::new(list),
+                TextFont {
+                    font: font.0.clone().into(),
+                    font_size: 13.0.into(),
+                    ..default()
+                },
+                TextColor(style::TEXT),
+            ));
+        });
 }

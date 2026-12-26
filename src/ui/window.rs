@@ -79,7 +79,6 @@ pub(crate) fn ui_cursor(
     ui_scale: &UiScale,
 ) -> Option<Vec2> {
     let scale = ui_scale.0.max(f32::EPSILON);
-
     window.cursor_position().map(|p| p / scale)
 }
 
@@ -89,7 +88,6 @@ pub(crate) fn viewport_size(
     ui_scale: &UiScale,
 ) -> Vec2 {
     let scale = ui_scale.0.max(f32::EPSILON);
-
     Vec2::new(window.width(), window.height()) / scale
 }
 
@@ -99,9 +97,7 @@ pub(crate) fn logical_node_size(
     window: &Window,
     ui_scale: &UiScale,
 ) -> Vec2 {
-    let scale =
-        (window.scale_factor() * ui_scale.0).max(f32::EPSILON);
-
+    let scale = (window.scale_factor() * ui_scale.0).max(f32::EPSILON);
     computed.size / scale
 }
 
@@ -114,12 +110,10 @@ pub(crate) fn node_position(node: &Node) -> Vec2 {
         Val::Px(x) => x,
         _ => 0.0,
     };
-
     let y = match node.top {
         Val::Px(y) => y,
         _ => 0.0,
     };
-
     Vec2::new(x, y)
 }
 
@@ -134,7 +128,6 @@ pub(crate) fn set_node_position(
     if node.left != left {
         node.left = left;
     }
-
     if node.top != top {
         node.top = top;
     }
@@ -150,9 +143,7 @@ pub(crate) fn clamp_position(
     viewport: Vec2,
 ) -> Vec2 {
     let min = Vec2::splat(SCREEN_MARGIN);
-
     let max = (viewport - size - min).max(min);
-
     position.clamp(min, max)
 }
 
@@ -170,11 +161,9 @@ pub(crate) fn initial_position(
     if position.x + size.x + SCREEN_MARGIN > viewport.x {
         position.x = cursor.x - size.x - CURSOR_OFFSET;
     }
-
     if position.y + size.y + SCREEN_MARGIN > viewport.y {
         position.y = cursor.y - size.y - CURSOR_OFFSET;
     }
-
     clamp_position(position, size, viewport)
 }
 
@@ -202,34 +191,19 @@ pub(crate) fn spawn_window_sized(
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
-
                 left: Val::Px(position.x),
                 top: Val::Px(position.y),
-
                 width: Val::Px(width),
                 height,
-
                 flex_direction: FlexDirection::Column,
-
                 row_gap: Val::Px(style::WINDOW_GAP),
-
-                padding: UiRect::all(Val::Px(
-                    style::WINDOW_PADDING,
-                )),
-
+                padding: UiRect::all(Val::Px(style::WINDOW_PADDING)),
                 border: UiRect::all(Val::Px(1.0)),
-
-                border_radius: BorderRadius::all(Val::Px(
-                    style::WINDOW_RADIUS,
-                )),
-
+                border_radius: BorderRadius::all(Val::Px(style::WINDOW_RADIUS)),
                 ..default()
             },
-
             BackgroundColor(style::WINDOW_BACKGROUND),
-
             BorderColor::all(style::WINDOW_BORDER),
-
             BoxShadow::new(
                 style::WINDOW_SHADOW,
                 Val::Px(0.0),
@@ -237,9 +211,7 @@ pub(crate) fn spawn_window_sized(
                 Val::Px(1.0),
                 Val::Px(24.0),
             ),
-
             GlobalZIndex(z_index),
-
             BlocksWorldInput,
             FloatingWindow,
         ))
@@ -260,17 +232,11 @@ pub(crate) fn spawn_title_bar(
     panel
         .spawn(Node {
             width: Val::Percent(100.0),
-
             height: Val::Px(style::WINDOW_TITLE_HEIGHT),
-
             flex_direction: FlexDirection::Row,
-
             align_items: AlignItems::Center,
-
             column_gap: Val::Px(8.0),
-
             flex_shrink: 0.0,
-
             ..default()
         })
         .with_children(|header| {
@@ -279,70 +245,50 @@ pub(crate) fn spawn_title_bar(
                 .spawn((
                     Node {
                         flex_grow: 1.0,
-
                         height: Val::Percent(100.0),
-
                         align_items: AlignItems::Center,
-
                         ..default()
                     },
-
                     WindowDragHandle { root },
                 ))
                 .with_children(|handle| {
                     handle.spawn((
                         Text::new(title.into()),
-
                         TextFont {
                             font: font.0.clone().into(),
                             font_size: 20.0.into(),
                             ..default()
                         },
-
                         TextColor(style::TEXT),
-
                         Pickable::IGNORE,
                     ));
                 });
-
             // Кнопка закрытия.
             header
                 .spawn((
                     Button,
-
                     Node {
                         width: Val::Px(32.0),
                         height: Val::Px(32.0),
-
                         flex_shrink: 0.0,
-
                         align_items: AlignItems::Center,
                         justify_content: JustifyContent::Center,
-
-                        border_radius: BorderRadius::all(
-                            Val::Px(16.0),
-                        ),
-
+                        border_radius: BorderRadius::all(Val::Px(16.0)),
                         ..default()
                     },
-
                     BackgroundColor(Color::NONE),
                     Hovered::default(),
-
                     WindowCloseButton { root },
                 ))
                 .with_children(|button| {
                     button.spawn((
                         Text::new("×"),
-
                         TextFont {
                             font: font.0.clone().into(),
                             font_size: 25.0.into(),
                             ..default()
                         },
-
                         TextColor(style::TEXT),
-
                         Pickable::IGNORE,
                     ));
                 });
@@ -354,7 +300,6 @@ pub(crate) fn spawn_title_bar(
 pub(crate) fn clamp_floating_windows(
     windows: Query<&Window>,
     ui_scale: Res<UiScale>,
-
     mut panels: Query<
         (&mut Node, &ComputedNode),
         With<FloatingWindow>,
@@ -363,27 +308,19 @@ pub(crate) fn clamp_floating_windows(
     if panels.is_empty() {
         return;
     }
-
     let Ok(window) = windows.single() else {
         return;
     };
-
     let viewport = viewport_size(window, &ui_scale);
 
     for (node, computed) in &mut panels {
-        let size =
-            logical_node_size(computed, window, &ui_scale);
-
+        let size = logical_node_size(computed, window, &ui_scale);
         // Первичная разметка ещё не состоялась.
         if size.x <= 0.0 || size.y <= 0.0 {
             continue;
         }
-
         let position = node_position(&node);
-
-        let clamped =
-            clamp_position(position, size, viewport);
-
+        let clamped = clamp_position(position, size, viewport);
         if position != clamped {
             set_node_position(node, clamped);
         }

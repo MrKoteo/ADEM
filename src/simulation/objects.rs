@@ -13,7 +13,7 @@
 //! конкретную постройку, поэтому слой чанка и сохранения остаются одним
 //! слоем с одной кодировкой дискриминантов.
 
-use super::items::ItemKind;
+use super::items::{Inventory, ItemKind};
 use super::tile::ResourceKind;
 
 /// Вид объекта над тайлом: природный объект или постройка.
@@ -277,6 +277,13 @@ impl WorldObject {
 
 const CAMPFIRE_COST: &[(ItemKind, u32)] = &[(ItemKind::Stick, 16)];
 
+const WORKSHOP_COST: &[(ItemKind, u32)] = &[
+    (ItemKind::Rock, 40),
+    (ItemKind::Stick, 40),
+    (ItemKind::TreeLog, 20),
+    (ItemKind::Cordage, 20),
+];
+
 const STORAGE_COST: &[(ItemKind, u32)] = &[(ItemKind::Stick, 32)];
 
 const HUT_COST: &[(ItemKind, u32)] = &[(ItemKind::Stick, 12), (ItemKind::GrassBunch, 12)];
@@ -287,8 +294,26 @@ const HUT_COST: &[(ItemKind, u32)] = &[(ItemKind::Stick, 12), (ItemKind::GrassBu
 pub fn build_cost(kind: BuildingKind) -> Option<&'static [(ItemKind, u32)]> {
     match kind {
         BuildingKind::Campfire => Some(CAMPFIRE_COST),
+        BuildingKind::Workshop => Some(WORKSHOP_COST),
         BuildingKind::Storage => Some(STORAGE_COST),
         BuildingKind::Hut => Some(HUT_COST),
         _ => None,
     }
+}
+
+/// Недостающие для постройки материалы: вид предмета и сколько его не
+/// хватает. Пустой список — у постройки нет цены или материалов достаточно.
+pub fn missing_build_materials(
+    kind: BuildingKind,
+    inventory: &Inventory,
+) -> Vec<(ItemKind, u32)> {
+    let Some(cost) = build_cost(kind) else {
+        return Vec::new();
+    };
+    cost.iter()
+        .filter_map(|&(item, need)| {
+            let have = inventory.count_for_cost(item);
+            (have < need).then(|| (item, need - have))
+        })
+        .collect()
 }

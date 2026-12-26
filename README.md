@@ -58,7 +58,7 @@
 2. Запустить `_run.cmd` (проект сам соберётся и запустится. Среднее время dev сборки с нуля - от 8 до 20 минут, в зависимости от железа)
 
 
-Версия Bevy и профили сборки заданы в `Cargo.toml`. На Linux нужны системные библиотеки Bevy (аудио, udev, окно); перечень — в [документации Bevy](https://bevy.org/learn/quick-start/getting-started/setup/#installing-os-dependencies).
+Версия Bevy и профили сборки заданы в [`Cargo.toml`](Cargo.toml). На Linux нужны системные библиотеки Bevy (аудио, udev, окно); перечень — в [документации Bevy](https://bevy.org/learn/quick-start/getting-started/setup/#installing-os-dependencies).
 
 Для профилирования есть отдельный профиль `profiling` (`cargo flamegraph --profile profiling`), запустить можно через `_flamegraph-profiling.cmd`.
 
@@ -85,12 +85,13 @@ docs/           дополнительная документация
 | [`GAME_DESIGN.md`](GAME_DESIGN.md) | идея, принципы, правила мира, чего в игре не будет |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | как устроен код |
 | [`ROADMAP.md`](ROADMAP.md) | что сделано, в работе, планируется |
-| [`CONTRIBUTING.md`](CONTRIBUTING.md) | правила работы, проверки, совместимость сохранений |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | правила работы для людей |
+| [`AGENTS.md`](AGENTS.md) | правила работы для ИИ-агентов |
 
 
 ## Разработка
 
-Перед сдачей изменений: `cargo check`, `cargo clippy --all-targets`, `cargo test`. Подробные правила (в том числе по ведению документации) — в [`CONTRIBUTING.md`](CONTRIBUTING.md).
+Подробные правила (в том числе по ведению документации) — в [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 
 ## Распространение
@@ -100,4 +101,4 @@ docs/           дополнительная документация
 
 ## Лицензия
 
-Код распространяется по двойной лицензии `MIT OR Apache-2.0` (см. `LICENSE-MIT` и `LICENSE-APACHE`).
+Код распространяется по двойной лицензии `MIT OR Apache-2.0` (см. [`LICENSE-MIT`](LICENSE-MIT) и [`LICENSE-APACHE`](LICENSE-APACHE)).

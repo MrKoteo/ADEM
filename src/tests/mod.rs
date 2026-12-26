@@ -20,6 +20,7 @@ mod heightmap;
 mod item_entity;
 mod knowledge;
 mod layout;
+mod localization;
 mod human;
 mod rendering;
 mod save;

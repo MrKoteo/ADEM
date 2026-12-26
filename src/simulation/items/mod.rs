@@ -326,20 +326,24 @@ impl Inventory {
         true
     }
 
+    /// Сколько единиц вида `kind` без тега лежит в слотах предметов — столько
+    /// спишет `take_cost`. Тегованные стеки и прочие секции не учитываются.
+    pub fn count_for_cost(&self, kind: ItemKind) -> u32 {
+        self.items
+            .iter()
+            .flatten()
+            .filter(|stack| stack.kind == kind && stack.tag.is_none())
+            .map(|stack| stack.count)
+            .sum()
+    }
+
     /// Списывает плату из нескольких видов предметов одной операцией.
     /// `false` — хотя бы одного вида не хватает, тогда ничего не списано.
     /// Виды в цене уникальны (см. `objects::build_cost`), поэтому проверка
     /// наличия по каждому виду достаточна для атомарности.
     pub fn take_cost(&mut self, cost: &[(ItemKind, u32)]) -> bool {
         for &(kind, count) in cost {
-            let available: u32 = self
-                .items
-                .iter()
-                .flatten()
-                .filter(|stack| stack.kind == kind && stack.tag.is_none())
-                .map(|stack| stack.count)
-                .sum();
-            if available < count {
+            if self.count_for_cost(kind) < count {
                 return false;
             }
         }

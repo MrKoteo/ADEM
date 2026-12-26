@@ -109,6 +109,31 @@ fn build_storage_costs_32_sticks() {
     assert_eq!(count_of(&world, actor, ItemKind::Stick), 8);
 }
 
+/// Тултип строительства получает только недостающие материалы.
+#[test]
+fn missing_build_materials_lists_only_deficits() {
+    use crate::simulation::items::Inventory;
+    use crate::simulation::objects::{build_cost, missing_build_materials};
+
+    let cost = build_cost(BuildingKind::Workshop).expect("у мастерской есть цена");
+    let (first_kind, first_need) = cost[0];
+    let mut inventory = Inventory::default();
+    inventory.add(first_kind, first_need - 1);
+
+    let missing = missing_build_materials(BuildingKind::Workshop, &inventory);
+    assert_eq!(missing.len(), cost.len());
+    assert!(missing.contains(&(first_kind, 1)), "нехватка: {missing:?}");
+
+    for &(kind, need) in cost {
+        inventory.add(kind, need);
+    }
+    assert!(missing_build_materials(BuildingKind::Workshop, &inventory).is_empty());
+    assert!(
+        missing_build_materials(BuildingKind::Furnace, &inventory).is_empty(),
+        "у постройки без цены нехватки нет"
+    );
+}
+
 /// Без нужного количества предметов постройка не появляется и плата не тратится.
 #[test]
 fn build_requires_enough_items() {

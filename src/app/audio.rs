@@ -11,9 +11,10 @@
 //! поэтому общие системы громкости шину окружения не трогают.
 
 use bevy::audio::{AudioPlayer, AudioSink, AudioSinkPlayback, PlaybackMode, Volume};
+use bevy::camera::Camera2d;
 use bevy::prelude::*;
 
-use crate::app::camera::CameraTarget;
+use crate::app::camera::viewport_center_tile;
 use crate::app::settings::{Settings, SoundBus, volume_for_focus};
 use crate::app::state::{ClockRes, GameState, WindowFocusState};
 use crate::rendering::TerrainRender;
@@ -137,7 +138,7 @@ pub fn ambient_system(
     settings: Res<Settings>,
     state: Res<GameState>,
     clock: Res<ClockRes>,
-    camera: Res<CameraTarget>,
+    cameras: Query<(&Camera, &Transform), With<Camera2d>>,
     focus: Res<WindowFocusState>,
     terrain: Res<TerrainRender>,
     mut ambient: ResMut<AmbientController>,
@@ -159,7 +160,10 @@ pub fn ambient_system(
         }
     } else if sampled {
         let target = state.world.as_ref().and_then(|world| {
-            let biome = sample_biome(world, camera.tile())?;
+            // Биом в тайле под центром камеры с учётом высоты рельефа.
+            let (camera, transform) = cameras.single().ok()?;
+            let center = viewport_center_tile(camera, transform, world)?;
+            let biome = sample_biome(world, center)?;
             // Время суток для эмбиента считается по часам мира, независимо
             // от визуального освещения.
             let night = is_deep_night(clock.0.time_of_day_fraction() * 24.0);

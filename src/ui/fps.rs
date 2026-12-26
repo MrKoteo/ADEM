@@ -6,11 +6,14 @@
 use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
 
-use crate::app::camera::CameraTarget;
+use crate::app::camera::viewport_center_tile;
 use crate::app::localization::Localization;
 use crate::app::state::{ClockRes, GameState, SchedulerRes, TickTiming};
 use crate::rendering::RenderMetrics;
+use crate::rendering::isometric::HEIGHT_WORLD_UNIT;
+use crate::simulation::heightmap::SEA_LEVEL;
 use crate::simulation::moon;
+use crate::simulation::world::TILE_SIZE;
 use crate::ui::{style, text_input_focused};
 use crate::ui::UiFont;
 
@@ -87,7 +90,7 @@ fn update_fps(
     clock: Res<ClockRes>,
     timing: Res<TickTiming>,
     state: Res<GameState>,
-    camera: Res<CameraTarget>,
+    cameras: Query<(&Camera, &Transform), With<Camera2d>>,
     sched: Res<SchedulerRes>,
     localization: Res<Localization>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -113,16 +116,19 @@ fn update_fps(
         fps.frames = 0;
 
         let clock = &clock.0;
-        // Температура в тайле под центром камеры: локальная карта
-        // (широта + высота) плюс глобальный сезонный ambient.
+        // Тайл под центром камеры с учётом высоты рельефа: луч через центр
+        // экрана пересекает видимую поверхность, а не плоскость под ней.
+        let center_tile = state.world.as_ref().and_then(|world| {
+            let (camera, transform) = cameras.single().ok()?;
+            viewport_center_tile(camera, transform, world)
+        });
+        // Температура в этом тайле
         let temperature = state
             .world
             .as_ref()
             .and_then(|world| {
-                let tile = camera.tile();
-                world
-                    .contains_tile(tile)
-                    .then(|| format!("{:.1} °C", world.local_temperature_c(tile)))
+                let tile = center_tile?;
+                Some(format!("{:.1} °C", world.local_temperature_c(tile)))
             })
             .unwrap_or_else(|| "--".to_string());
 
@@ -167,6 +173,16 @@ fn update_fps(
             // больших карт. Пересчёт дорогой (обход всех чанков), поэтому кэшируем
             // и обновляем не чаще раза в секунду.
             if let Some(world) = state.world.as_ref() {
+                let height = match center_tile {
+                    Some(tile) => {
+                        let height = world.height_or(tile, SEA_LEVEL);
+                        let height_tiles = height as f32 * HEIGHT_WORLD_UNIT / TILE_SIZE;
+                        format!("{height} ({height_tiles:.2} тайла)")
+                    }
+                    None => "--".to_string(),
+                };
+                panel.push('\n');
+                panel.push_str(&localization.format("ui.fps_height.text", &[&height]));
                 fps.memory_age += secs;
                 if fps.memory_bytes.is_none() || fps.memory_age >= 1.0 {
                     fps.memory_bytes = Some(world.memory_bytes() + sched.0.memory_bytes());

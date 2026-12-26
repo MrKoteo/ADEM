@@ -1,6 +1,6 @@
 //! Фиксированная изометрическая 3D-камера: зум, панорамирование и следование за игроком.
 
-use bevy::camera::{Camera2d, Camera3d, OrthographicProjection, Projection};
+use bevy::camera::{Camera, Camera2d, Camera3d, OrthographicProjection, Projection};
 use bevy::input::mouse::{MouseButton, MouseMotion, MouseWheel};
 use bevy::input_focus::InputFocus;
 use bevy::light::cluster::ClusterConfig;
@@ -10,7 +10,10 @@ use bevy::ui_widgets::TextInput;
 use crate::app::input::move_dir;
 use crate::app::settings::Settings;
 use crate::app::state::{GameMode, GameState, SimTick, TickAccumulator, controlled_render_pos};
-use crate::rendering::isometric::{WORLD_TILE_SIZE, terrain_elevation, world_position};
+use crate::rendering::isometric::{
+    WORLD_TILE_SIZE, terrain_elevation, terrain_tile_from_viewport, world_position,
+};
+use crate::simulation::{TilePos, World};
 use crate::ui::inventory::InventoryUi;
 use crate::ui::pause_menu::BindingCapture;
 use crate::ui::stations::StationUi;
@@ -57,14 +60,6 @@ impl CameraTarget {
         self.height_velocity = 0.0;
     }
 
-    /// Тайл под центром камеры.
-    pub(crate) fn tile(&self) -> crate::simulation::TilePos {
-        crate::simulation::TilePos {
-            x: (self.target.x / WORLD_TILE_SIZE).floor() as i32,
-            y: (self.target.y / WORLD_TILE_SIZE).floor() as i32,
-        }
-    }
-
     fn camera_transform(
         &self,
         distance: f32,
@@ -76,6 +71,24 @@ impl CameraTarget {
             ..default()
         }
     }
+}
+
+/// Тайл, реально видимый под центром вьюпорта: луч через центр экрана
+/// пересекает поверхность рельефа с учётом высот, а не проекцию точки
+/// прицела на плоскость. `None` — центр смотрит мимо мира.
+pub(crate) fn viewport_center_tile(
+    camera: &Camera,
+    camera_transform: &Transform,
+    world: &World,
+) -> Option<TilePos> {
+    let center = camera.logical_viewport_size()? * 0.5;
+    let tile = terrain_tile_from_viewport(
+        camera,
+        &GlobalTransform::from(*camera_transform),
+        center,
+        world,
+    )?;
+    world.contains_tile(tile).then_some(tile)
 }
 
 #[derive(Resource)]
