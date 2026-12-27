@@ -31,6 +31,7 @@ use crate::ui::creative::CreativeUi;
 use crate::ui::generation_menu::GenerationMenuUi;
 use crate::ui::inspector::{BuildingInspectorUi, InspectorUi};
 use crate::ui::inventory::{InventoryRoot, InventoryUi};
+use crate::ui::mine_menu::MineUi;
 use crate::ui::window::PAUSE_MENU_Z;
 use crate::ui::settings_window::{
     BindButton, SettingsCategory, SliderBar, apply_settings_action, build_category, build_settings_root,
@@ -187,6 +188,7 @@ fn handle_escape(
     mut creative: ResMut<CreativeUi>,
     mut construction: ResMut<ConstructionUi>,
     mut hut_menu: ResMut<crate::ui::hut_menu::HutMenuUi>,
+    mut mine_menu: ResMut<MineUi>,
     mut queue: ResMut<CommandQueueRes>,
     (capture, focus, text_inputs, fonts, settings, localization, mut generation_menu): (
         Res<BindingCapture>,
@@ -222,6 +224,9 @@ fn handle_escape(
     }
 
     // Всплывающее меню шалаша закрывается первым.
+    if mine_menu.handle_escape() {
+        return;
+    }
     if hut_menu.target.is_some() {
         hut_menu.close();
         return;

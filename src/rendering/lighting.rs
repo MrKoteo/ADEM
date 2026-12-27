@@ -22,6 +22,7 @@ use crate::app::state::{ClockRes, GameState};
 use crate::rendering::isometric::{WORLD_TILE_SIZE, world_position};
 use crate::simulation::moon;
 use crate::simulation::time::{DAWN_END_HOUR, DAWN_START_HOUR, DUSK_END_HOUR, DUSK_START_HOUR};
+use crate::simulation::mine;
 use crate::simulation::{BuildingKind, ChunkPos, ItemKind, ObjectKind, TilePos, World, WorldPos, CHUNK_SIZE};
 
 /// Радиус света костра в тайлах.
@@ -38,6 +39,16 @@ const TORCH_LIGHT_INV_RADIUS_SQ: f32 = 1.0 / (TORCH_LIGHT_RADIUS_PX * TORCH_LIGH
 const CAMPFIRE_LIGHT_STRENGTH: f32 = 5.0;
 /// Период обновления позиций факелов, секунд. 25 Гц.
 const TORCH_POSITION_INTERVAL_SECS: f32 = 0.04;
+
+/// Затемнение мира внутри шахты: яркость мира -N%, без учёта времени суток.
+const MINE_DARKNESS: f32 = 0.80;
+
+/// Контролируемое существо находится внутри шахты.
+fn controlled_inside_mine(state: &GameState, world: &World) -> bool {
+    state
+        .controlled
+        .is_some_and(|actor| mine::inside_mine(world, actor).is_some())
+}
 
 const DARKNESS_SHADER_PATH: &str = "shaders/darkness.wesl";
 
@@ -164,7 +175,10 @@ pub(crate) fn update_campfire_positions(
     // Днём (когда затемнение нулевое) и при выключенном освещении оверлей
     // скрыт. Dirty-тайлы за это время изымает render_world, поэтому при
     // следующем активном кадре нужен полный рескан.
-    if !settings.lighting || darkness_at(&clock) <= 0.0 {
+    if !settings.lighting
+        || controlled_inside_mine(&state, world)
+        || darkness_at(&clock) <= 0.0
+    {
         lights.torch_refresh_secs = 0.0;
         lights.full_rescan_pending = true;
         return;
@@ -323,11 +337,16 @@ pub(crate) fn update_darkness_overlay(
         despawn_overlay(&mut commands, &mut overlay);
         return;
     };
-    if !settings.lighting {
+    let inside_mine = controlled_inside_mine(&state, world);
+    if !settings.lighting && !inside_mine {
         hide_overlay(&overlay, &mut overlay_entities);
         return;
     }
-    let darkness = darkness_at(&clock);
+    let darkness = if inside_mine {
+        MINE_DARKNESS
+    } else {
+        darkness_at(&clock)
+    };
     if darkness <= 0.0 {
         hide_overlay(&overlay, &mut overlay_entities);
         return;
@@ -441,8 +460,13 @@ pub(crate) fn update_darkness_overlay(
     }
 
     // Материал создаётся один раз, затем меняются только параметры:
-    // затемнение (плавно в течение суток) и число видимых огней.
-    let fire_count = overlay.fire_scratch.len();
+    // затемнение (плавно в течение суток) и число видимых огней. В шахте
+    // огни не учитываются: ровное затемнение до 25% яркости.
+    let fire_count = if inside_mine {
+        0
+    } else {
+        overlay.fire_scratch.len()
+    };
     let params = Vec4::new(darkness, LIGHT_RADIUS_PX, fire_count as f32, 0.0);
     if overlay.last_params != Some(params) {
         if let Some(handle) = overlay.material.as_ref() {

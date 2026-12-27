@@ -122,9 +122,23 @@ pub enum ResourceKind {
     Stone,
     /// Палка (из кустов, побочно из деревьев).
     Stick,
+    /// Оловянная руда.
+    Tin,
 }
 
 impl ResourceKind {
+    /// Виды ресурсов, у которых есть свой разреженный слой чанка.
+    /// Порядок задаёт индекс слоя и порядок записи в сохранении —
+    /// новые виды добавляются только в конец.
+    pub const LAYERED: [ResourceKind; 6] = [
+        ResourceKind::Copper,
+        ResourceKind::Clay,
+        ResourceKind::Wood,
+        ResourceKind::Stone,
+        ResourceKind::Stick,
+        ResourceKind::Tin,
+    ];
+
     /// Вид ресурса по стабильному значению u8 (сохранения).
     pub fn from_discriminant(value: u8) -> Option<Self> {
         match value {
@@ -134,7 +148,38 @@ impl ResourceKind {
             3 => Some(Self::Wood),
             4 => Some(Self::Stone),
             5 => Some(Self::Stick),
+            6 => Some(Self::Tin),
             _ => None,
+        }
+    }
+
+    /// Индекс разреженного слоя ресурса в чанке.
+    pub const fn layer_index(self) -> Option<usize> {
+        match self {
+            ResourceKind::None => None,
+            ResourceKind::Copper => Some(0),
+            ResourceKind::Clay => Some(1),
+            ResourceKind::Wood => Some(2),
+            ResourceKind::Stone => Some(3),
+            ResourceKind::Stick => Some(4),
+            ResourceKind::Tin => Some(5),
+        }
+    }
+
+    /// Руда ли ресурс (добывается из шахты).
+    pub fn is_ore(self) -> bool {
+        matches!(self, ResourceKind::Copper | ResourceKind::Tin)
+    }
+
+    /// Твёрдость руды для проверки инструмента при добыче; `None` — не руда.
+    pub fn hardness(self) -> Option<f32> {
+        match self {
+            ResourceKind::Copper | ResourceKind::Tin => Some(1.5),
+            ResourceKind::None
+            | ResourceKind::Clay
+            | ResourceKind::Wood
+            | ResourceKind::Stone
+            | ResourceKind::Stick => None,
         }
     }
 }

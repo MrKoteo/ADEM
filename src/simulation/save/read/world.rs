@@ -19,24 +19,42 @@ pub(super) fn read_heightmap(r: &mut Reader<'_>) -> Result<Heightmap, SaveError>
     }
 }
 
-/// Читает разреженный слой вида (index u8, kind u8, amount u16).
-pub(super) fn read_sparse_u16(
+/// Читает слои ресурсов чанка: count u8 + [kind u8, count u16, (index u8, amount u16)...].
+pub(super) fn read_resource_layers(
     r: &mut Reader<'_>,
-    kind: fn(u8) -> Option<ResourceKind>,
-) -> Result<SparseLayer<crate::simulation::chunk::ResourceDeposit>, SaveError> {
-    let count = r.read_u16()? as usize;
-    let mut entries = Vec::with_capacity(count);
-    let mut seen = [false; 256];
-    for _ in 0..count {
-        let idx = r.read_u8()?;
-        let kind = kind(r.read_u8()?).ok_or(SaveError::BadData("вид ресурса"))?;
-        let amount = r.read_u16()?;
-        if std::mem::replace(&mut seen[idx as usize], true) {
-            return Err(SaveError::BadData("дубликат индекса ресурса"));
-        }
-        entries.push((idx, crate::simulation::chunk::ResourceDeposit { kind, amount }));
+) -> Result<crate::simulation::chunk::ResourceLayers, SaveError> {
+    let layers_count = r.read_u8()? as usize;
+    if layers_count > ResourceKind::LAYERED.len() {
+        return Err(SaveError::BadData("слишком много слоёв ресурсов"));
     }
-    Ok(SparseLayer::from_entries(entries))
+    let mut resources = crate::simulation::chunk::ResourceLayers::default();
+    let mut seen_kinds = [false; ResourceKind::LAYERED.len()];
+    for _ in 0..layers_count {
+        let raw_kind = r.read_u8()?;
+        let kind = ResourceKind::from_discriminant(raw_kind)
+            .filter(|kind| kind.layer_index().is_some())
+            .ok_or(SaveError::BadData("вид ресурса"))?;
+        let layer_index = kind.layer_index().unwrap();
+        if std::mem::replace(&mut seen_kinds[layer_index], true) {
+            return Err(SaveError::BadData("дубликат вида ресурса"));
+        }
+        let count = r.read_u16()? as usize;
+        let mut entries = Vec::with_capacity(count);
+        let mut seen = [false; 256];
+        for _ in 0..count {
+            let idx = r.read_u8()?;
+            let amount = r.read_u16()?;
+            if amount == 0 {
+                return Err(SaveError::BadData("нулевой запас ресурса"));
+            }
+            if std::mem::replace(&mut seen[idx as usize], true) {
+                return Err(SaveError::BadData("дубликат индекса ресурса"));
+            }
+            entries.push((idx, amount));
+        }
+        resources.set_layer(kind, SparseLayer::from_entries(entries));
+    }
+    Ok(resources)
 }
 
 /// Читает разреженный слой объектов.
@@ -156,6 +174,30 @@ pub(super) fn read_sparse_containers(
         ));
     }
     Ok(SparseLayer::from_entries(entries))
+}
+
+pub(super) fn read_mine_tunnels(
+    r: &mut Reader<'_>,
+    side: u32,
+) -> Result<crate::simulation::mine::MineStore, SaveError> {
+    let count = r.read_u32()?;
+    if count > 10_000_000 {
+        return Err(SaveError::BadData("слишком много туннелей"));
+    }
+    let mut mines = crate::simulation::mine::MineStore::default();
+    for _ in 0..count {
+        let pos = TilePos {
+            x: r.read_u32()? as i32,
+            y: r.read_u32()? as i32,
+        };
+        if pos.x < 0 || pos.y < 0 || pos.x >= side as i32 || pos.y >= side as i32 {
+            return Err(SaveError::BadData("туннель вне мира"));
+        }
+        if !mines.insert_tunnel(pos) {
+            return Err(SaveError::BadData("дубликат туннеля"));
+        }
+    }
+    Ok(mines)
 }
 
 pub(super) fn read_hut_claims(

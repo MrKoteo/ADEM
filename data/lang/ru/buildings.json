@@ -7,6 +7,7 @@
   {"id": "blast_furnace", "name": "Плавильная печь"},
   {"id": "storage", "name": "Склад"},
   {"id": "smithing_table", "name": "Кузнечный стол"},
-  {"id": "hut", "name": "Шалаш"}
+  {"id": "hut", "name": "Шалаш"},
+  {"id": "mine", "name": "Шахта"}
  ]
 }

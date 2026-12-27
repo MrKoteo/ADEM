@@ -121,6 +121,7 @@ pub(super) fn texture_path(key: TextureKey) -> String {
                 BuildingKind::Storage => "textures/buildings/storage.png",
                 BuildingKind::SmithingTable => "textures/buildings/smithing_table_front.png",
                 BuildingKind::Hut => "textures/buildings/hut.png",
+                BuildingKind::Mine => "textures/buildings/mine.png",
             },
         },
         TextureKey::AppleTreeEmpty => "textures/objects/apple_tree_empty.png",
@@ -279,4 +280,5 @@ const ITEM_FILES: [&str; ITEM_KIND_COUNT] = [
     "textures/items/torch.png",
     "textures/items/tree_log.png",
     "textures/items/seeds/seeds_universal.png",
+    "textures/items/tools/prospecting_hammer_copper.png",
 ];

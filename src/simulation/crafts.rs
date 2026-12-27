@@ -153,7 +153,10 @@ impl CrafterKind {
             BuildingKind::BlastFurnace => Some(Self::BlastFurnace),
             BuildingKind::SmithingTable => Some(Self::SmithingTable),
             // Остальное не имеет функций крафта.
-            BuildingKind::Barrel | BuildingKind::Storage | BuildingKind::Hut => None,
+            BuildingKind::Barrel
+            | BuildingKind::Storage
+            | BuildingKind::Hut
+            | BuildingKind::Mine => None,
         }
     }
 }

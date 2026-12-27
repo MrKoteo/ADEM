@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::mem::{align_of, size_of};
 
-use crate::simulation::chunk::{Chunk, ChunkExtras, ResourceDeposit, SparseLayer, TerrainTiles};
+use crate::simulation::chunk::{Chunk, ChunkExtras, ResourceLayers, SparseLayer, TerrainTiles};
 use crate::simulation::containers::Container;
 use crate::simulation::crops::Crop;
 use crate::simulation::entities::{HumanMind, SimEntity};
@@ -35,7 +35,7 @@ fn layout_report() {
     layout!(TerrainTiles);
     layout!(Heightmap);
     layout!(SparseLayer<WorldObject>);
-    layout!(SparseLayer<ResourceDeposit>);
+    layout!(ResourceLayers);
     layout!(HashMap<u8, WorldObject>);
     layout!(TilePos);
     layout!(PackedTilePos);
@@ -47,7 +47,7 @@ fn layout_report() {
     layout!(ObjectStage);
     layout!(WorldObject);
     layout!((u8, WorldObject));
-    layout!((u8, ResourceDeposit));
+    layout!((u8, u16));
     layout!(ItemStack);
     layout!(Crop);
     layout!(Container);
@@ -73,7 +73,14 @@ fn layout_report() {
     let mut height_full = 0usize;
     for chunk in &world.chunks {
         objects[chunk.objects.len()] += 1;
-        resources[chunk.resources.len()] += 1;
+        let count = chunk.resources().map_or(0, |layers| {
+            crate::simulation::ResourceKind::LAYERED
+                .iter()
+                .filter_map(|kind| layers.layer(*kind))
+                .map(SparseLayer::len)
+                .sum::<usize>()
+        });
+        resources[count] += 1;
         terrain_full += usize::from(matches!(chunk.terrain, TerrainTiles::Full(_)));
         height_full += usize::from(matches!(chunk.heights, Heightmap::Full(_)));
         nonempty_extras += usize::from(chunk.extras().is_some());

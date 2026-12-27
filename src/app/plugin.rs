@@ -25,7 +25,7 @@ use crate::app::settings::{
 };
 use crate::app::state::{
     ClockRes, CommandQueueRes, EditorSelection, FocusPause, GameMode, GameState, MenuKind,
-    SchedulerRes, SimSpeed, SimTick, TickAccumulator, TickTiming, WindowFocusState,
+    PlayerNotices, SchedulerRes, SimSpeed, SimTick, TickAccumulator, TickTiming, WindowFocusState,
 };
 use crate::app::window_icon::set_window_icon;
 use crate::rendering::RenderingPlugin;
@@ -53,6 +53,7 @@ impl Plugin for AdemPlugin {
             .init_resource::<WindowFocusState>()
             .init_resource::<FocusPause>()
             .init_resource::<CommandQueueRes>()
+            .init_resource::<PlayerNotices>()
             .init_resource::<EditorSelection>()
             .init_resource::<Localization>()
             .init_resource::<WorldGeneration>()
@@ -310,36 +311,40 @@ fn tick_world(
 pub(crate) fn apply_commands(
     mut queue: ResMut<CommandQueueRes>,
     mut state: ResMut<GameState>,
+    mut notices: ResMut<PlayerNotices>,
     clock: Res<ClockRes>,
     mut sched: ResMut<SchedulerRes>,
     book: Res<CraftBookRes>,
 ) {
-    if queue.0.is_empty() {
-        return;
-    }
     if state.world.is_none() {
         queue.0.clear();
+        notices.0.clear();
         return;
     }
-    let actor = state.controlled;
-    let GameState {
-        world,
-        dirty_tiles,
-        ..
-    } = &mut *state;
-    let Some(world) = world.as_mut() else {
-        return;
-    };
-    queue.0.apply_all(
-        world,
-        actor,
-        dirty_tiles,
-        &mut sched.0,
-        clock.0.tick,
-        &book.0,
-    );
-    for pos in world.render_dirty.drain(..) {
-        dirty_tiles.decor(pos.unpack());
+    if !queue.0.is_empty() {
+        let actor = state.controlled;
+        let GameState {
+            world,
+            dirty_tiles,
+            ..
+        } = &mut *state;
+        let Some(world) = world.as_mut() else {
+            return;
+        };
+        queue.0.apply_all(
+            world,
+            actor,
+            dirty_tiles,
+            &mut sched.0,
+            clock.0.tick,
+            &book.0,
+        );
+        for pos in world.render_dirty.drain(..) {
+            dirty_tiles.decor(pos.unpack());
+        }
+    }
+    if let Some(world) = state.world.as_mut() {
+        notices.0.append(&mut world.notices);
     }
 }
 

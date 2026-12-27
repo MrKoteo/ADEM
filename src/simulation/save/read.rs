@@ -29,8 +29,9 @@ use entities::{read_entities, read_settlements};
 use reader::Reader;
 use scheduler::read_task_kind;
 use world::{
-    read_heightmap, read_hut_claims, read_item_entities, read_projectile, read_sparse_containers,
-    read_sparse_crops, read_sparse_items, read_sparse_objects, read_sparse_u16, read_stuck_spear,
+    read_heightmap, read_hut_claims, read_item_entities, read_mine_tunnels, read_projectile,
+    read_resource_layers, read_sparse_containers, read_sparse_crops, read_sparse_items,
+    read_sparse_objects, read_stuck_spear,
 };
 
 /// Читает только заголовок сохранения (для списка слотов).
@@ -102,7 +103,7 @@ pub fn load_game(bytes: &[u8]) -> Result<SavedGame, SaveError> {
             _ => return Err(SaveError::BadData("тип слоя рельефа")),
         };
         let heights = read_heightmap(&mut r)?;
-        let resources = read_sparse_u16(&mut r, ResourceKind::from_discriminant)?;
+        let resources = read_resource_layers(&mut r)?;
         let objects = read_sparse_objects(&mut r)?;
         let items = read_sparse_items(&mut r)?;
         let crops = read_sparse_crops(&mut r)?;
@@ -110,10 +111,15 @@ pub fn load_game(bytes: &[u8]) -> Result<SavedGame, SaveError> {
         // Контейнер существует только у тайла станции и по размеру совпадает
         // с ёмкостью её вида; разъехавшиеся слои — повреждение.
         validate_container_layer(&objects, &containers)?;
-        let extras = if items.is_empty() && crops.is_empty() && containers.is_empty() {
+        let extras = if resources.is_empty()
+            && items.is_empty()
+            && crops.is_empty()
+            && containers.is_empty()
+        {
             None
         } else {
             Some(Box::new(ChunkExtras {
+                resources,
                 items,
                 crops,
                 containers,
@@ -122,7 +128,6 @@ pub fn load_game(bytes: &[u8]) -> Result<SavedGame, SaveError> {
         chunks.push(crate::simulation::chunk::Chunk {
             terrain,
             heights,
-            resources,
             objects,
             extras,
         });
@@ -135,6 +140,7 @@ pub fn load_game(bytes: &[u8]) -> Result<SavedGame, SaveError> {
     let settlements = read_settlements(&mut r, size.tiles())?;
 
     let hut_claims = read_hut_claims(&mut r, side)?;
+    let mines = read_mine_tunnels(&mut r, side)?;
 
     // Снаряды и воткнутые копья.
     let next_projectile_id = r.read_u64()?;
@@ -250,6 +256,8 @@ pub fn load_game(bytes: &[u8]) -> Result<SavedGame, SaveError> {
         craft_book: Default::default(),
         settlements,
         hut_claims,
+        mines,
+        notices: Vec::new(),
         object_index: Default::default(),
         render_dirty: Vec::new(),
     };

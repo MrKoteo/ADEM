@@ -162,6 +162,16 @@ pub enum Command {
     PlayerWake,
     /// Действие UI: учёт усталости за `count` изготовленных предметов.
     PlayerCraft { count: u32 },
+    /// Действие игрока: войти в шахту или выйти из неё.
+    PlayerUseMine { pos: TilePos },
+    /// Действие игрока: выбрать секцию шахты (Ctrl+LMB по территории).
+    PlayerSelectMineSection { pos: TilePos },
+    /// Действие игрока: прокопать туннель к соседнему тайлу территории.
+    PlayerExpandMine { pos: TilePos },
+    /// Действие игрока: удар киркой в шахте по выбранной секции.
+    PlayerMine,
+    /// Действие игрока: геомолоток по тайлу (ПКМ).
+    PlayerProspect { pos: TilePos },
 }
 
 /// Очередь команд FIFO. Применяется app-слоем каждый кадр; порядок
@@ -243,7 +253,12 @@ impl CommandQueue {
                 | Command::PlayerEat
                 | Command::PlayerSleepInHut { .. }
                 | Command::PlayerWake
-                | Command::PlayerCraft { .. } => {
+                | Command::PlayerCraft { .. }
+                | Command::PlayerUseMine { .. }
+                | Command::PlayerSelectMineSection { .. }
+                | Command::PlayerExpandMine { .. }
+                | Command::PlayerMine
+                | Command::PlayerProspect { .. } => {
                     player::apply(world, actor, command, dirty, sched, tick)
                 }
                 Command::StationMoveItem { .. }

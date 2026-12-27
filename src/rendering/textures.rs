@@ -33,7 +33,7 @@ use crate::simulation::{
 };
 
 /// Число слотов `ObjectKind` (природные 0–4 и постройки 5–11).
-const OBJECT_KIND_SLOTS: usize = 13;
+const OBJECT_KIND_SLOTS: usize = 14;
 
 /// Число текстур стадий культур (плотная раскладка `[культура][стадия]`).
 const CROP_TEXTURE_COUNT: usize = CROP_KIND_COUNT * MAX_CROP_STAGES;

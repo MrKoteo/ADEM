@@ -1,6 +1,7 @@
 //! UI: нижняя панель, FPS-счётчик, модальные меню, инвентарь, станции.
 
 pub mod bottom_panel;
+pub mod building_menu;
 pub mod construction;
 pub mod creative;
 pub mod fps;
@@ -14,6 +15,8 @@ pub mod inventory;
 pub mod loading;
 pub mod menu_bg;
 pub mod menus;
+pub mod messages;
+pub mod mine_menu;
 pub mod settings_window;
 pub mod pause_menu;
 pub mod stations;
@@ -156,6 +159,8 @@ impl Plugin for UiPlugin {
             .add_plugins(health::HealthPlugin)
             .add_plugins(hotbar::HotbarPlugin)
             .add_plugins(hut_menu::HutMenuPlugin)
+            .add_plugins(mine_menu::MineMenuPlugin)
+            .add_plugins(messages::MessagesPlugin)
             .add_plugins(construction::ConstructionPlugin)
             .add_plugins(stations::StationPlugin)
             .add_plugins(inspector::InspectorPlugin)

@@ -17,7 +17,8 @@
 //!     чанки по порядку (row-major):
 //!       рельеф:   tag u8: 0 = Uniform + TileType u8 | 1 = Full + 256 байт
 //!       высоты:   tag u8: 0 = Uniform + u8 | 1 = Full + 256 байт
-//!       ресурсы:  u16 count + [index u8, kind u8, amount u16] по индексам
+//!       ресурсы:  u8 число непустых видов + [kind u8, u16 count,
+//!                 (index u8, amount u16)...] по видам
 //!       объекты:  u16 count + [index u8, kind u8, stage u8, charge u16]
 //!       предметы: u16 count + [index u8, stack] по индексам
 //!       культуры: u16 count + [index u8, kind u8, stage u8] по индексам
@@ -46,6 +47,8 @@
 //!   заявки шалашей:
 //!     count u32 + [x u32, y u32, житель1 u64, житель2 u64] по (y, x);
 //!     0 в слоте жителя — место свободно
+//!   туннели шахт:
+//!     count u32 + [x u32, y u32] по (y, x)
 //!   снаряды:
 //!     next_projectile_id u64
 //!     count   u32 + [id u64, kind u8, ox f32, oy f32, tx f32, ty f32,
@@ -84,7 +87,7 @@ use std::fmt;
 
 /// Версия формата сохранения. При несовместимых изменениях — увеличить
 /// и решить, поддерживать ли чтение старых версий.
-pub const SAVE_FORMAT_VERSION: u32 = 13;
+pub const SAVE_FORMAT_VERSION: u32 = 14;
 
 /// MAGIC в начале файла.
 pub(super) const MAGIC: [u8; 4] = *b"ADEM";

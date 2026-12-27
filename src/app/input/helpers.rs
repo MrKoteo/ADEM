@@ -118,7 +118,7 @@ pub(crate) fn entity_at(
             return;
         }
         // Существо в шалаше визуально скрыто — курсором не выделяется.
-        if entity.is_inside_hut(world) {
+        if entity.is_inside_building(world) {
             return;
         }
         // Границы ещё не отсканированы (текстура не догрузилась) — существо

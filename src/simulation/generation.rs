@@ -21,7 +21,7 @@ mod hydrology;
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng}; // Bevy 0.20 / rand 0.10: RngExt вместо Rng
 
-use super::chunk::{ResourceDeposit, SparseLayer, TerrainTiles, CHUNK_SIZE, CHUNK_TILES};
+use super::chunk::{SparseLayer, TerrainTiles, CHUNK_SIZE, CHUNK_TILES};
 use super::climate::CLIMATE_CELL_TILES;
 use super::entities::EntityKind;
 use super::heightmap::{Heightmap, HEIGHT_MAX};
@@ -166,6 +166,9 @@ pub fn generate_world_with_archetype(
         return None;
     }
     drop(heights);
+    if !place_ore_veins(&mut world, seed, cancelled) {
+        return None;
+    }
     progress(STAGE_CONTENT);
 
     let mut rng = StdRng::seed_from_u64(seed ^ 0x5EED_AAAA_BBBB_CCCC);
@@ -485,7 +488,7 @@ fn place_content(
             // строго возрастают) и одним блоком отдаются слою — без O(n)
             // сдвигов при каждой вставке.
             let mut objects = thin_vec::ThinVec::new();
-            let mut resources = thin_vec::ThinVec::new();
+            let mut clay = thin_vec::ThinVec::new();
             let mut terrain_changed = false;
             for ly in 0..CHUNK_SIZE {
                 for lx in 0..CHUNK_SIZE {
@@ -540,31 +543,16 @@ fn place_content(
                         _ => {}
                     }
 
-                    // Ресурсы: медь на камне, глина на низкой земле/траве.
-                    if chunk.terrain.get(idx) == TileType::Stone
-                        && rng.random::<f32>() < 0.10
-                    {
-                        resources.push((
-                            idx as u8,
-                            ResourceDeposit {
-                                kind: ResourceKind::Copper,
-                                amount: 20 + rng.random_range(0..80),
-                            },
-                        ));
-                    } else if matches!(
+                    // Глина на низкой земле/траве; руды генерируются жилами
+                    // отдельным проходом.
+                    if matches!(
                         chunk.terrain.get(idx),
                         TileType::Grass | TileType::Dirt
                     ) && height < TREE_LINE_SUB
                         && rng.random::<f32>() < 0.02
                     {
                         terrain_changed |= chunk.terrain.set(idx, TileType::Clay);
-                        resources.push((
-                            idx as u8,
-                            ResourceDeposit {
-                                kind: ResourceKind::Clay,
-                                amount: 30 + rng.random_range(0..50),
-                            },
-                        ));
+                        clay.push((idx as u8, 30 + rng.random_range(0..50)));
                     }
                 }
             }
@@ -572,7 +560,121 @@ fn place_content(
                 chunk.terrain.try_compress();
             }
             chunk.objects = SparseLayer::from_sorted(objects);
-            chunk.resources = SparseLayer::from_sorted(resources);
+            if !clay.is_empty() {
+                chunk
+                    .extras_mut()
+                    .resources
+                    .set_layer(ResourceKind::Clay, SparseLayer::from_sorted(clay));
+            }
+        }
+    }
+    true
+}
+
+/// Средняя частота жил на чанк: медь — одна жила на 5×5 чанков,
+/// олово — на 8×8 чанков. Балансировка — этими константами.
+pub const COPPER_VEIN_CHANCE_PER_CHUNK: f32 = 1.0 / 25.0;
+pub const TIN_VEIN_CHANCE_PER_CHUNK: f32 = 1.0 / 64.0;
+
+/// Параметры жилы: большой радиус, вытянутость и запас в ядре.
+const VEIN_RADIUS_MIN_TILES: i32 = 8;
+const VEIN_RADIUS_MAX_TILES: i32 = 16;
+const VEIN_ELONGATION_PERCENT_MIN: i32 = 150;
+const VEIN_ELONGATION_PERCENT_MAX: i32 = 250;
+const VEIN_CORE_AMOUNT_MIN: u16 = 20_000;
+const VEIN_CORE_AMOUNT_MAX: u16 = 60_000;
+
+/// Жила руды: вытянутый эллипс с плавным спадом запаса к краям.
+struct OreVein {
+    center: TilePos,
+    radius_x: f32,
+    radius_y: f32,
+    cos: f32,
+    sin: f32,
+    core: f32,
+    kind: ResourceKind,
+}
+
+impl OreVein {
+    /// Запас в тайле на смещении от центра; 0 вне жилы.
+    fn amount_at(&self, dx: i32, dy: i32) -> u16 {
+        let dx = dx as f32;
+        let dy = dy as f32;
+        let lx = dx * self.cos + dy * self.sin;
+        let ly = -dx * self.sin + dy * self.cos;
+        let nx = lx / self.radius_x;
+        let ny = ly / self.radius_y;
+        let d2 = nx * nx + ny * ny;
+        if d2 >= 1.0 {
+            return 0;
+        }
+        let falloff = 1.0 - d2;
+        (self.core * falloff * falloff).round().min(u16::MAX as f32) as u16
+    }
+
+    fn apply(&self, world: &mut World) {
+        let radius = self.radius_x.ceil() as i32;
+        for dy in -radius..=radius {
+            for dx in -radius..=radius {
+                let amount = self.amount_at(dx, dy);
+                if amount == 0 {
+                    continue;
+                }
+                let pos = TilePos {
+                    x: self.center.x + dx,
+                    y: self.center.y + dy,
+                };
+                if world.contains_tile(pos) {
+                    world.add_resource(pos, self.kind, amount);
+                }
+            }
+        }
+    }
+}
+
+/// Генерирует рудные жилы под любыми тайлами; перекрытия суммируются
+/// с насыщением, каждый вид хранится в своём слое. Отдельный RNG-поток.
+fn place_ore_veins(world: &mut World, seed: u64, cancelled: &dyn Fn() -> bool) -> bool {
+    let chunks_per_side = world.chunks_per_side;
+    let mut rng = StdRng::seed_from_u64(seed ^ 0x0BE5_7E47_51A1_77E5);
+    for cy in 0..chunks_per_side {
+        if cancelled() {
+            return false;
+        }
+        for cx in 0..chunks_per_side {
+            for kind in [ResourceKind::Copper, ResourceKind::Tin] {
+                let chance = match kind {
+                    ResourceKind::Copper => COPPER_VEIN_CHANCE_PER_CHUNK,
+                    ResourceKind::Tin => TIN_VEIN_CHANCE_PER_CHUNK,
+                    _ => unreachable!(),
+                };
+                if rng.random::<f32>() >= chance {
+                    continue;
+                }
+                let radius = rng.random_range(VEIN_RADIUS_MIN_TILES..=VEIN_RADIUS_MAX_TILES);
+                let elongation = rng.random_range(
+                    VEIN_ELONGATION_PERCENT_MIN..=VEIN_ELONGATION_PERCENT_MAX,
+                ) as f32 / 100.0;
+                let core = rng.random_range(VEIN_CORE_AMOUNT_MIN..=VEIN_CORE_AMOUNT_MAX) as f32;
+                let angle = rng.random::<f32>() * std::f32::consts::PI;
+                let (sin, cos) = angle.sin_cos();
+                let center = TilePos {
+                    x: cx as i32 * CHUNK_SIZE as i32  +  rng.random_range(0..CHUNK_SIZE as i32),
+                    y: cy as i32 * CHUNK_SIZE as i32  +  rng.random_range(0..CHUNK_SIZE as i32),
+                };
+                let radius_x = radius as f32;
+                let radius_y = radius as f32 / elongation;
+                OreVein {
+                    center,
+                    radius_x,
+                    radius_y,
+                    cos,
+                    sin,
+                    core,
+                    kind,
+                }
+                .apply(world);
+            }
         }
     }
     true

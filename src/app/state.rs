@@ -376,6 +376,10 @@ pub struct SchedulerRes(pub Scheduler);
 #[derive(Resource, Default)]
 pub struct CommandQueueRes(pub CommandQueue);
 
+/// Уведомления симуляции, ожидающие разбора UI (transient).
+#[derive(Resource, Default)]
+pub struct PlayerNotices(pub Vec<crate::simulation::WorldNotice>);
+
 /// Выделение существа в редакторе: подсветка под курсором и выбранное
 /// существо (белый контур). Жизненным циклом окна-инспектора больше не
 /// управляет — им владеет `ui::inspector::InspectorUi`.

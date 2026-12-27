@@ -98,11 +98,70 @@ impl TerrainTiles {
     }
 }
 
-/// Залежь ресурса на тайле.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct ResourceDeposit {
-    pub kind: ResourceKind,
-    pub amount: u16,
+/// Разреженные слои ресурсов по видам: у каждого вида свой слой
+/// «индекс тайла → запас». Пустые слои и записи не хранятся.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResourceLayers {
+    layers: [SparseLayer<u16>; ResourceKind::LAYERED.len()],
+}
+
+impl Default for ResourceLayers {
+    fn default() -> Self {
+        Self {
+            layers: std::array::from_fn(|_| SparseLayer::new()),
+        }
+    }
+}
+
+impl ResourceLayers {
+    pub fn amount(&self, kind: ResourceKind, idx: u8) -> u16 {
+        kind.layer_index()
+            .and_then(|layer| self.layers[layer].get(&idx))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Записывает запас вида на тайле; 0 убирает запись и освобождает слой.
+    pub fn set(&mut self, kind: ResourceKind, idx: u8, amount: u16) {
+        let Some(index) = kind.layer_index() else {
+            return;
+        };
+        let layer = &mut self.layers[index];
+        if amount == 0 {
+            layer.remove(&idx);
+            layer.release_if_empty();
+        } else {
+            layer.insert(idx, amount);
+        }
+    }
+
+    /// Прибавляет запас с насыщением до `u16::MAX`; возвращает новое значение.
+    pub fn add_saturating(&mut self, kind: ResourceKind, idx: u8, amount: u16) -> u16 {
+        let total = self.amount(kind, idx).saturating_add(amount);
+        self.set(kind, idx, total);
+        total
+    }
+
+    pub fn layer(&self, kind: ResourceKind) -> Option<&SparseLayer<u16>> {
+        let index = kind.layer_index()?;
+        Some(&self.layers[index])
+    }
+
+    pub(crate) fn set_layer(&mut self, kind: ResourceKind, layer: SparseLayer<u16>) {
+        if let Some(index) = kind.layer_index() {
+            self.layers[index] = layer;
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.layers.iter().all(SparseLayer::is_empty)
+    }
+
+    /// Выделенные буферы слоёв без размера самой структуры (он уже входит
+    /// в `ChunkExtras::memory_bytes`).
+    pub fn memory_bytes(&self) -> u64 {
+        self.layers.iter().map(SparseLayer::memory_bytes).sum()
+    }
 }
 
 /// Итератор по парам `(&key, &value)` разреженного слоя.
@@ -261,11 +320,12 @@ impl<'a, T> IntoIterator for &'a SparseLayer<T> {
     }
 }
 
-/// Редкие слои чанка: предметы на земле, культуры и контейнеры станций.
-/// Выделяются одним блоком только при появлении хотя бы одного элемента;
-/// опустевший блок освобождается целиком.
+/// Редкие слои чанка: ресурсы по видам, предметы на земле, культуры и
+/// контейнеры станций. Выделяются одним блоком только при появлении хотя бы
+/// одного элемента; опустевший блок освобождается целиком.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct ChunkExtras {
+    pub resources: ResourceLayers,
     pub items: SparseLayer<ItemStack>,
     pub crops: SparseLayer<Crop>,
     pub containers: SparseLayer<Container>,
@@ -273,10 +333,14 @@ pub struct ChunkExtras {
 
 impl ChunkExtras {
     pub fn is_empty(&self) -> bool {
-        self.items.is_empty() && self.crops.is_empty() && self.containers.is_empty()
+        self.resources.is_empty()
+            && self.items.is_empty()
+            && self.crops.is_empty()
+            && self.containers.is_empty()
     }
     pub fn memory_bytes(&self) -> u64 {
         std::mem::size_of::<Self>() as u64
+            + self.resources.memory_bytes()
             + self.items.memory_bytes()
             + self.crops.memory_bytes()
             + self.containers.memory_bytes()
@@ -290,11 +354,9 @@ pub struct Chunk {
     pub terrain: TerrainTiles,
     /// Высоты тайлов 0..255 (0 — океан/море по умолчанию).
     pub heights: Heightmap,
-    /// Ресурсы по линейному индексу тайла 0..256.
-    pub resources: SparseLayer<ResourceDeposit>,
     /// Объекты по линейному индексу тайла 0..256. Правило: один объект на тайл.
     pub objects: SparseLayer<WorldObject>,
-    /// Предметы на земле, культуры и контейнеры — только у чанков с ними.
+    /// Ресурсы, предметы на земле, культуры и контейнеры — только у чанков с ними.
     pub(crate) extras: Option<Box<ChunkExtras>>,
 }
 
@@ -304,10 +366,12 @@ impl Chunk {
         Self {
             terrain: TerrainTiles::uniform(TileType::Empty),
             heights: Heightmap::uniform(0),
-            resources: SparseLayer::new(),
             objects: SparseLayer::new(),
             extras: None,
         }
+    }
+    pub fn resources(&self) -> Option<&ResourceLayers> {
+        self.extras.as_deref().map(|extras| &extras.resources)
     }
     /// Редкие слои чанка, если они когда-либо выделялись.
     pub fn extras(&self) -> Option<&ChunkExtras> {
@@ -321,7 +385,7 @@ impl Chunk {
     pub fn extras_mut_if_present(&mut self) -> Option<&mut ChunkExtras> {
         self.extras.as_deref_mut()
     }
-    /// Освобождает блок редких слоёв, если все три слоя пусты.
+    /// Освобождает блок редких слоёв, если все его слои пусты.
     pub fn prune_extras(&mut self) {
         if self.extras.as_ref().is_some_and(|extras| extras.is_empty()) {
             self.extras = None;

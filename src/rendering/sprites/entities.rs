@@ -270,7 +270,7 @@ pub(crate) fn update_entity_sprites(
             return;
         }
         // Человек в шалаше визуально «ушёл внутрь»: Bevy-сущность спрайта не создаётся (и удаляется, если была).
-        if entity.is_inside_hut(world) {
+        if entity.is_inside_building(world) {
             return;
         }
         let texture = atlases.entity(entity);

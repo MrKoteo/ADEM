@@ -18,7 +18,7 @@ fn chunk_empty_by_default() {
         assert_eq!(c.heights.get(idx), SEA_LEVEL);
     }
     assert_eq!(c.heights.uniform_value(), Some(SEA_LEVEL));
-    assert!(c.resources.is_empty());
+    assert!(c.resources().is_none());
     assert!(c.objects.is_empty());
 }
 

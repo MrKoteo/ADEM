@@ -34,6 +34,7 @@ mod fishing;
 mod hologram;
 mod lenses;
 mod lighting;
+mod mine_overlay;
 mod particles;
 mod sprites;
 mod terrain;
@@ -48,6 +49,7 @@ pub(crate) use sprites::{
     update_entity_sprite_visuals, update_entity_sprites, update_item_count_labels,
     update_item_entity_sprites, update_selection_outlines,
 };
+#[cfg(test)] pub(crate) use mine_overlay::test_tile_overlay_meshes;
 #[cfg(test)] pub(crate) use sprites::dilate_mask;
 pub(crate) use terrain::{
     BlockPos, LodTransition, MAX_LOD, RenderMetrics, TARGET_CELL_PX,
@@ -65,8 +67,10 @@ impl Plugin for RenderingPlugin {
         app.add_plugins((
             MaterialPlugin::<terrain::TerrainMaterial>::default(),
             Material2dPlugin::<lighting::DarknessMaterial>::default(),
+            Material2dPlugin::<mine_overlay::MineOverlayMaterial>::default(),
         ))
             .add_systems(PreStartup, textures::load_game_textures)
+            .init_resource::<mine_overlay::MineOverlay>()
             .init_resource::<TerrainRender>()
             .init_resource::<RenderMetrics>()
             .init_resource::<sprites::EntitySprites>()
@@ -137,6 +141,12 @@ impl Plugin for RenderingPlugin {
                     .after(crate::app::camera::update_camera_transforms),
             )
             .add_systems(Update, update_build_hologram.after(crate::app::camera::update_camera_transforms))
+            .add_systems(
+                Update,
+                mine_overlay::update_mine_overlay
+                    .after(crate::app::plugin::apply_commands)
+                    .after(crate::app::camera::update_camera_transforms),
+            )
             // Боевые визуализации: след взмаха, снаряды, воткнутые копья.
             .add_plugins(combat::CombatFxPlugin)
             // Частицы (отдельный атлас) и визуализация рыбалки.

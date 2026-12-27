@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::num::NonZeroU32;
 
-use super::chunk::{Chunk, ResourceDeposit, TerrainTiles, CHUNK_SIZE};
+use super::chunk::{Chunk, TerrainTiles, CHUNK_SIZE};
 use super::climate::{build_climate_maps, ClimateMap, MoistureMap};
 use super::combat::{Projectile, StuckSpear};
 use super::containers::Container;
@@ -14,6 +14,8 @@ use super::heightmap::SEA_LEVEL;
 use super::item_entity::{ItemEntities, ItemEntity, ItemScratch};
 use super::items::ItemStack;
 use super::knowledge::KnowledgeCatalog;
+use super::mine::MineStore;
+use super::notices::WorldNotice;
 use super::objects::{BuildingKind, ObjectKind, WorldObject};
 use super::settlement::Settlements;
 use super::spatial_index::ObjectIndex;
@@ -183,6 +185,10 @@ pub struct World {
     pub building_breaks: HashMap<PackedTilePos, BuildingBreak>,
     /// Жители своих домов.
     pub hut_claims: HashMap<TilePos, HutClaim>,
+    /// Постоянные туннели шахт (без владельца, переживают снос шахты).
+    pub mines: MineStore,
+    /// Очередь структурных уведомлений игроку (transient, не сохраняется).
+    pub notices: Vec<WorldNotice>,
     /// Прогресс рубки деревьев (транзиент, в сейв не пишется): число
     /// принятых ударов топором по тайлу и тик последнего удара. Ключ —
     /// тайл дерева; дерево падает с `TREE_CHOP_HITS`-го удара.
@@ -283,7 +289,6 @@ impl World {
                 bytes += 256 * size_of::<TileType>();
             }
             bytes += chunk.heights.memory_bytes();
-            bytes += chunk.resources.memory_bytes();
             bytes += chunk.objects.memory_bytes();
             if let Some(extras) = chunk.extras() {
                 bytes += extras.memory_bytes();
@@ -301,6 +306,8 @@ impl World {
         }
         bytes += map_bytes(&self.building_breaks);
         bytes += map_bytes(&self.hut_claims);
+        bytes += self.mines.memory_bytes();
+        bytes += (self.notices.capacity() as u64) * size_of::<WorldNotice>();
         bytes += map_bytes(&self.tree_chops);
         bytes += self.settlements.memory_bytes();
         bytes += self.climate.memory_bytes();
@@ -339,6 +346,8 @@ impl World {
             item_entities: ItemEntities::default(),
             building_breaks: HashMap::new(),
             hut_claims: HashMap::new(),
+            mines: MineStore::default(),
+            notices: Vec::new(),
             tree_chops: HashMap::new(),
             fauna_scratch: FaunaScratch::default(),
             entity_scratch: EntityScratch::default(),
@@ -362,6 +371,11 @@ impl World {
             eprintln!("crafts: {error}");
         }
         self.craft_book = loaded.book;
+    }
+
+    /// Добавляет уведомление игроку (разбирается app-слоем каждый кадр).
+    pub fn push_notice(&mut self, notice: WorldNotice) {
+        self.notices.push(notice);
     }
 
     /// Ссылка на чанк по его позиции.
@@ -441,18 +455,46 @@ impl World {
         changed
     }
 
-    /// Меняет ресурс тайла; `None` или нулевое количество убирает запись —
-    /// слой разреженный, пустые тайлы в нём не хранятся.
-    #[cfg(test)]// генерация пишет слой чанка напрямую; API нужен тестам
+    /// Запас ресурса в тайле. `0` — ресурса этого вида нет.
+    pub fn resource_amount(&self, pos: TilePos, kind: ResourceKind) -> u16 {
+        if !self.contains_tile(pos) {
+            return 0;
+        }
+        let (cpos, idx) = split_tile_pos(pos);
+        self.chunk(cpos)
+            .extras()
+            .map_or(0, |extras| extras.resources.amount(kind, idx))
+    }
+
+    /// Меняет запас ресурса вида на тайле; 0 убирает запись, а пустой
+    /// `ChunkExtras` освобождается целиком.
     pub fn set_resource(&mut self, pos: TilePos, kind: ResourceKind, amount: u16) {
+        if !self.contains_tile(pos) || kind.layer_index().is_none() {
+            return;
+        }
         let (cpos, idx) = split_tile_pos(pos);
         let chunk = self.chunk_mut(cpos);
-        if kind == ResourceKind::None || amount == 0 {
-            chunk.resources.remove(&idx);
-            chunk.resources.release_if_empty();
+        if amount == 0 {
+            if let Some(extras) = chunk.extras_mut_if_present() {
+                extras.resources.set(kind, idx, 0);
+            }
+            chunk.prune_extras();
         } else {
-            chunk.resources.insert(idx, ResourceDeposit { kind, amount });
+            chunk.extras_mut().resources.set(kind, idx, amount);
         }
+    }
+
+    /// Прибавляет запас ресурса с насыщением до `u16::MAX`.
+    pub fn add_resource(&mut self, pos: TilePos, kind: ResourceKind, amount: u16) -> u16 {
+        if !self.contains_tile(pos) || kind.layer_index().is_none() {
+            return 0;
+        }
+        if amount == 0 {
+            return self.resource_amount(pos, kind);
+        }
+        let (cpos, idx) = split_tile_pos(pos);
+        let resources = &mut self.chunk_mut(cpos).extras_mut().resources;
+        resources.add_saturating(kind, idx, amount)
     }
 
     /// Ставит объект на тайл или убирает его.

@@ -206,6 +206,8 @@ pub struct HumanMind {
     pub cooking: Option<crate::simulation::items::ItemStack>,
     /// Тик готовности текущего блюда. Transient.
     pub cook_finish_tick: u64,
+    /// Выбранная секция текущей шахты. Transient: при выходе сбрасывается.
+    pub mine_selection: Option<PackedTilePos>,
 }
 
 /// Цель автономного поведения человека (ИИ выживания, simulation/ai.rs).
@@ -258,6 +260,7 @@ impl HumanMind {
             share_ready_tick: 0,
             cooking: None,
             cook_finish_tick: 0,
+            mine_selection: None,
         }
     }
 

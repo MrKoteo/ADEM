@@ -188,7 +188,7 @@ pub(crate) fn update_selection_outlines(
             .filter(|&id| world.entities.get(id).is_some());
         let selected = selection.selected.filter(|&id| {
             world.entities.get(id).is_some_and(|entity| {
-                Some(id) != hovered && !entity.is_inside_hut(world)
+                Some(id) != hovered && !entity.is_inside_building(world)
             })
         });
         [hovered, selected]

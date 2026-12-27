@@ -174,7 +174,10 @@ pub fn capacity(kind: ObjectKind) -> Option<usize> {
         BuildingKind::Barrel => Some(BARREL_SLOTS),
         BuildingKind::Storage => Some(STORAGE_SLOTS),
         // Остальное контейнера не имеет: их сетка временная и живёт в UI.
-        BuildingKind::Workshop | BuildingKind::SmithingTable | BuildingKind::Hut => None,
+        BuildingKind::Workshop
+        | BuildingKind::SmithingTable
+        | BuildingKind::Hut
+        | BuildingKind::Mine => None,
     }
 }
 

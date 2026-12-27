@@ -54,6 +54,8 @@ pub enum BuildingKind {
     SmithingTable,
     /// Шалаш: ночлег на 2 человека (не станция, без контейнера).
     Hut,
+    /// Шахта: вход внутрь, добыча руды и прокладка туннелей.
+    Mine,
 }
 
 impl ObjectKind {
@@ -114,7 +116,7 @@ impl ObjectKind {
             2 => Some(Self::Rock),
             3 => Some(Self::AppleTree),
             4 => Some(Self::CherryBush),
-            5..=12 => BuildingKind::from_discriminant(value - 5).map(Self::Building),
+            5..=13 => BuildingKind::from_discriminant(value - 5).map(Self::Building),
             _ => None,
         }
     }
@@ -122,7 +124,7 @@ impl ObjectKind {
 
 impl BuildingKind {
     /// Все постройки в стабильном порядке (меню строительства, редактор).
-    pub const ALL: [BuildingKind; 8] = [
+    pub const ALL: [BuildingKind; 9] = [
         BuildingKind::Campfire,
         BuildingKind::Workshop,
         BuildingKind::Furnace,
@@ -131,6 +133,7 @@ impl BuildingKind {
         BuildingKind::Storage,
         BuildingKind::SmithingTable,
         BuildingKind::Hut,
+        BuildingKind::Mine,
     ];
 
     /// Рабочая станция ли постройка: открывается по ПКМ, имеет контейнер
@@ -145,7 +148,7 @@ impl BuildingKind {
             | BuildingKind::BlastFurnace
             | BuildingKind::Storage
             | BuildingKind::SmithingTable => true,
-            BuildingKind::Hut => false,
+            BuildingKind::Hut | BuildingKind::Mine => false,
         }
     }
 
@@ -160,6 +163,7 @@ impl BuildingKind {
             5 => Some(Self::Storage),
             6 => Some(Self::SmithingTable),
             7 => Some(Self::Hut),
+            8 => Some(Self::Mine),
             _ => None,
         }
     }
@@ -288,6 +292,13 @@ const STORAGE_COST: &[(ItemKind, u32)] = &[(ItemKind::Stick, 32)];
 
 const HUT_COST: &[(ItemKind, u32)] = &[(ItemKind::Stick, 12), (ItemKind::GrassBunch, 12)];
 
+const MINE_COST: &[(ItemKind, u32)] = &[
+    (ItemKind::TreeLog, 40),
+    (ItemKind::Rock, 40),
+    (ItemKind::Stick, 40),
+    (ItemKind::Cordage, 100),
+];
+
 /// Стоимость строительства постройки: предметы и количество. `None` — цена
 /// не задана. Цены построек собраны здесь, чтобы симуляция (команда
 /// строительства) и UI (голограмма, меню) читали одни и те же данные.
@@ -297,6 +308,7 @@ pub fn build_cost(kind: BuildingKind) -> Option<&'static [(ItemKind, u32)]> {
         BuildingKind::Workshop => Some(WORKSHOP_COST),
         BuildingKind::Storage => Some(STORAGE_COST),
         BuildingKind::Hut => Some(HUT_COST),
+        BuildingKind::Mine => Some(MINE_COST),
         _ => None,
     }
 }

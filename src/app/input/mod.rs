@@ -18,6 +18,7 @@ use crate::app::settings::{ControlAction, Settings};
 
 mod editor;
 mod helpers;
+mod mine;
 mod player;
 
 pub(crate) use editor::{editor_delete_input, editor_entity_drag};

@@ -35,7 +35,7 @@ pub(crate) struct GameTextures {
     /// Природные объекты в порядке `ObjectKind::ALL`.
     natural_objects: [Handle<Image>; 5],
     /// Постройки в порядке `BuildingKind::ALL`; у каждой — один «фейс».
-    buildings: [Handle<Image>; 8],
+    buildings: [Handle<Image>; BuildingKind::ALL.len()],
     /// Предметы по дискриминанту `ItemKind`.
     items: [Handle<Image>; ITEM_KIND_COUNT],
     /// Существа по `EntityKind as usize` (Wolf, Human, Rabbit).

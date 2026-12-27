@@ -429,6 +429,7 @@ fn building_content_id(kind: BuildingKind) -> &'static str {
         BuildingKind::Storage => "storage",
         BuildingKind::SmithingTable => "smithing_table",
         BuildingKind::Hut => "hut",
+        BuildingKind::Mine => "mine",
     }
 }
 

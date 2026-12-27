@@ -2,13 +2,14 @@
 //! Разделы формата — в doc-комментарии `save/mod.rs`; порядок записи
 //! должен совпадать с порядком чтения `read.rs` до байта.
 
-use crate::simulation::chunk::{SparseLayer, TerrainTiles};
+use crate::simulation::chunk::{ResourceLayers, SparseLayer, TerrainTiles};
 use crate::simulation::heightmap::Heightmap;
 use crate::simulation::entities::{EntityStore, HumanMind};
 use crate::simulation::items::{ItemStack, MISC_SLOTS};
 use crate::simulation::objects::WorldObject;
 use crate::simulation::scheduler::{Scheduler, TaskKind};
 use crate::simulation::settlement::Settlements;
+use crate::simulation::tile::ResourceKind;
 use crate::simulation::time::GameClock;
 use crate::simulation::world::{HutClaim, TilePos, World};
 use super::{MAGIC, SAVE_FORMAT_VERSION, SavedControl};
@@ -69,7 +70,7 @@ pub fn save_game_with_control(
             }
         }
         write_heightmap(&mut w, &chunk.heights);
-        write_sparse_u16(&mut w, &chunk.resources, |d| (d.kind as u8, d.amount));
+        write_resource_layers(&mut w, chunk.resources());
         write_sparse_objects(&mut w, &chunk.objects);
         if let Some(extras) = chunk.extras() {
             write_sparse_items(&mut w, &extras.items);
@@ -89,6 +90,7 @@ pub fn save_game_with_control(
     write_settlements(&mut w, &world.settlements);
 
     write_hut_claims(&mut w, &world.hut_claims);
+    write_mine_tunnels(&mut w, &world.mines);
 
     // Снаряды и воткнутые копья (порядок в Vec стабилен — детерминизм).
     write_u64(&mut w, world.next_projectile_id);
@@ -160,20 +162,32 @@ pub fn save_game_with_control(
 
     w
 }
-/// Пишет разреженный слой по возрастанию индексов (слой уже отсортирован).
-fn write_sparse_u16<T, F: Fn(&T) -> (u8, u16)>(
-    w: &mut Vec<u8>,
-    map: &SparseLayer<T>,
-    fields: F,
-) {
-    let count = map.len();
-    debug_assert!(count <= u16::MAX as usize);
-    write_u16(w, count as u16);
-    for (idx, value) in map.entries() {
-        w.push(*idx);
-        let (kind, amount) = fields(value);
-        w.push(kind);
-        write_u16(w, amount);
+/// Пишет слои ресурсов чанка: число непустых видов, затем для каждого
+/// [kind u8, count u16, (index u8, amount u16)...] по возрастанию индекса.
+fn write_resource_layers(w: &mut Vec<u8>, resources: Option<&ResourceLayers>) {
+    let active = ResourceKind::LAYERED
+        .iter()
+        .filter(|kind| {
+            resources
+                .and_then(|r| r.layer(**kind))
+                .is_some_and(|layer| !layer.is_empty())
+        })
+        .count();
+    w.push(active as u8);
+    for kind in ResourceKind::LAYERED {
+        let Some(layer) = resources.and_then(|r| r.layer(kind)) else {
+            continue;
+        };
+        if layer.is_empty() {
+            continue;
+        }
+        w.push(kind as u8);
+        debug_assert!(layer.len() <= u16::MAX as usize);
+        write_u16(w, layer.len() as u16);
+        for (idx, amount) in layer.entries() {
+            w.push(*idx);
+            write_u16(w, *amount);
+        }
     }
 }
 /// Пишет разреженный слой объектов.
@@ -264,6 +278,17 @@ fn write_settlements(w: &mut Vec<u8>, settlements: &Settlements) {
 }
 
 /// Пишет привязанных к домам жителей
+/// Пишет постоянные туннели шахт по (y, x).
+fn write_mine_tunnels(w: &mut Vec<u8>, mines: &crate::simulation::mine::MineStore) {
+    let tiles = mines.sorted_tunnels();
+    debug_assert!(tiles.len() <= u32::MAX as usize);
+    write_u32(w, tiles.len() as u32);
+    for pos in tiles {
+        write_u32(w, pos.x as u32);
+        write_u32(w, pos.y as u32);
+    }
+}
+
 fn write_hut_claims(w: &mut Vec<u8>, claims: &std::collections::HashMap<TilePos, HutClaim>) {
     debug_assert!(claims.len() <= u32::MAX as usize);
     write_u32(w, claims.len() as u32);

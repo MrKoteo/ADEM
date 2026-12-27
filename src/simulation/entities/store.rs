@@ -183,23 +183,33 @@ impl SimEntity {
         }
     }
 
-    /// «Внутри шалаша»: разумное существо лежит на тайле с шалашом.
-    /// Отдельного состояния/поля нет — вход ставит `Lying` и прижимает
-    /// позицию к центру тайла (см. `actions::enter_hut`), поэтому условие
-    /// дёшево и переживает сохранение/загрузку без новых полей формата.
+    /// Постройка, внутри которой находится разумное существо: лежит на
+    /// тайле с постройкой (вход прижимает к центру тайла и ставит `Lying`).
     /// Рендер такие существа не рисует: человек «ушёл внутрь».
-    pub fn is_inside_hut(&self, world: &World) -> bool {
+    pub fn inside_building_kind(&self, world: &World) -> Option<(BuildingKind, crate::simulation::TilePos)> {
         if !self.kind.is_sentient() || self.state != EntityState::Lying {
-            return false;
+            return None;
         }
         let tile = self.pos.tile();
         let side = world.size.tiles() as i32;
         if tile.x < 0 || tile.y < 0 || tile.x >= side || tile.y >= side {
-            return false;
+            return None;
         }
-        world
-            .object_at(tile)
-            .is_some_and(|obj| obj.kind == ObjectKind::Building(BuildingKind::Hut))
+        match world.object_at(tile).map(|obj| obj.kind) {
+            Some(ObjectKind::Building(kind)) => Some((kind, tile)),
+            _ => None,
+        }
+    }
+
+    /// Внутри любой постройки-укрытия (шалаш, шахта).
+    pub fn is_inside_building(&self, world: &World) -> bool {
+        self.inside_building_kind(world).is_some()
+    }
+
+    /// Внутри шалаша.
+    pub fn is_inside_hut(&self, world: &World) -> bool {
+        self.inside_building_kind(world)
+            .is_some_and(|(kind, _)| kind == BuildingKind::Hut)
     }
 }
 

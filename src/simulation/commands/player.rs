@@ -87,6 +87,31 @@ pub(super) fn apply(
             actions::use_hut(world, actor, pos, actions::HUT_STAY_TICKS);
             true
         },
+        Command::PlayerUseMine { pos } => {
+            let Some(actor) = actor else { return false };
+            crate::simulation::mine::use_mine(world, actor, pos);
+            true
+        },
+        Command::PlayerSelectMineSection { pos } => {
+            let Some(actor) = actor else { return false };
+            crate::simulation::mine::select_mine_section(world, actor, pos);
+            true
+        },
+        Command::PlayerExpandMine { pos } => {
+            let Some(actor) = actor else { return false };
+            crate::simulation::mine::expand_mine(world, actor, pos);
+            true
+        },
+        Command::PlayerMine => {
+            let Some(actor) = actor else { return false };
+            crate::simulation::mine::mine_extract(world, actor, tick);
+            true
+        },
+        Command::PlayerProspect { pos } => {
+            let Some(actor) = actor else { return false };
+            crate::simulation::prospecting::prospect(world, actor, pos, tick);
+            true
+        },
         Command::PlayerDropItem { pos } => {
             let Some(actor) = actor else { return false };
             if actions::drop_item(world, actor, pos) {

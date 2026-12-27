@@ -29,6 +29,46 @@ fn tile_uv_table() -> Vec<[f32; 4]> {
 use crate::simulation::generation::generate_world;
 use crate::simulation::tile::TileType;
 use crate::simulation::world::WorldSize;
+use crate::simulation::TILE_SIZE;
+
+/// Квады подсветки шахты: рамка не перекрывает себя и не выходит за тайл,
+/// все треугольники имеют одинаковый обход.
+#[test]
+fn mine_overlay_fill_and_border_cover_expected_area() {
+    use crate::rendering::test_tile_overlay_meshes;
+    use crate::simulation::TilePos;
+
+    let world = crate::simulation::World::new(WorldSize::new(128), 1);
+    let pos = TilePos { x: 2, y: 3 };
+    let tile_size = TILE_SIZE * std::f32::consts::SQRT_2;
+    let ((fill_pos, fill_idx), (border_pos, border_idx)) =
+        test_tile_overlay_meshes(&world, pos);
+    let area = |positions: &[[f32; 3]], indices: &[u32]| {
+        let mut total = 0.0;
+        let (triangles, _) = indices.as_chunks::<3>();
+        for tri in triangles {
+            let a = positions[tri[0] as usize];
+            let b = positions[tri[1] as usize];
+            let c = positions[tri[2] as usize];
+            let cross = (b[0] - a[0]) * (c[1] - a[1])
+                - (b[1] - a[1]) * (c[0] - a[0]);
+            assert!(cross > 0.0, "треугольник должен смотреть в камеру");
+            total += cross * 0.5;
+        }
+        total
+    };
+    let full = tile_size * tile_size;
+    assert!((area(&fill_pos, &fill_idx) - full).abs() < 0.01);
+    let border_frac = 0.06;
+    let expected_border = full * (4.0 * border_frac - 4.0 * border_frac * border_frac);
+    assert!((area(&border_pos, &border_idx) - expected_border).abs() < 0.01);
+    let x0 = pos.x as f32 * tile_size;
+    let y0 = pos.y as f32 * tile_size;
+    for vertex in fill_pos.iter().chain(border_pos.iter()) {
+        assert!(vertex[0] >= x0 - 0.01 && vertex[0] <= x0 + tile_size + 0.01);
+        assert!(vertex[1] >= y0 - 0.01 && vertex[1] <= y0 + tile_size + 0.01);
+    }
+}
 
 /// LOD растёт при отдалении камеры: 0, пока ячейка не доросла до тайла,
 /// затем +1 на каждое удвоение масштаба, и не выходит за предел.

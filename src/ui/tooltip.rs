@@ -16,7 +16,7 @@ use crate::simulation::armor::protection_of;
 use crate::simulation::containers;
 use crate::simulation::crops::CropKind;
 use crate::simulation::items::{
-    HAND_ATTACK, ItemClass, ItemKind, ItemStack, SlotRef, ITEM_KIND_COUNT,
+    HAND_ATTACK, ItemClass, ItemKind, ItemStack, SlotRef, ToolClass, ITEM_KIND_COUNT,
 };
 use crate::simulation::knowledge::{KnowledgeCatalog, KnowledgeSet};
 use crate::simulation::time::TICKS_PER_SEC;
@@ -159,7 +159,10 @@ impl ItemTooltipStats {
                     color: style::STAT_FOOD,
                 });
             }
-            if kind.tool_class().is_some() {
+            if kind
+                .tool_class()
+                .is_some_and(|class| class != ToolClass::GeoProspecting)
+            {
                 let efficiency = format!("{:.1}", kind.tool_efficiency());
                 lines.push(StatLine {
                     text: loc.format("ui.tooltip_efficiency.text", &[&efficiency]),

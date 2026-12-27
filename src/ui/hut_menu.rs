@@ -4,7 +4,7 @@
 
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
-use bevy::ui_widgets::{Activate, ActivateOnPress, Button};
+use bevy::ui_widgets::Activate;
 
 use crate::app::localization::Localization;
 use crate::app::state::{CommandQueueRes, GameMode, GameState};
@@ -12,9 +12,12 @@ use crate::simulation::actions;
 use crate::simulation::commands::Command;
 use crate::simulation::objects::{BuildingKind, ObjectKind};
 use crate::simulation::TilePos;
-use crate::ui::window::HUT_MENU_Z;
-use crate::ui::{BlocksWorldInput, UiFont, set_text_if_neq};
+use crate::ui::building_menu::{
+    BuildingMenuButton, BuildingMenuHint, BuildingMenuLabel, cursor_over_menu_roots,
+    refresh_popup_button, spawn_building_menu,
+};
 use crate::ui::style;
+use crate::ui::{UiFont, set_text_if_neq};
 
 /// Открытое меню шалаша: целевой тайл и позиция у курсора для всплытия.
 #[derive(Resource, Default)]
@@ -42,31 +45,27 @@ impl HutMenuUi {
 
 /// Пункт меню шалаша.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
 pub enum HutMenuAction {
     /// Войти в шалаш или выйти из него.
-    ToggleEnter,
+    ToggleEnter = 0,
     /// Лечь спать.
-    Sleep,
+    Sleep = 1,
 }
 
-/// Маркер корня всплывающего меню.
+impl HutMenuAction {
+    fn from_id(id: u8) -> Option<Self> {
+        match id {
+            0 => Some(Self::ToggleEnter),
+            1 => Some(Self::Sleep),
+            _ => None,
+        }
+    }
+}
+
+/// Маркер корня всплывающего меню шалаша.
 #[derive(Component)]
 struct HutMenuRoot;
-
-/// Кнопка меню с действием.
-#[derive(Component, Clone, Copy)]
-#[require(Hovered)]
-struct HutMenuButton {
-    action: HutMenuAction,
-}
-
-/// Подпись кнопки меню.
-#[derive(Component)]
-struct HutMenuLabel(HutMenuAction);
-
-/// Строка-подсказка о недоступности сна.
-#[derive(Component)]
-struct HutMenuHint;
 
 /// Состояние шалаша для открытого меню захваченного существа.
 struct HutMenuStatus {
@@ -156,7 +155,20 @@ fn sync_hut_menu(
         for root in &roots {
             commands.entity(root).despawn();
         }
-        spawn_menu(&mut commands, &font, &localization, menu.cursor, windows.single().ok());
+        let buttons = [
+            (localization.get("ui.hut_enter.text"), HutMenuAction::ToggleEnter as u8),
+            (localization.get("ui.hut_sleep.text"), HutMenuAction::Sleep as u8),
+        ];
+        spawn_building_menu(
+            &mut commands,
+            &font,
+            localization.get("building.hut.name"),
+            &buttons,
+            "",
+            menu.cursor,
+            windows.single().ok(),
+            HutMenuRoot,
+        );
         return;
     }
     if roots.is_empty() {
@@ -172,10 +184,7 @@ fn sync_hut_menu(
     let Some(cursor) = window.cursor_position() else {
         return;
     };
-    let over_menu = root_nodes.iter().any(|(computed, transform)| {
-        crate::ui::cursor_over_node(window, computed, transform, cursor)
-    });
-    if !over_menu {
+    if !cursor_over_menu_roots(window, &root_nodes, cursor) {
         menu.close();
         for root in &roots {
             commands.entity(root).despawn();
@@ -183,123 +192,14 @@ fn sync_hut_menu(
     }
 }
 
-/// Спавнит всплывающую панель рядом с курсором в пределах окна.
-fn spawn_menu(
-    commands: &mut Commands,
-    font: &UiFont,
-    localization: &Localization,
-    cursor: Vec2,
-    window: Option<&Window>,
-) {
-    const PANEL_WIDTH: f32 = 230.0;
-    const PANEL_HEIGHT: f32 = 150.0;
-    const OFFSET: f32 = 12.0;
-    let (max_x, max_y) = window
-        .map(|window| {
-            (
-                (window.width() - PANEL_WIDTH).max(0.0),
-                (window.height() - PANEL_HEIGHT).max(0.0),
-            )
-        })
-        .unwrap_or((0.0, 0.0));
-    let left = (cursor.x + OFFSET).clamp(0.0, max_x);
-    let top = (cursor.y + OFFSET).clamp(0.0, max_y);
-
-    commands
-        .spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(left),
-                top: Val::Px(top),
-                width: Val::Px(PANEL_WIDTH),
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(8.0),
-                padding: UiRect::all(Val::Px(10.0)),
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: BorderRadius::all(Val::Px(10.0)),
-                ..default()
-            },
-            BackgroundColor(style::WINDOW_BACKGROUND),
-            BorderColor::all(style::WINDOW_BORDER),
-            GlobalZIndex(HUT_MENU_Z),
-            BlocksWorldInput,
-            HutMenuRoot,
-        ))
-        .with_children(|root| {
-            root.spawn((
-                Text::new(localization.get("building.hut.name")),
-                TextFont {
-                    font: font.0.clone().into(),
-                    font_size: 15.0.into(),
-                    ..default()
-                },
-                TextColor(style::TEXT),
-            ));
-            spawn_menu_button(root, font, HutMenuAction::ToggleEnter, localization);
-            spawn_menu_button(root, font, HutMenuAction::Sleep, localization);
-            root.spawn((
-                Text::new(String::new()),
-                TextFont {
-                    font: font.0.clone().into(),
-                    font_size: 12.0.into(),
-                    ..default()
-                },
-                TextColor(style::YELLOW),
-                HutMenuHint,
-            ));
-        });
-}
-
-/// Кнопка пункта меню с начальной подписью.
-fn spawn_menu_button(
-    parent: &mut ChildSpawnerCommands,
-    font: &UiFont,
-    action: HutMenuAction,
-    localization: &Localization,
-) {
-    let label = match action {
-        HutMenuAction::ToggleEnter => localization.get("ui.hut_enter.text"),
-        HutMenuAction::Sleep => localization.get("ui.hut_sleep.text"),
-    };
-    parent
-        .spawn((
-            Button,
-            Node {
-                width: Val::Percent(100.0),
-                height: Val::Px(32.0),
-                align_items: AlignItems::Center,
-                justify_content: JustifyContent::Center,
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: BorderRadius::all(Val::Px(6.0)),
-                ..default()
-            },
-            BackgroundColor(style::SURFACE),
-            BorderColor::all(style::BORDER),
-            ActivateOnPress,
-            HutMenuButton { action },
-        ))
-        .with_children(|button| {
-            button.spawn((
-                Text::new(label),
-                TextFont {
-                    font: font.0.clone().into(),
-                    font_size: 14.0.into(),
-                    ..default()
-                },
-                TextColor(style::TEXT),
-                HutMenuLabel(action),
-            ));
-        });
-}
-
 /// Обновляет подписи, доступность и подсказку по текущему состоянию мира.
 fn refresh_hut_menu(
     state: Res<GameState>,
     localization: Res<Localization>,
     menu: Res<HutMenuUi>,
-    mut buttons: Query<(&HutMenuButton, &mut BackgroundColor, &mut BorderColor, &Hovered)>,
-    mut labels: Query<(&HutMenuLabel, &mut Text, &mut TextColor)>,
-    mut hints: Query<&mut Text, (With<HutMenuHint>, Without<HutMenuLabel>)>,
+    mut buttons: Query<(&BuildingMenuButton, &mut BackgroundColor, &mut BorderColor, &Hovered)>,
+    mut labels: Query<(&BuildingMenuLabel, &mut Text, &mut TextColor)>,
+    mut hints: Query<&mut Text, (With<BuildingMenuHint>, Without<BuildingMenuLabel>)>,
 ) {
     let Some(target) = menu.target else {
         return;
@@ -308,37 +208,26 @@ fn refresh_hut_menu(
         return;
     };
     for (button, mut background, mut border, hovered) in &mut buttons {
-        let enabled = match button.action {
+        let Some(action) = HutMenuAction::from_id(button.0) else {
+            continue;
+        };
+        let enabled = match action {
             HutMenuAction::ToggleEnter => true,
             HutMenuAction::Sleep => status.can_sleep,
         };
-        let want_bg = if !enabled {
-            style::SURFACE_DISABLED
-        } else if hovered.get() {
-            style::SURFACE_HOVER
-        } else {
-            style::SURFACE
-        };
-        if background.0 != want_bg {
-            background.0 = want_bg;
-        }
-        let want_border = BorderColor::all(if hovered.get() && enabled {
-            style::SURFACE_ACTIVE
-        } else {
-            style::BORDER
-        });
-        if *border != want_border {
-            *border = want_border;
-        }
+        refresh_popup_button(hovered, enabled, &mut background, &mut border);
     }
     for (label, text, mut color) in &mut labels {
-        let want = match label.0 {
+        let Some(action) = HutMenuAction::from_id(label.0) else {
+            continue;
+        };
+        let want = match action {
             HutMenuAction::ToggleEnter if status.inside => localization.get("ui.hut_exit.text"),
             HutMenuAction::ToggleEnter => localization.get("ui.hut_enter.text"),
             HutMenuAction::Sleep => localization.get("ui.hut_sleep.text"),
         };
         set_text_if_neq(text, want);
-        let want_color = if label.0 == HutMenuAction::Sleep && !status.can_sleep {
+        let want_color = if action == HutMenuAction::Sleep && !status.can_sleep {
             style::TEXT_DIM
         } else {
             style::TEXT
@@ -359,12 +248,18 @@ fn refresh_hut_menu(
 /// Клик по пункту: отправляет команду симуляции и закрывает меню.
 fn on_hut_menu_activated(
     activate: On<Activate>,
-    buttons: Query<&HutMenuButton>,
+    buttons: Query<&BuildingMenuButton>,
     state: Res<GameState>,
     mut menu: ResMut<HutMenuUi>,
     mut queue: ResMut<CommandQueueRes>,
 ) {
+    if menu.target.is_none() {
+        return;
+    }
     let Ok(button) = buttons.get(activate.entity) else {
+        return;
+    };
+    let Some(action) = HutMenuAction::from_id(button.0) else {
         return;
     };
     let Some(pos) = menu.target else {
@@ -374,7 +269,7 @@ fn on_hut_menu_activated(
         menu.close();
         return;
     };
-    match button.action {
+    match action {
         HutMenuAction::ToggleEnter => {
             queue.0.push(Command::PlayerUseHut { pos });
         }

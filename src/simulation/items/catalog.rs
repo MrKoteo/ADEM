@@ -7,7 +7,7 @@ use crate::simulation::tile::ResourceKind;
 use super::{BodySlot, ItemClass, MAX_STACK};
 
 /// Число видов предметов (иконки UI, текстуры, массивы отображения).
-pub const ITEM_KIND_COUNT: usize = 93;
+pub const ITEM_KIND_COUNT: usize = 94;
 
 /// Вид предмета. Значения — стабильные идентификаторы (repr(u8));
 /// новые виды добавляются только в конец, чтобы не сдвигать существующие.
@@ -199,6 +199,8 @@ pub enum ItemKind {
     TreeLog,
     /// Универсальные семена: культура для посева задаётся тегом стека.
     Seeds,
+    /// Медный геологический молоток (поиск руд по ПКМ).
+    ProspectingHammerCopper,
 }
 
 impl ItemKind {
@@ -297,6 +299,7 @@ impl ItemKind {
         ItemKind::Torch,
         ItemKind::TreeLog,
         ItemKind::Seeds,
+        ItemKind::ProspectingHammerCopper,
     ];
 
     /// Вид предмета по стабильному значению u8 (сохранения).
@@ -400,6 +403,7 @@ impl ItemKind {
             ItemKind::Torch => "torch",
             ItemKind::TreeLog => "tree_log",
             ItemKind::Seeds => "seeds",
+            ItemKind::ProspectingHammerCopper => "prospecting_hammer_copper",
         }
     }
 
@@ -413,6 +417,8 @@ impl ItemKind {
     /// с производством).
     pub fn from_resource(kind: ResourceKind) -> Option<Self> {
         match kind {
+            ResourceKind::Copper => Some(Self::RawCopper),
+            ResourceKind::Tin => Some(Self::RawTin),
             ResourceKind::Stone => Some(Self::Rock),
             ResourceKind::Stick => Some(Self::Stick),
             _ => None,
@@ -512,7 +518,8 @@ impl ItemKind {
             | ItemKind::Charcoal
             | ItemKind::Torch
             | ItemKind::TreeLog
-            | ItemKind::Seeds => ItemClass::Misc,
+            | ItemKind::Seeds
+            | ItemKind::ProspectingHammerCopper => ItemClass::Misc,
             ItemKind::HelmetChainmail => ItemClass::Armor(BodySlot::Head),
             ItemKind::ChestplateChainmail => ItemClass::Armor(BodySlot::Chest),
             ItemKind::LeggingsChainmail => ItemClass::Armor(BodySlot::Legs),
@@ -546,7 +553,8 @@ impl ItemKind {
             | ItemKind::SawCopper
             | ItemKind::ShearsCopper
             | ItemKind::ShovelCopper
-            | ItemKind::SickleCopper => 1,
+            | ItemKind::SickleCopper
+            | ItemKind::ProspectingHammerCopper => 1,
             ItemKind::Stick
             | ItemKind::Rock
             | ItemKind::Apple
@@ -666,6 +674,7 @@ impl ItemKind {
             ItemKind::SickleCopper => Some(ToolClass::Sickle),
             ItemKind::ShearsCopper => Some(ToolClass::Shears),
             ItemKind::FishingRodPrimal => Some(ToolClass::FishingRod),
+            ItemKind::ProspectingHammerCopper => Some(ToolClass::GeoProspecting),
             // Класс Sword зарезервирован: мечей в игре пока нет.
             _ => None,
         }
@@ -768,6 +777,8 @@ pub enum ToolClass {
     Shears,
     /// Удочка: заброс в воду, ожидание клёва и подсечка.
     FishingRod,
+    /// Геологический молоток: разведка руд в тайле по ПКМ.
+    GeoProspecting,
 }
 
 /// Базовый радиус атаки в тайлах — расстояние от существа до цели.

@@ -16,8 +16,11 @@ use crate::simulation::actions;
 use crate::simulation::commands::Command;
 use crate::simulation::crops::CropKind;
 use crate::simulation::items::ItemKind;
+use crate::simulation::mine;
 use crate::simulation::objects::{BuildingKind, ObjectKind};
+use crate::simulation::prospecting;
 use crate::simulation::{EntityKind, TILE_SIZE, TilePos, TileType, ToolClass};
+use crate::ui::mine_menu::MineUi;
 use crate::ui::UiFont;
 use crate::ui::inventory::{InventoryRoot, InventoryUi};
 use crate::ui::pause_menu::BindingCapture;
@@ -41,15 +44,15 @@ pub(crate) struct HarvestHold {
 }
 
 impl HarvestHold {
-    fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.cooldown = 0.0;
     }
     /// Запускает кулдаун после первого действия (нажатия).
-    fn start(&mut self) {
+    pub(crate) fn start(&mut self) {
         self.cooldown = INTERACT_REPEAT_SECS;
     }
     /// Тикает кулдаун; `true` — пора повторять действие.
-    fn ready_after(&mut self, delta_secs: f32) -> bool {
+    pub(crate) fn ready_after(&mut self, delta_secs: f32) -> bool {
         self.cooldown -= delta_secs;
         if self.cooldown > 0.0 {
             return false;
@@ -163,6 +166,7 @@ pub(crate) fn player_move_input(
 /// порядка `apply_commands` в главном плагине.
 pub(crate) fn world_click_input(
     mouse: Res<ButtonInput<MouseButton>>,
+    (keys, mine_ui): (Res<ButtonInput<KeyCode>>, Res<MineUi>),
     time: Res<Time>,
     windows: Query<&Window>,
     state: Res<GameState>,
@@ -277,10 +281,36 @@ pub(crate) fn world_click_input(
     };
     let attack_ready = p.mind.as_ref().map_or(u64::MAX, |m| m.attack_ready_tick);
     let held = p.mind.as_ref().and_then(|m| m.selected_item());
+    let actor = p.id;
     let (actor_pos_x, actor_pos_y) = (p.pos.x, p.pos.y);
     let pressed = mouse.pressed(MouseButton::Left);
     let just_pressed = mouse.just_pressed(MouseButton::Left);
     let just_released = mouse.just_released(MouseButton::Left);
+
+    // Внутри шахты ЛКМ занята шахтой: выбор секции (Ctrl+LMB), прокопка
+    // туннеля в режиме постройки (ЛКМ по жёлтому кандидату) или добыча из
+    // выбранной секции с автоповтором.
+    if let Some(inside_mine) = mine::inside_mine(world, actor) {
+        if !pressed {
+            hold.reset();
+            return;
+        }
+        if let Some(tile) = cursor_world_tile(window, &cameras, Some(world)) {
+            super::mine::handle_inside_mine_click(
+                world,
+                inside_mine,
+                tile,
+                &keys,
+                mine_ui.placing_tunnel,
+                pressed,
+                just_pressed,
+                time.delta_secs(),
+                &mut hold,
+                &mut queue,
+            );
+        }
+        return;
+    }
 
     // Неразумное захваченное существо: ЛКМ — видовое действие по курсору
     // с автоповтором зажатия. Волк кусает (`PlayerBite`), кролик ест
@@ -535,7 +565,10 @@ pub(crate) fn player_pickup_input(
     ),
     station_roots: Query<Entity, With<crate::ui::stations::StationRoot>>,
     inventory_roots: Query<Entity, With<InventoryRoot>>,
-    mut hut_menu: ResMut<crate::ui::hut_menu::HutMenuUi>,
+    (mut hut_menu, mut mine_ui): (
+        ResMut<crate::ui::hut_menu::HutMenuUi>,
+        ResMut<MineUi>,
+    ),
     mut hold: Local<HarvestHold>,
     cameras: Query<(&Camera, &Transform), With<Camera2d>>,
     blockers: Query<(&ComputedNode, &UiGlobalTransform, &Visibility), With<BlocksWorldInput>>,
@@ -553,6 +586,14 @@ pub(crate) fn player_pickup_input(
     }
     if crate::ui::construction::ConstructionUi::building_selected(&construction) {
         hold.reset();
+        return;
+    }
+    // Режим прокопки туннеля: ПКМ отменяет режим, не открывая меню.
+    if mine_ui.placing_tunnel {
+        hold.reset();
+        if mouse.just_pressed(MouseButton::Right) {
+            mine_ui.cancel_tunnel_placement();
+        }
         return;
     }
     // Без зажатой ПКМ действий нет: не тратим кадр на окно, UI и луч.
@@ -586,10 +627,12 @@ pub(crate) fn player_pickup_input(
     if is_rod {
         let over_hut = match (state.controlled, tile, state.world.as_ref()) {
             (Some(actor), Some(tile), Some(world)) => {
-                world
-                    .object_at(tile)
-                    .is_some_and(|obj| obj.kind == ObjectKind::Building(BuildingKind::Hut))
-                    && actions::reachable(world, actor, tile)
+                world.object_at(tile).is_some_and(|obj| {
+                    matches!(
+                        obj.kind,
+                        ObjectKind::Building(BuildingKind::Hut | BuildingKind::Mine)
+                    )
+                }) && actions::reachable(world, actor, tile)
             }
             _ => false,
         };
@@ -635,6 +678,7 @@ pub(crate) fn player_pickup_input(
             &station_roots,
             &inventory_roots,
             &mut hut_menu,
+            &mut mine_ui,
             window.cursor_position(),
             true,
         );
@@ -655,6 +699,7 @@ pub(crate) fn player_pickup_input(
             &station_roots,
             &inventory_roots,
             &mut hut_menu,
+            &mut mine_ui,
             window.cursor_position(),
             false,
         );
@@ -676,6 +721,7 @@ fn rmb_action(
     station_roots: &Query<Entity, With<crate::ui::stations::StationRoot>>,
     inventory_roots: &Query<Entity, With<InventoryRoot>>,
     hut_menu: &mut crate::ui::hut_menu::HutMenuUi,
+    mine_ui: &mut MineUi,
     cursor: Option<Vec2>,
     allow_hut: bool,
 ) {
@@ -692,6 +738,12 @@ fn rmb_action(
         return;
     };
     let object = world.object_at(tile);
+    // Геомолоток в руке перехватывает ПКМ: разведка тайла (снаружи — в
+    // радиусе взаимодействия, внутри шахты — только построенные секции).
+    if held_stack.is_some_and(|stack| prospecting::profile(stack.kind).is_some()) {
+        queue.0.push(Command::PlayerProspect { pos: tile });
+        return;
+    }
     // Станция под курсором — открыть её GUI (приоритет над всем остальным),
     // только если она в радиусе взаимодействия с тайлами. Неразумным
     // (волк, кролик) рабочие станции недоступны: GUI и инвентаря у них нет.
@@ -730,7 +782,16 @@ fn rmb_action(
     // или «Спать». Движение из состояния лежания тоже выводит наружу.
     if has_mind && object.is_some_and(|obj| obj.kind == ObjectKind::Building(BuildingKind::Hut)) {
         if allow_hut && actions::reachable(world, actor, tile) {
+            mine_ui.close();
             hut_menu.open(tile, cursor.unwrap_or_default());
+        }
+        return;
+    }
+    // Шахта — всплывающее меню входа/выхода и прокопки туннеля.
+    if has_mind && object.is_some_and(|obj| obj.kind == ObjectKind::Building(BuildingKind::Mine)) {
+        if allow_hut && actions::reachable(world, actor, tile) {
+            hut_menu.close();
+            mine_ui.open(tile, cursor.unwrap_or_default());
         }
         return;
     }

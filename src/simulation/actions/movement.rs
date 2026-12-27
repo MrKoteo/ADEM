@@ -69,6 +69,9 @@ pub fn step_direction(world: &mut World, actor: u64, dir: (f32, f32)) {
     // Движение по вводу — ходьба без срока давности: пока контроллер
     // ведёт, существо идёт (FSM захваченного состояние не меняет).
     if entity.state != EntityState::Walking {
+        if entity.state == EntityState::Lying {
+            crate::simulation::mine::clear_mine_selection(entity);
+        }
         entity.state = EntityState::Walking;
         entity.state_ticks = 0;
         entity.state_duration = u64::MAX;
