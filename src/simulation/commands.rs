@@ -127,6 +127,15 @@ pub enum Command {
         to: (u8, u8),
         count: u8,
     },
+    /// Действие UI: перенос между слотами 2×2 тигля в руке и misc игрока.
+    /// Адреса те же, что у станции: `(0xFF, index)` — misc игрока,
+    /// `(slot, 0)` — слот хранилища тигля. `count = 0` — весь стак.
+    CrucibleMoveItem {
+        crucible_slot: u8,
+        from: (u8, u8),
+        to: (u8, u8),
+        count: u8,
+    },
     /// Инструмент «бога» (окно инспектора постройки): перенос стека между
     /// слотами контейнера станции. Правила слотов проверяет `containers::can_put_into`.
     ContainerMoveItem { pos: TilePos, from: usize, to: usize },
@@ -162,6 +171,9 @@ pub enum Command {
     PlayerWake,
     /// Действие UI: учёт усталости за `count` изготовленных предметов.
     PlayerCraft { count: u32 },
+    /// Действие игрока: забрать результат ручной формовки по узору 5×5.
+    /// Заготовка тратится только при успехе.
+    PlayerManualProcessing { slot: u8, pattern: [bool; 25] },
     /// Действие игрока: войти в шахту или выйти из неё.
     PlayerUseMine { pos: TilePos },
     /// Действие игрока: выбрать секцию шахты (Ctrl+LMB по территории).
@@ -254,6 +266,7 @@ impl CommandQueue {
                 | Command::PlayerSleepInHut { .. }
                 | Command::PlayerWake
                 | Command::PlayerCraft { .. }
+                | Command::PlayerManualProcessing { .. }
                 | Command::PlayerUseMine { .. }
                 | Command::PlayerSelectMineSection { .. }
                 | Command::PlayerExpandMine { .. }
@@ -262,6 +275,7 @@ impl CommandQueue {
                     player::apply(world, actor, command, dirty, sched, tick)
                 }
                 Command::StationMoveItem { .. }
+                | Command::CrucibleMoveItem { .. }
                 | Command::ContainerMoveItem { .. }
                 | Command::ContainerDropItem { .. }
                 | Command::EntityMoveItem { .. }

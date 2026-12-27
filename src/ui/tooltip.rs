@@ -27,9 +27,11 @@ use crate::ui::inspector::{
     BuildingInspectorSlot, BuildingInspectorUi, InspectorRoot, InspectorSlot, InspectorUi,
     top_window_at,
 };
+use crate::ui::crucible::{CrucibleSlot, CrucibleUi};
 use crate::ui::inventory::{
     CraftBookRes, CraftResultSlot, CraftSlot, CraftingUi, InvSlot, InventoryUi, InventoryWindowSlot,
 };
+use crate::ui::manual_processing::{ManualOutputSlot, ManualProcessingUi};
 use crate::ui::stations::{SlotIndex, StationPlayerSlot, StationSlot, StationUi};
 use crate::ui::style;
 
@@ -245,11 +247,13 @@ fn update_tooltip(
     inv: Res<InventoryUi>,
     craft: Res<CraftingUi>,
     book: Res<CraftBookRes>,
-    (station, inspector, building, creative): (
+    (station, inspector, building, creative, crucible, manual): (
         Res<StationUi>,
         Res<InspectorUi>,
         Res<BuildingInspectorUi>,
         Res<CreativeUi>,
+        Res<CrucibleUi>,
+        Res<ManualProcessingUi>,
     ),
     inspector_roots: Query<(&InspectorRoot, &ComputedNode, &UiGlobalTransform)>,
     (names, stats, localization, font): (
@@ -263,13 +267,24 @@ fn update_tooltip(
     result_slots: Query<&Hovered, With<CraftResultSlot>>,
     // Слоты всех окон и кнопки панели редактора одним параметром-кортежем:
     // у систем Bevy предел в 16 параметров.
-    (creative_tiles, station_slots, station_player_slots, inspector_slots, building_slots, panel_buttons): (
+    (
+        creative_tiles,
+        station_slots,
+        station_player_slots,
+        inspector_slots,
+        building_slots,
+        panel_buttons,
+        crucible_slots,
+        manual_output,
+    ): (
         Query<(&CreativeTile, &Hovered)>,
         Query<(&StationSlot, &Hovered)>,
         Query<(&StationPlayerSlot, &SlotIndex, &Hovered)>,
         Query<(&InspectorSlot, &Hovered)>,
         Query<(&BuildingInspectorSlot, &Hovered)>,
         Query<(&PanelAction, &Hovered)>,
+        Query<(&CrucibleSlot, &Hovered)>,
+        Query<&Hovered, With<ManualOutputSlot>>,
     ),
     mut tooltips: Query<(Entity, &mut Node, &TooltipNode, Option<&Children>)>,
 ) {
@@ -304,6 +319,8 @@ fn update_tooltip(
         top_inspector_id,
         &building,
         &creative,
+        &crucible,
+        &manual,
         &inv_slots,
         &craft_slots,
         &result_slots,
@@ -313,6 +330,8 @@ fn update_tooltip(
         &inspector_slots,
         &station_player_slots,
         &panel_buttons,
+        &crucible_slots,
+        &manual_output,
     );
 
     let Some(target) = target else {
@@ -522,6 +541,8 @@ fn hovered_tooltip(
     top_inspector_id: Option<u64>,
     building: &BuildingInspectorUi,
     creative: &CreativeUi,
+    crucible: &CrucibleUi,
+    manual: &ManualProcessingUi,
     inv_slots: &Query<(&InvSlot, Has<InventoryWindowSlot>, &Hovered)>,
     craft_slots: &Query<(&CraftSlot, &Hovered)>,
     result_slots: &Query<&Hovered, With<CraftResultSlot>>,
@@ -531,9 +552,14 @@ fn hovered_tooltip(
     inspector_slots: &Query<(&InspectorSlot, &Hovered)>,
     station_player_slots: &Query<(&StationPlayerSlot, &SlotIndex, &Hovered)>,
     panel_buttons: &Query<(&PanelAction, &Hovered)>,
+    crucible_slots: &Query<(&CrucibleSlot, &Hovered)>,
+    manual_output: &Query<&Hovered, With<ManualOutputSlot>>,
 ) -> Option<TooltipTarget> {
     if inv.drag.is_some()
         || station.drag.is_some()
+        || crucible.drag.is_some()
+        || crucible.window_drag.is_some()
+        || manual.window_drag.is_some()
         || building.is_dragging()
         || inspector.is_dragging()
         || creative.is_dragging()
@@ -633,6 +659,26 @@ fn hovered_tooltip(
         return None;
     }
 
+    if crucible.open
+        && let Some((slot, _)) = crucible_slots
+            .iter()
+            .find(|(_, hovered)| hovered.get())
+    {
+        let p = mind?;
+        let ui_slot = crucible.slot?;
+        let stack = p.inventory.items.get(ui_slot).copied().flatten()?;
+        let stored = stack.storage()?.get(slot.index)?;
+        return Some(TooltipTarget::Item(stored.to_stack()));
+    }
+
+    if manual.open && manual_output.iter().any(|hovered| hovered.get()) {
+        let material = manual.material?;
+        let recipe = book
+            .0
+            .manual_processing_recipe(material, &manual.cells)?;
+        return Some(TooltipTarget::Item(recipe.result));
+    }
+
     let p = mind?;
 
     // Слот результата крафта: название подобранного рецепта. Если знаний
@@ -693,11 +739,12 @@ fn slot_hint_key(kind: crate::simulation::objects::ObjectKind, slot: usize) -> O
             s if containers::FURNACE_WASTE.contains(&s) => Some("ui.ash.text"),
             _ => None,
         },
-        BuildingKind::BlastFurnace => match slot {
-            s if containers::BLAST_INPUT.contains(&s) => Some("ui.hint_ore.text"),
-            s if containers::BLAST_FUEL.contains(&s) => Some("ui.hint_coal_only.text"),
-            containers::BLAST_OUTPUT => Some("ui.hint_output.text"),
-            s if containers::BLAST_WASTE.contains(&s) => Some("ui.ash.text"),
+        BuildingKind::Foundry => match slot {
+            containers::FOUNDRY_CRUCIBLE => Some("ui.hint_crucible.text"),
+            containers::FOUNDRY_MOLD => Some("ui.hint_mold.text"),
+            s if containers::FOUNDRY_FUEL.contains(&s) => Some("ui.hint_foundry_fuel.text"),
+            containers::FOUNDRY_OUTPUT => Some("ui.hint_output.text"),
+            s if containers::FOUNDRY_WASTE.contains(&s) => Some("ui.ash.text"),
             _ => None,
         },
         BuildingKind::Campfire => match slot {

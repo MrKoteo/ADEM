@@ -1,6 +1,0 @@
-{
-  "id": "ingot_tin",
-  "parent": "blast_furnace",
-  "input": { "item": "raw_tin", "count": 1 },
-  "result": { "item": "ingot_tin", "count": 1 }
-}

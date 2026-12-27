@@ -1,0 +1,9 @@
+{
+  "id": "charcoal_log",
+  "parent": "campfire",
+  "knowledge": [
+    "fire_control"
+  ],
+  "input": {"item": "tree_log", "count": 1},
+  "result": {"item": "charcoal", "count": 1}
+}

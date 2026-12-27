@@ -1,0 +1,7 @@
+{
+  "id": "ingot_tin",
+  "parent": "foundry",
+  "input": {"item": "raw_tin", "count": 10},
+  "mold": "ingot_mold_fired",
+  "result": {"item": "ingot_tin", "count": 1}
+}

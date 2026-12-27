@@ -87,7 +87,9 @@
   {"id": "status_known", "text": "изучено"},
   {"id": "status_studying", "text": "изучается · осталось ~{} ч"},
   {"id": "status_available", "text": "доступно · нажмите, чтобы изучать"},
-  {"id": "status_locked", "text": "нужны предпосылки"}
+  {"id": "status_locked", "text": "нужны предпосылки"},
+  {"id": "crucible_title", "text": "Тигель"},
+  {"id": "manual_processing_title", "text": "Формовка глины"}
  ],
  "era": [
   {"id": "stone_age", "name": "Каменный век"},

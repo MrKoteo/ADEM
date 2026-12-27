@@ -1,0 +1,13 @@
+{
+  "id": "sword_blade_mold_unfired",
+  "parent": "manual_processing",
+  "material": "clay",
+  "pattern": [
+    [false,false,false, true, true],
+    [false,false, true, true, true],
+    [false, true, true, true,false],
+    [false, true, true,false,false],
+    [ true,false,false,false,false]
+  ],
+  "result": { "item": "sword_blade_mold_unfired", "count": 1 }
+}

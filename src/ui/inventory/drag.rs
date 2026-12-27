@@ -38,7 +38,12 @@ pub(crate) fn inventory_drag(
     mut state: ResMut<GameState>,
     mut inv: ResMut<InventoryUi>,
     mut craft: ResMut<CraftingUi>,
-    (station, icons): (Res<crate::ui::stations::StationUi>, Res<UiIcons>),
+    (station, icons, crucible, manual): (
+        Res<crate::ui::stations::StationUi>,
+        Res<UiIcons>,
+        Res<crate::ui::crucible::CrucibleUi>,
+        Res<crate::ui::manual_processing::ManualProcessingUi>,
+    ),
     mut craft_press: Local<Option<(usize, Vec2)>>,
     mut queue: ResMut<CommandQueueRes>,
     windows: Query<&Window>,
@@ -56,6 +61,12 @@ pub(crate) fn inventory_drag(
     // игры, поэтому стек возвращается на место, а не висит «в руке».
     if !focus.focused {
         *craft_press = None;
+        if inv.drag.is_some() {
+            cancel_drag(&mut commands, &mut inv, &mut craft, &mut state);
+        }
+        return;
+    }
+    if crucible.open || manual.open {
         if inv.drag.is_some() {
             cancel_drag(&mut commands, &mut inv, &mut craft, &mut state);
         }

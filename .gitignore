@@ -1,6 +1,7 @@
 .vscode
 
 /target/
+/temp/
 /.rustup
 /.cargo
 /Release

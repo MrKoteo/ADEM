@@ -1,0 +1,12 @@
+{
+  "id": "crucible_fired",
+  "parent": [
+    "campfire",
+    "furnace"
+  ],
+  "knowledge": [
+    "fire_control"
+  ],
+  "input": {"item": "crucible_unfired", "count": 1},
+  "result": {"item": "crucible_fired", "count": 1}
+}

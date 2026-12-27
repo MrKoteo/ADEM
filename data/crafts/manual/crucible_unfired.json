@@ -1,0 +1,11 @@
+{
+  "id": "crucible_unfired",
+  "parent": "manual",
+  "ingredients": { "0": "refractory_clay_ball" },
+  "grid": [
+    [null,null,null],
+    ["0", null, "0"],
+    ["0", "0", "0"]
+  ],
+  "result": { "item": "crucible_unfired", "count": 1 }
+}

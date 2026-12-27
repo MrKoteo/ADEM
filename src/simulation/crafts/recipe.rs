@@ -3,9 +3,12 @@
 use super::*;
 
 impl CraftRecipe {
-    /// Сеточный ли рецепт (shaped/shapeless). У кулинарного матчинга нет.
+    /// Сеточный ли рецепт (shaped/shapeless).
     pub fn is_grid(&self) -> bool {
-        !matches!(self.body, RecipeBody::Cooking { .. })
+        matches!(
+            self.body,
+            RecipeBody::Shaped(_) | RecipeBody::Shapeless(_)
+        )
     }
 
     /// Бесформенный ли рецепт.
@@ -30,12 +33,58 @@ impl CraftRecipe {
         }
     }
 
+    /// Вход литейного рецепта (вид руды + тег + количество).
+    pub fn casting_input(&self) -> Option<(ItemKind, Option<ItemTag>, u32)> {
+        match &self.body {
+            RecipeBody::Casting { input, .. } => Some(*input),
+            _ => None,
+        }
+    }
+
+    /// Обожжённая форма литейного рецепта.
+    pub fn casting_mold(&self) -> Option<ItemKind> {
+        match &self.body {
+            RecipeBody::Casting { mold, .. } => Some(*mold),
+            _ => None,
+        }
+    }
+
+    /// Материал и узор рецепта ручной формовки.
+    #[cfg(test)]
+    pub fn manual_processing_pattern(
+        &self,
+    ) -> Option<(ManualProcessingMaterial, [bool; 25])> {
+        match &self.body {
+            RecipeBody::ManualProcessing { material, pattern } => {
+                Some((*material, *pattern))
+            }
+            _ => None,
+        }
+    }
+
+    /// Совпадает ли рецепт ручной формовки с материалом и узором.
+    pub fn manual_processing_matches(
+        &self,
+        material: ManualProcessingMaterial,
+        pattern: &[bool; 25],
+    ) -> bool {
+        match &self.body {
+            RecipeBody::ManualProcessing {
+                material: recipe_material,
+                pattern: recipe_pattern,
+            } => *recipe_material == material && recipe_pattern == pattern,
+            _ => false,
+        }
+    }
+
     /// Подходит ли рецепт под сетку игрока.
     pub fn matches(&self, grid: &[Option<ItemStack>; GRID_SLOTS]) -> bool {
         match &self.body {
             RecipeBody::Shaped(_) => self.matches_shaped(grid),
             RecipeBody::Shapeless(_) => self.matches_shapeless(grid),
-            RecipeBody::Cooking { .. } => false,
+            RecipeBody::Cooking { .. }
+            | RecipeBody::Casting { .. }
+            | RecipeBody::ManualProcessing { .. } => false,
         }
     }
 
@@ -159,7 +208,9 @@ impl CraftRecipe {
                     }
                 }
             }
-            RecipeBody::Cooking { .. } => {}
+            RecipeBody::Cooking { .. }
+            | RecipeBody::Casting { .. }
+            | RecipeBody::ManualProcessing { .. } => {}
         }
     }
 
@@ -399,7 +450,10 @@ pub(super) fn build_cost(body: &RecipeBody) -> Vec<(ItemKind, Option<ItemTag>, u
                 add_cost(&mut cost, kind, tag, count);
             }
         }
-        RecipeBody::Cooking { input } => add_cost(&mut cost, input.0, input.1, input.2),
+        RecipeBody::Cooking { input } | RecipeBody::Casting { input, .. } => {
+            add_cost(&mut cost, input.0, input.1, input.2)
+        }
+        RecipeBody::ManualProcessing { .. } => {}
     }
     cost.sort_by_key(ingredient_sort_key);
     cost

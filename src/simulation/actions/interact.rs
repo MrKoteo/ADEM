@@ -1,6 +1,7 @@
 //! Добыча, сбор, пахота, посев и выпас.
 
 use super::*;
+use crate::simulation::tile::ResourceKind;
 
 /// Взаимодействие с тайлом (добыча). `false` — действие невозможно:
 /// тайл вне мира, дальше радиуса, объект руками не добывается или
@@ -36,10 +37,59 @@ pub fn interact(world: &mut World, actor: u64, pos: TilePos, tick: u64) -> bool 
         }
         return harvest_crop_at(world, actor, pos, tick);
     }
+    if let Some(tool) = selected_item(world, actor)
+        .filter(|kind| kind.tool_class() == Some(ToolClass::Shovel))
+        && let Some((resource, item)) = soft_tile_resource(world.terrain_kind(pos))
+    {
+        return dig_soft_tile(world, actor, pos, resource, item, tool);
+    }
     if selected_item(world, actor).is_some_and(|kind| kind.tool_class() == Some(ToolClass::Hoe)) {
         return plow(world, actor, pos);
     }
     gather_grass(world, actor, pos, tick)
+}
+
+/// Ресурс и предмет, которые даёт тайл глины или песка.
+fn soft_tile_resource(terrain: TileType) -> Option<(ResourceKind, ItemKind)> {
+    match terrain {
+        TileType::Clay => Some((ResourceKind::Clay, ItemKind::ClayClod)),
+        TileType::Sand => Some((ResourceKind::Sand, ItemKind::DustSand)),
+        _ => None,
+    }
+}
+
+/// Добыча глины или песка лопатой: один предмет за удар. Запас ресурса
+/// создаётся при первой добыче; когда он исчерпан, тайл становится землёй.
+fn dig_soft_tile(
+    world: &mut World,
+    actor: u64,
+    pos: TilePos,
+    resource: ResourceKind,
+    item: ItemKind,
+    tool: ItemKind,
+) -> bool {
+    if !mind(world, actor).is_some_and(|m| m.inventory.can_fit(item, 1)) {
+        return false;
+    }
+    let amount = match world.resource_amount(pos, resource) {
+        0 => {
+            world.set_resource(pos, resource, SOFT_TILE_RESOURCE_AMOUNT);
+            SOFT_TILE_RESOURCE_AMOUNT
+        }
+        amount => amount,
+    };
+    if let Some(m) = mind_mut(world, actor) {
+        let left = m.inventory.add(item, 1);
+        debug_assert_eq!(left, 0, "проверка места должна гарантировать предмет");
+    }
+    if amount <= 1 {
+        world.set_resource(pos, resource, 0);
+        world.set_terrain(pos, TileType::Dirt);
+    } else {
+        world.set_resource(pos, resource, amount - 1);
+    }
+    add_work_fatigue(world, actor, tool_load(WORK_LOAD_LIGHT, Some(tool)));
+    true
 }
 
 /// Уборка зрелой культуры с учётом тика: случайное кол-во семян и плодов в инвентарь,

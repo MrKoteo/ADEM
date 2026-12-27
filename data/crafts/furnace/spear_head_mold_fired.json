@@ -1,0 +1,12 @@
+{
+  "id": "spear_head_mold_fired",
+  "parent": [
+    "campfire",
+    "furnace"
+  ],
+  "knowledge": [
+    "fire_control"
+  ],
+  "input": {"item": "spear_head_mold_unfired", "count": 1},
+  "result": {"item": "spear_head_mold_fired", "count": 1}
+}

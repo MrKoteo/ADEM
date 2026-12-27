@@ -1,0 +1,13 @@
+{
+  "id": "chisel_head_mold_unfired",
+  "parent": "manual_processing",
+  "material": "clay",
+  "pattern": [
+    [false,false, true,false,false],
+    [false,false, true,false,false],
+    [false,false, true,false,false],
+    [false,false, true,false,false],
+    [false,false, true,false,false]
+  ],
+  "result": { "item": "chisel_head_mold_unfired", "count": 1 }
+}

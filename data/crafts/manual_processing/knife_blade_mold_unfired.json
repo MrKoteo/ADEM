@@ -1,0 +1,13 @@
+{
+  "id": "knife_blade_mold_unfired",
+  "parent": "manual_processing",
+  "material": "clay",
+  "pattern": [
+    [false,false, true,false,false],
+    [false, true, true,false,false],
+    [false, true, true,false,false],
+    [false, true, true,false,false],
+    [false, true, true,false,false]
+  ],
+  "result": { "item": "knife_blade_mold_unfired", "count": 1 }
+}

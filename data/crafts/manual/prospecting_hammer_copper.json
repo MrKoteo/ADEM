@@ -1,0 +1,13 @@
+{
+  "id": "prospecting_hammer_copper",
+  "parent": "manual",
+  "knowledge": [
+    "copper_smelting"
+  ],
+  "shapeless": true,
+  "ingredients": [
+    {"item": "stick", "count": 1},
+    {"item": "prospecting_hammer_head_copper", "count": 1}
+  ],
+  "result": { "item": "prospecting_hammer_copper", "count": 1 }
+}

@@ -1,0 +1,13 @@
+{
+  "id": "scythe_copper",
+  "parent": "manual",
+  "knowledge": [
+    "copper_smelting"
+  ],
+  "shapeless": true,
+  "ingredients": [
+    {"item": "stick", "count": 1},
+    {"item": "scythe_blade_copper", "count": 1}
+  ],
+  "result": { "item": "scythe_copper", "count": 1 }
+}

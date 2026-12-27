@@ -2,19 +2,55 @@
 
 use super::*;
 
-/// Читает стек: байт вида (бит `0x80` — есть тег), при теге байт
-/// дискриминанта культуры, затем `count u32`. Проверяет вид и предел стака.
+/// Читает стек: вид, флаги тега, данные тега и `count u32`. Проверяет
+/// предмет, тег и предел стака.
 pub(super) fn read_stack(r: &mut Reader<'_>, error: &'static str) -> Result<ItemStack, SaveError> {
-    let raw_kind = r.read_u8()?;
-    let kind = ItemKind::from_discriminant(raw_kind & 0x7F)
+    let kind = ItemKind::from_discriminant(r.read_u8()?)
         .ok_or(SaveError::BadData("вид предмета"))?;
-    let tag = if raw_kind & 0x80 != 0 {
-        let crop = crate::simulation::crops::CropKind::from_discriminant(r.read_u8()?)
-            .ok_or(SaveError::BadData("вид культуры в теге"))?;
-        Some(ItemTag::for_crop(crop))
+    let flags = r.read_u8()?;
+    if flags & !0x03 != 0 {
+        return Err(SaveError::BadData("флаги тега предмета"));
+    }
+    let crop = if flags & 0x01 != 0 {
+        Some(
+            crate::simulation::crops::CropKind::from_discriminant(r.read_u8()?)
+                .ok_or(SaveError::BadData("вид культуры в теге"))?,
+        )
     } else {
         None
     };
+    let storage = if flags & 0x02 != 0 {
+        let mut storage = crate::simulation::items::ItemStorage::empty();
+        let mut any = false;
+        for index in 0..crate::simulation::items::STORAGE_SLOTS {
+            let raw_kind = r.read_u8()?;
+            let count = r.read_u8()?;
+            if raw_kind == 0xFF {
+                if count != 0 {
+                    return Err(SaveError::BadData("пустой слот хранилища предмета"));
+                }
+                continue;
+            }
+            let stored = ItemKind::from_discriminant(raw_kind)
+                .filter(|kind| kind.is_raw_ore())
+                .ok_or(SaveError::BadData("вид руды в хранилище предмета"))?;
+            if count == 0 || count > crate::simulation::items::STORAGE_SLOT_MAX {
+                return Err(SaveError::BadData("количество руды в хранилище предмета"));
+            }
+            storage.set(
+                index,
+                Some(crate::simulation::items::StoredStack {
+                    kind: stored,
+                    count,
+                }),
+            );
+            any = true;
+        }
+        any.then_some(storage)
+    } else {
+        None
+    };
+    let tag = (crop.is_some() || storage.is_some()).then_some(ItemTag { crop, storage });
     let count = r.read_u32()?;
     if count == 0 || count > kind.max_stack() {
         return Err(SaveError::BadData(error));

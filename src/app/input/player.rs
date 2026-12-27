@@ -14,12 +14,15 @@ use crate::app::input::{PlayerInput, WeaponFx, WeaponFxKind, move_dir, player_gr
 use crate::rendering::{EntitySpriteVisuals, TextureAtlases};
 use crate::simulation::actions;
 use crate::simulation::commands::Command;
+use crate::simulation::crafts::ManualProcessingMaterial;
 use crate::simulation::crops::CropKind;
 use crate::simulation::items::ItemKind;
 use crate::simulation::mine;
 use crate::simulation::objects::{BuildingKind, ObjectKind};
 use crate::simulation::prospecting;
 use crate::simulation::{EntityKind, TILE_SIZE, TilePos, TileType, ToolClass};
+use crate::ui::crucible::CrucibleUi;
+use crate::ui::manual_processing::ManualProcessingUi;
 use crate::ui::mine_menu::MineUi;
 use crate::ui::UiFont;
 use crate::ui::inventory::{InventoryRoot, InventoryUi};
@@ -383,7 +386,7 @@ pub(crate) fn world_click_input(
 
     // Копьё: короткое нажатие — укол (мимо существ — обычная добыча),
     // удержание дольше `SPEAR_THROW_HOLD_SECS` — бросок на отпускание.
-    if held == Some(ItemKind::SpearPrimal) {
+    if held.is_some_and(|kind| kind.tool_class() == Some(ToolClass::Spear)) {
         if just_pressed {
             *spear_hold = Some(0.0);
         }
@@ -400,8 +403,8 @@ pub(crate) fn world_click_input(
                 // Свой ограничитель анимации: симуляция списывает кулдаун
                 // только при попадании, поэтому без него заклик мимо играл
                 // бы выпад на каждое нажатие. Интервал — кулдаун копья.
-                let spear_cooldown = ItemKind::SpearPrimal
-                    .weapon_stats()
+                let spear_cooldown = held
+                    .and_then(|kind| kind.weapon_stats())
                     .map(|stats| stats.cooldown_ticks)
                     .unwrap_or(10);
                 if clock.0.tick >= attack_ready && clock.0.tick >= *thrust_fx_ready_tick {
@@ -432,7 +435,9 @@ pub(crate) fn world_click_input(
         // и инструменты без анимации, бой при этом считается всегда.
         // Анимация только когда кулдаун прошлой атаки вышел — как у лука
         // и копья, чтобы визуал не убегал вперёд реального урона.
-        if held == Some(ItemKind::KnifePrimal) && clock.0.tick >= attack_ready {
+        if held.is_some_and(|kind| kind.tool_class() == Some(ToolClass::Knife))
+            && clock.0.tick >= attack_ready
+        {
             let aim = cursor_world_pos(window, &cameras, world).unwrap_or_default();
             fx.write(WeaponFx { kind: WeaponFxKind::Blade, origin, aim });
         }
@@ -565,9 +570,11 @@ pub(crate) fn player_pickup_input(
     ),
     station_roots: Query<Entity, With<crate::ui::stations::StationRoot>>,
     inventory_roots: Query<Entity, With<InventoryRoot>>,
-    (mut hut_menu, mut mine_ui): (
+    (mut hut_menu, mut mine_ui, mut crucible, mut manual): (
         ResMut<crate::ui::hut_menu::HutMenuUi>,
         ResMut<MineUi>,
+        ResMut<CrucibleUi>,
+        ResMut<ManualProcessingUi>,
     ),
     mut hold: Local<HarvestHold>,
     cameras: Query<(&Camera, &Transform), With<Camera2d>>,
@@ -679,6 +686,8 @@ pub(crate) fn player_pickup_input(
             &inventory_roots,
             &mut hut_menu,
             &mut mine_ui,
+            &mut crucible,
+            &mut manual,
             window.cursor_position(),
             true,
         );
@@ -700,6 +709,8 @@ pub(crate) fn player_pickup_input(
             &inventory_roots,
             &mut hut_menu,
             &mut mine_ui,
+            &mut crucible,
+            &mut manual,
             window.cursor_position(),
             false,
         );
@@ -722,6 +733,8 @@ fn rmb_action(
     inventory_roots: &Query<Entity, With<InventoryRoot>>,
     hut_menu: &mut crate::ui::hut_menu::HutMenuUi,
     mine_ui: &mut MineUi,
+    crucible: &mut CrucibleUi,
+    manual: &mut ManualProcessingUi,
     cursor: Option<Vec2>,
     allow_hut: bool,
 ) {
@@ -753,6 +766,8 @@ fn rmb_action(
             .filter(|kind| kind.is_station())
             .filter(|_| actions::reachable(world, actor, tile))
     {
+        crucible.close();
+        manual.close();
         // Окна инвентаря и станции взаимоисключающие: у станции с крафтом
         // общая сетка и правило слотов инвентаря. Первый ПКМ закрывает
         // инвентарь и возвращает его сетку, следующий открывает станцию.
@@ -792,6 +807,45 @@ fn rmb_action(
         if allow_hut && actions::reachable(world, actor, tile) {
             hut_menu.close();
             mine_ui.open(tile, cursor.unwrap_or_default());
+        }
+        return;
+    }
+    let held_slot = mind.map_or(0, |m| m.selected_slot.min(crate::simulation::MISC_SLOTS - 1));
+    if held_stack.is_some_and(|stack| stack.kind == ItemKind::CrucibleFired) {
+        if !crucible.open {
+            if inventory.open {
+                inventory.open = false;
+                inventory.selected = None;
+                for e in inventory_roots {
+                    commands.entity(e).try_despawn();
+                }
+            }
+            if station.open {
+                station.open = false;
+                station.selected = None;
+            }
+            manual.close();
+            crucible.open_at(held_slot);
+        }
+        return;
+    }
+    if let Some(material) = held_stack
+        .and_then(|stack| ManualProcessingMaterial::from_blank_item(stack.kind))
+    {
+        if !manual.open {
+            if inventory.open {
+                inventory.open = false;
+                inventory.selected = None;
+                for e in inventory_roots {
+                    commands.entity(e).try_despawn();
+                }
+            }
+            if station.open {
+                station.open = false;
+                station.selected = None;
+            }
+            crucible.close();
+            manual.open_for(held_slot, material);
         }
         return;
     }

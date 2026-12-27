@@ -1,0 +1,10 @@
+{
+  "id": "axe_head_copper",
+  "parent": "foundry",
+  "knowledge": [
+    "copper_smelting"
+  ],
+  "input": {"item": "raw_copper", "count": 10},
+  "mold": "axe_head_mold_fired",
+  "result": {"item": "axe_head_copper", "count": 1}
+}

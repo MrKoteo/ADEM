@@ -1,0 +1,13 @@
+{
+  "id": "axe_head_mold_unfired",
+  "parent": "manual_processing",
+  "material": "clay",
+  "pattern": [
+    [false, true,false,false,false],
+    [ true, true, true, true,false],
+    [ true, true, true, true, true],
+    [ true, true, true, true,false],
+    [false, true,false,false,false]
+  ],
+  "result": { "item": "axe_head_mold_unfired", "count": 1 }
+}

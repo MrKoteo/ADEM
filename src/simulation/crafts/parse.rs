@@ -17,6 +17,12 @@ struct RawRecipe {
     #[serde(default)]
     input: Option<RawStack>,
     #[serde(default)]
+    mold: Option<String>,
+    #[serde(default)]
+    material: Option<String>,
+    #[serde(default)]
+    pattern: Vec<Vec<bool>>,
+    #[serde(default)]
     tools: Vec<String>,
     #[serde(default)]
     knowledge: Vec<String>,
@@ -153,13 +159,15 @@ pub fn parse_recipe(json: &str) -> Result<CraftRecipe, String> {
             .ok_or_else(|| format!("неизвестный инструмент: {tool}"))?;
         tools.push(kind);
     }
-    if shape == RecipeShape::Cooking && !tools.is_empty() {
-        return Err("кулинарный рецепт не поддерживает tools".to_string());
+    if shape != RecipeShape::Grid && !tools.is_empty() {
+        return Err("рецепт этого вида не поддерживает tools".to_string());
     }
 
     let body = match shape {
         RecipeShape::Cooking => parse_cooking_body(&raw)?,
         RecipeShape::Grid => parse_grid_body(&raw)?,
+        RecipeShape::Casting => parse_casting_body(&raw)?,
+        RecipeShape::ManualProcessing => parse_manual_processing_body(&raw)?,
     };
     let cost = build_cost(&body);
 
@@ -212,10 +220,77 @@ fn parse_cooking_body(raw: &RawRecipe) -> Result<RecipeBody, String> {
     Ok(RecipeBody::Cooking { input: (kind, tag, input.count) })
 }
 
+/// Тело литейного рецепта: сырая руда (`input`) и обожжённая форма (`mold`).
+fn parse_casting_body(raw: &RawRecipe) -> Result<RecipeBody, String> {
+    if raw.shapeless || !raw.grid.is_empty() || raw.ingredients.is_some() {
+        return Err("у литейного рецепта не должно быть сетки".to_string());
+    }
+    if raw.material.is_some() || !raw.pattern.is_empty() {
+        return Err("у литейного рецепта не должно быть material/pattern".to_string());
+    }
+    let input = raw
+        .input
+        .as_ref()
+        .ok_or_else(|| "у литейного рецепта нет input".to_string())?;
+    let kind = ItemKind::from_id(&input.item)
+        .ok_or_else(|| format!("неизвестная руда литейного рецепта: {}", input.item))?;
+    if !kind.is_raw_ore() {
+        return Err(format!("вход литейного рецепта не сырая руда: {}", input.item));
+    }
+    if input.count == 0 {
+        return Err(format!("нулевое количество входа: {}", input.item));
+    }
+    let tag = parse_tag(input.tag.as_ref())?;
+    let mold_id = raw
+        .mold
+        .as_deref()
+        .ok_or_else(|| "у литейного рецепта нет mold".to_string())?;
+    let mold = ItemKind::from_id(mold_id)
+        .ok_or_else(|| format!("неизвестная форма литейного рецепта: {mold_id}"))?;
+    if !mold.is_fired_mold() {
+        return Err(format!("форма литейного рецепта не обожжена: {mold_id}"));
+    }
+    Ok(RecipeBody::Casting {
+        input: (kind, tag, input.count),
+        mold,
+    })
+}
+
+/// Тело ручной формовки: материал и узор 5×5.
+fn parse_manual_processing_body(raw: &RawRecipe) -> Result<RecipeBody, String> {
+    if raw.shapeless
+        || !raw.grid.is_empty()
+        || raw.ingredients.is_some()
+        || raw.input.is_some()
+        || raw.mold.is_some()
+    {
+        return Err("у формовки не должно быть сетки, input или mold".to_string());
+    }
+    let material_id = raw
+        .material
+        .as_deref()
+        .ok_or_else(|| "у формовки нет material".to_string())?;
+    let material = ManualProcessingMaterial::from_id(material_id)
+        .ok_or_else(|| format!("неизвестный материал формовки: {material_id}"))?;
+    if raw.pattern.len() != 5 || raw.pattern.iter().any(|row| row.len() != 5) {
+        return Err("узор формовки должен быть сеткой 5×5".to_string());
+    }
+    let mut pattern = [false; 25];
+    for (y, row) in raw.pattern.iter().enumerate() {
+        for (x, &touched) in row.iter().enumerate() {
+            pattern[y * 5 + x] = touched;
+        }
+    }
+    Ok(RecipeBody::ManualProcessing { material, pattern })
+}
+
 /// Тело сеточного рецепта: shaped (карта символов + grid) или shapeless.
 fn parse_grid_body(raw: &RawRecipe) -> Result<RecipeBody, String> {
     if raw.input.is_some() {
         return Err("у сеточного рецепта не должно быть input".to_string());
+    }
+    if raw.mold.is_some() || raw.material.is_some() || !raw.pattern.is_empty() {
+        return Err("у сеточного рецепта не должно быть mold/material/pattern".to_string());
     }
     if raw.shapeless {
         if !raw.grid.is_empty() {

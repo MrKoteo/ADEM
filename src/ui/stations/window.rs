@@ -170,7 +170,7 @@ fn spawn_station_window(
                                 ObjectKind::Building(
                                     BuildingKind::Campfire
                                     | BuildingKind::Furnace
-                                    | BuildingKind::BlastFurnace
+                                    | BuildingKind::Foundry
                                     | BuildingKind::Barrel
                                     | BuildingKind::Storage,
                                 ) => {

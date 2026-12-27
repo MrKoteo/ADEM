@@ -208,11 +208,19 @@ fn toggle_inventory(
     roots: Query<Entity, With<InventoryRoot>>,
     mut station: ResMut<crate::ui::stations::StationUi>,
     station_roots: Query<Entity, With<crate::ui::stations::StationRoot>>,
+    mut crucible: ResMut<crate::ui::crucible::CrucibleUi>,
+    mut manual: ResMut<crate::ui::manual_processing::ManualProcessingUi>,
 ) {
     if text_input_focused(&focus, &text_inputs) || capture.0.is_some() || state.active_menu.is_some() {
         return;
     }
     if !keys.just_pressed(settings.controls.key(ControlAction::Inventory)) || state.controlled_mind().is_none() {
+        return;
+    }
+
+    if crucible.open || manual.open {
+        crucible.close();
+        manual.close();
         return;
     }
 

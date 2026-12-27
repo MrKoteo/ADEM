@@ -46,8 +46,8 @@ pub enum BuildingKind {
     Furnace,
     /// Рабочая станция: бочка (24 слота хранения).
     Barrel,
-    /// Рабочая станция: плавильная печь (руда → слитки, 200 тиков).
-    BlastFurnace,
+    /// Рабочая станция: литейная мастерская (руда в тигле → отливки, 100 тиков).
+    Foundry,
     /// Склад: плоская постройка-декаль, 16 слотов хранения.
     Storage,
     /// Рабочая станция: кузнечный стол (сетка 3×3 + 4 слота инструментов).
@@ -129,7 +129,7 @@ impl BuildingKind {
         BuildingKind::Workshop,
         BuildingKind::Furnace,
         BuildingKind::Barrel,
-        BuildingKind::BlastFurnace,
+        BuildingKind::Foundry,
         BuildingKind::Storage,
         BuildingKind::SmithingTable,
         BuildingKind::Hut,
@@ -145,7 +145,7 @@ impl BuildingKind {
             | BuildingKind::Workshop
             | BuildingKind::Furnace
             | BuildingKind::Barrel
-            | BuildingKind::BlastFurnace
+            | BuildingKind::Foundry
             | BuildingKind::Storage
             | BuildingKind::SmithingTable => true,
             BuildingKind::Hut | BuildingKind::Mine => false,
@@ -159,7 +159,7 @@ impl BuildingKind {
             1 => Some(Self::Workshop),
             2 => Some(Self::Furnace),
             3 => Some(Self::Barrel),
-            4 => Some(Self::BlastFurnace),
+            4 => Some(Self::Foundry),
             5 => Some(Self::Storage),
             6 => Some(Self::SmithingTable),
             7 => Some(Self::Hut),
@@ -299,6 +299,13 @@ const MINE_COST: &[(ItemKind, u32)] = &[
     (ItemKind::Cordage, 100),
 ];
 
+const FOUNDRY_COST: &[(ItemKind, u32)] = &[
+    (ItemKind::TreeLog, 20),
+    (ItemKind::Rock, 50),
+    (ItemKind::Stick, 40),
+    (ItemKind::Cordage, 40),
+];
+
 /// Стоимость строительства постройки: предметы и количество. `None` — цена
 /// не задана. Цены построек собраны здесь, чтобы симуляция (команда
 /// строительства) и UI (голограмма, меню) читали одни и те же данные.
@@ -309,6 +316,7 @@ pub fn build_cost(kind: BuildingKind) -> Option<&'static [(ItemKind, u32)]> {
         BuildingKind::Storage => Some(STORAGE_COST),
         BuildingKind::Hut => Some(HUT_COST),
         BuildingKind::Mine => Some(MINE_COST),
+        BuildingKind::Foundry => Some(FOUNDRY_COST),
         _ => None,
     }
 }

@@ -1,6 +1,0 @@
-{
-  "id": "ingot_silver",
-  "parent": "blast_furnace",
-  "input": { "item": "raw_silver", "count": 1 },
-  "result": { "item": "ingot_silver", "count": 1 }
-}

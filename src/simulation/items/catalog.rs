@@ -7,7 +7,7 @@ use crate::simulation::tile::ResourceKind;
 use super::{BodySlot, ItemClass, MAX_STACK};
 
 /// Число видов предметов (иконки UI, текстуры, массивы отображения).
-pub const ITEM_KIND_COUNT: usize = 94;
+pub const ITEM_KIND_COUNT: usize = 149;
 
 /// Вид предмета. Значения — стабильные идентификаторы (repr(u8));
 /// новые виды добавляются только в конец, чтобы не сдвигать существующие.
@@ -189,7 +189,7 @@ pub enum ItemKind {
     BeetrootRoasted,
     /// Вишня (горсть ягод).
     Cherry,
-    /// Уголь (топливо плавильной печи).
+    /// Уголь (топливо станций).
     Coal,
     /// Древесный уголь (топливо печи).
     Charcoal,
@@ -201,6 +201,116 @@ pub enum ItemKind {
     Seeds,
     /// Медный геологический молоток (поиск руд по ПКМ).
     ProspectingHammerCopper,
+    /// Комок огнеупорной глины.
+    RefractoryClayBall,
+    /// Огнеупорный кирпич.
+    RefractoryBrick,
+    /// Песок.
+    DustSand,
+    /// Необожжённый тигель.
+    CrucibleUnfired,
+    /// Обожжённый тигель.
+    CrucibleFired,
+    /// Глиняная заготовка для формовки.
+    MoldBlank,
+    /// Глиняная форма головки топора (необожжённая).
+    MoldAxeHeadUnfired,
+    /// Глиняная форма головки топора (обожжённая).
+    MoldAxeHeadFired,
+    /// Глиняная форма головки долота (необожжённая).
+    MoldChiselHeadUnfired,
+    /// Глиняная форма головки долота (обожжённая).
+    MoldChiselHeadFired,
+    /// Глиняная форма головки молота (необожжённая).
+    MoldHammerHeadUnfired,
+    /// Глиняная форма головки молота (обожжённая).
+    MoldHammerHeadFired,
+    /// Глиняная форма головки мотыги (необожжённая).
+    MoldHoeHeadUnfired,
+    /// Глиняная форма головки мотыги (обожжённая).
+    MoldHoeHeadFired,
+    /// Глиняная форма слитка (необожжённая).
+    MoldIngotUnfired,
+    /// Глиняная форма слитка (обожжённая).
+    MoldIngotFired,
+    /// Глиняная форма клинка ножа (необожжённая).
+    MoldKnifeBladeUnfired,
+    /// Глиняная форма клинка ножа (обожжённая).
+    MoldKnifeBladeFired,
+    /// Глиняная форма головки булавы (необожжённая).
+    MoldMaceHeadUnfired,
+    /// Глиняная форма головки булавы (обожжённая).
+    MoldMaceHeadFired,
+    /// Глиняная форма головки кирки (необожжённая).
+    MoldPickaxeHeadUnfired,
+    /// Глиняная форма головки кирки (обожжённая).
+    MoldPickaxeHeadFired,
+    /// Глиняная форма головки геологического молотка (необожжённая).
+    MoldProspectingHammerHeadUnfired,
+    /// Глиняная форма головки геологического молотка (обожжённая).
+    MoldProspectingHammerHeadFired,
+    /// Глиняная форма полотна пилы (необожжённая).
+    MoldSawBladeUnfired,
+    /// Глиняная форма полотна пилы (обожжённая).
+    MoldSawBladeFired,
+    /// Глиняная форма лезвия косы (необожжённая).
+    MoldScytheBladeUnfired,
+    /// Глиняная форма лезвия косы (обожжённая).
+    MoldScytheBladeFired,
+    /// Глиняная форма головки лопаты (необожжённая).
+    MoldShovelHeadUnfired,
+    /// Глиняная форма головки лопаты (обожжённая).
+    MoldShovelHeadFired,
+    /// Глиняная форма наконечника копья (необожжённая).
+    MoldSpearHeadUnfired,
+    /// Глиняная форма наконечника копья (обожжённая).
+    MoldSpearHeadFired,
+    /// Глиняная форма клинка меча (необожжённая).
+    MoldSwordBladeUnfired,
+    /// Глиняная форма клинка меча (обожжённая).
+    MoldSwordBladeFired,
+    /// Медная головка топора.
+    AxeHeadCopper,
+    /// Медная головка долота.
+    ChiselHeadCopper,
+    /// Медный рыболовный крючок.
+    FishHookCopper,
+    /// Медная головка молота.
+    HammerHeadCopper,
+    /// Медная головка мотыги.
+    HoeHeadCopper,
+    /// Медный клинок ножа.
+    KnifeBladeCopper,
+    /// Медная головка булавы.
+    MaceHeadCopper,
+    /// Медная головка кирки.
+    PickaxeHeadCopper,
+    /// Медная головка геологического молотка.
+    ProspectingHammerHeadCopper,
+    /// Медный прут.
+    RodCopper,
+    /// Медное полотно пилы.
+    SawBladeCopper,
+    /// Медное лезвие косы.
+    ScytheBladeCopper,
+    /// Медный лист.
+    SheetCopper,
+    /// Медная головка лопаты.
+    ShovelHeadCopper,
+    /// Медный наконечник копья.
+    SpearHeadCopper,
+    /// Незаконченная медная лампа.
+    UnfinishedLampCopper,
+    /// Медный клинок меча.
+    SwordBladeCopper,
+    /// Медный нож.
+    KnifeCopper,
+    /// Медная коса.
+    ScytheCopper,
+    /// Медное копьё.
+    SpearCopper,
+    /// Медный меч.
+    SwordCopper,
 }
 
 impl ItemKind {
@@ -300,6 +410,61 @@ impl ItemKind {
         ItemKind::TreeLog,
         ItemKind::Seeds,
         ItemKind::ProspectingHammerCopper,
+        ItemKind::RefractoryClayBall,
+        ItemKind::RefractoryBrick,
+        ItemKind::DustSand,
+        ItemKind::CrucibleUnfired,
+        ItemKind::CrucibleFired,
+        ItemKind::MoldBlank,
+        ItemKind::MoldAxeHeadUnfired,
+        ItemKind::MoldAxeHeadFired,
+        ItemKind::MoldChiselHeadUnfired,
+        ItemKind::MoldChiselHeadFired,
+        ItemKind::MoldHammerHeadUnfired,
+        ItemKind::MoldHammerHeadFired,
+        ItemKind::MoldHoeHeadUnfired,
+        ItemKind::MoldHoeHeadFired,
+        ItemKind::MoldIngotUnfired,
+        ItemKind::MoldIngotFired,
+        ItemKind::MoldKnifeBladeUnfired,
+        ItemKind::MoldKnifeBladeFired,
+        ItemKind::MoldMaceHeadUnfired,
+        ItemKind::MoldMaceHeadFired,
+        ItemKind::MoldPickaxeHeadUnfired,
+        ItemKind::MoldPickaxeHeadFired,
+        ItemKind::MoldProspectingHammerHeadUnfired,
+        ItemKind::MoldProspectingHammerHeadFired,
+        ItemKind::MoldSawBladeUnfired,
+        ItemKind::MoldSawBladeFired,
+        ItemKind::MoldScytheBladeUnfired,
+        ItemKind::MoldScytheBladeFired,
+        ItemKind::MoldShovelHeadUnfired,
+        ItemKind::MoldShovelHeadFired,
+        ItemKind::MoldSpearHeadUnfired,
+        ItemKind::MoldSpearHeadFired,
+        ItemKind::MoldSwordBladeUnfired,
+        ItemKind::MoldSwordBladeFired,
+        ItemKind::AxeHeadCopper,
+        ItemKind::ChiselHeadCopper,
+        ItemKind::FishHookCopper,
+        ItemKind::HammerHeadCopper,
+        ItemKind::HoeHeadCopper,
+        ItemKind::KnifeBladeCopper,
+        ItemKind::MaceHeadCopper,
+        ItemKind::PickaxeHeadCopper,
+        ItemKind::ProspectingHammerHeadCopper,
+        ItemKind::RodCopper,
+        ItemKind::SawBladeCopper,
+        ItemKind::ScytheBladeCopper,
+        ItemKind::SheetCopper,
+        ItemKind::ShovelHeadCopper,
+        ItemKind::SpearHeadCopper,
+        ItemKind::UnfinishedLampCopper,
+        ItemKind::SwordBladeCopper,
+        ItemKind::KnifeCopper,
+        ItemKind::ScytheCopper,
+        ItemKind::SpearCopper,
+        ItemKind::SwordCopper,
     ];
 
     /// Вид предмета по стабильному значению u8 (сохранения).
@@ -404,6 +569,65 @@ impl ItemKind {
             ItemKind::TreeLog => "tree_log",
             ItemKind::Seeds => "seeds",
             ItemKind::ProspectingHammerCopper => "prospecting_hammer_copper",
+            ItemKind::RefractoryClayBall => "refractory_clay_ball",
+            ItemKind::RefractoryBrick => "refractory_brick",
+            ItemKind::DustSand => "dust_sand",
+            ItemKind::CrucibleUnfired => "crucible_unfired",
+            ItemKind::CrucibleFired => "crucible_fired",
+            ItemKind::MoldBlank => "mold_blank",
+            ItemKind::MoldAxeHeadUnfired => "axe_head_mold_unfired",
+            ItemKind::MoldAxeHeadFired => "axe_head_mold_fired",
+            ItemKind::MoldChiselHeadUnfired => "chisel_head_mold_unfired",
+            ItemKind::MoldChiselHeadFired => "chisel_head_mold_fired",
+            ItemKind::MoldHammerHeadUnfired => "hammer_head_mold_unfired",
+            ItemKind::MoldHammerHeadFired => "hammer_head_mold_fired",
+            ItemKind::MoldHoeHeadUnfired => "hoe_head_mold_unfired",
+            ItemKind::MoldHoeHeadFired => "hoe_head_mold_fired",
+            ItemKind::MoldIngotUnfired => "ingot_mold_unfired",
+            ItemKind::MoldIngotFired => "ingot_mold_fired",
+            ItemKind::MoldKnifeBladeUnfired => "knife_blade_mold_unfired",
+            ItemKind::MoldKnifeBladeFired => "knife_blade_mold_fired",
+            ItemKind::MoldMaceHeadUnfired => "mace_head_mold_unfired",
+            ItemKind::MoldMaceHeadFired => "mace_head_mold_fired",
+            ItemKind::MoldPickaxeHeadUnfired => "pickaxe_head_mold_unfired",
+            ItemKind::MoldPickaxeHeadFired => "pickaxe_head_mold_fired",
+            ItemKind::MoldProspectingHammerHeadUnfired => {
+                "prospecting_hammer_head_mold_unfired"
+            },
+            ItemKind::MoldProspectingHammerHeadFired => {
+                "prospecting_hammer_head_mold_fired"
+            },
+            ItemKind::MoldSawBladeUnfired => "saw_blade_mold_unfired",
+            ItemKind::MoldSawBladeFired => "saw_blade_mold_fired",
+            ItemKind::MoldScytheBladeUnfired => "scythe_blade_mold_unfired",
+            ItemKind::MoldScytheBladeFired => "scythe_blade_mold_fired",
+            ItemKind::MoldShovelHeadUnfired => "shovel_head_mold_unfired",
+            ItemKind::MoldShovelHeadFired => "shovel_head_mold_fired",
+            ItemKind::MoldSpearHeadUnfired => "spear_head_mold_unfired",
+            ItemKind::MoldSpearHeadFired => "spear_head_mold_fired",
+            ItemKind::MoldSwordBladeUnfired => "sword_blade_mold_unfired",
+            ItemKind::MoldSwordBladeFired => "sword_blade_mold_fired",
+            ItemKind::AxeHeadCopper => "axe_head_copper",
+            ItemKind::ChiselHeadCopper => "chisel_head_copper",
+            ItemKind::FishHookCopper => "fish_hook_copper",
+            ItemKind::HammerHeadCopper => "hammer_head_copper",
+            ItemKind::HoeHeadCopper => "hoe_head_copper",
+            ItemKind::KnifeBladeCopper => "knife_blade_copper",
+            ItemKind::MaceHeadCopper => "mace_head_copper",
+            ItemKind::PickaxeHeadCopper => "pickaxe_head_copper",
+            ItemKind::ProspectingHammerHeadCopper => "prospecting_hammer_head_copper",
+            ItemKind::RodCopper => "rod_copper",
+            ItemKind::SawBladeCopper => "saw_blade_copper",
+            ItemKind::ScytheBladeCopper => "scythe_blade_copper",
+            ItemKind::SheetCopper => "sheet_copper",
+            ItemKind::ShovelHeadCopper => "shovel_head_copper",
+            ItemKind::SpearHeadCopper => "spear_head_copper",
+            ItemKind::UnfinishedLampCopper => "unfinished_lamp_copper",
+            ItemKind::SwordBladeCopper => "sword_blade_copper",
+            ItemKind::KnifeCopper => "knife_copper",
+            ItemKind::ScytheCopper => "scythe_copper",
+            ItemKind::SpearCopper => "spear_copper",
+            ItemKind::SwordCopper => "sword_copper",
         }
     }
 
@@ -413,16 +637,46 @@ impl ItemKind {
     }
 
     /// Предмет, в который превращается добытый ресурс мира. `None` — у
-    /// ресурса пока нет предмета (руда, глина, дерево появятся вместе
-    /// с производством).
+    /// ресурса нет предмета (дерево).
     pub fn from_resource(kind: ResourceKind) -> Option<Self> {
         match kind {
             ResourceKind::Copper => Some(Self::RawCopper),
             ResourceKind::Tin => Some(Self::RawTin),
+            ResourceKind::Clay => Some(Self::ClayClod),
+            ResourceKind::Sand => Some(Self::DustSand),
             ResourceKind::Stone => Some(Self::Rock),
             ResourceKind::Stick => Some(Self::Stick),
             _ => None,
         }
+    }
+
+    /// Сырая руда ли предмет: её можно класть в тигель.
+    pub fn is_raw_ore(self) -> bool {
+        matches!(
+            self,
+            Self::RawCopper | Self::RawGold | Self::RawSilver | Self::RawTin
+        )
+    }
+
+    /// Обожжённая глиняная форма ли предмет (принимается литейной мастерской).
+    pub fn is_fired_mold(self) -> bool {
+        matches!(
+            self,
+            Self::MoldAxeHeadFired
+                | Self::MoldChiselHeadFired
+                | Self::MoldHammerHeadFired
+                | Self::MoldHoeHeadFired
+                | Self::MoldIngotFired
+                | Self::MoldKnifeBladeFired
+                | Self::MoldMaceHeadFired
+                | Self::MoldPickaxeHeadFired
+                | Self::MoldProspectingHammerHeadFired
+                | Self::MoldSawBladeFired
+                | Self::MoldScytheBladeFired
+                | Self::MoldShovelHeadFired
+                | Self::MoldSpearHeadFired
+                | Self::MoldSwordBladeFired
+        )
     }
 
     /// Класс предмета: определяет, в какие слоты его можно класть
@@ -519,7 +773,62 @@ impl ItemKind {
             | ItemKind::Torch
             | ItemKind::TreeLog
             | ItemKind::Seeds
-            | ItemKind::ProspectingHammerCopper => ItemClass::Misc,
+            | ItemKind::ProspectingHammerCopper
+            | ItemKind::RefractoryClayBall
+            | ItemKind::RefractoryBrick
+            | ItemKind::DustSand
+            | ItemKind::CrucibleUnfired
+            | ItemKind::CrucibleFired
+            | ItemKind::MoldBlank
+            | ItemKind::MoldAxeHeadUnfired
+            | ItemKind::MoldAxeHeadFired
+            | ItemKind::MoldChiselHeadUnfired
+            | ItemKind::MoldChiselHeadFired
+            | ItemKind::MoldHammerHeadUnfired
+            | ItemKind::MoldHammerHeadFired
+            | ItemKind::MoldHoeHeadUnfired
+            | ItemKind::MoldHoeHeadFired
+            | ItemKind::MoldIngotUnfired
+            | ItemKind::MoldIngotFired
+            | ItemKind::MoldKnifeBladeUnfired
+            | ItemKind::MoldKnifeBladeFired
+            | ItemKind::MoldMaceHeadUnfired
+            | ItemKind::MoldMaceHeadFired
+            | ItemKind::MoldPickaxeHeadUnfired
+            | ItemKind::MoldPickaxeHeadFired
+            | ItemKind::MoldProspectingHammerHeadUnfired
+            | ItemKind::MoldProspectingHammerHeadFired
+            | ItemKind::MoldSawBladeUnfired
+            | ItemKind::MoldSawBladeFired
+            | ItemKind::MoldScytheBladeUnfired
+            | ItemKind::MoldScytheBladeFired
+            | ItemKind::MoldShovelHeadUnfired
+            | ItemKind::MoldShovelHeadFired
+            | ItemKind::MoldSpearHeadUnfired
+            | ItemKind::MoldSpearHeadFired
+            | ItemKind::MoldSwordBladeUnfired
+            | ItemKind::MoldSwordBladeFired
+            | ItemKind::AxeHeadCopper
+            | ItemKind::ChiselHeadCopper
+            | ItemKind::FishHookCopper
+            | ItemKind::HammerHeadCopper
+            | ItemKind::HoeHeadCopper
+            | ItemKind::KnifeBladeCopper
+            | ItemKind::MaceHeadCopper
+            | ItemKind::PickaxeHeadCopper
+            | ItemKind::ProspectingHammerHeadCopper
+            | ItemKind::RodCopper
+            | ItemKind::SawBladeCopper
+            | ItemKind::ScytheBladeCopper
+            | ItemKind::SheetCopper
+            | ItemKind::ShovelHeadCopper
+            | ItemKind::SpearHeadCopper
+            | ItemKind::UnfinishedLampCopper
+            | ItemKind::SwordBladeCopper
+            | ItemKind::KnifeCopper
+            | ItemKind::ScytheCopper
+            | ItemKind::SpearCopper
+            | ItemKind::SwordCopper => ItemClass::Misc,
             ItemKind::HelmetChainmail => ItemClass::Armor(BodySlot::Head),
             ItemKind::ChestplateChainmail => ItemClass::Armor(BodySlot::Chest),
             ItemKind::LeggingsChainmail => ItemClass::Armor(BodySlot::Legs),
@@ -554,7 +863,13 @@ impl ItemKind {
             | ItemKind::ShearsCopper
             | ItemKind::ShovelCopper
             | ItemKind::SickleCopper
-            | ItemKind::ProspectingHammerCopper => 1,
+            | ItemKind::ProspectingHammerCopper
+            | ItemKind::CrucibleUnfired
+            | ItemKind::CrucibleFired
+            | ItemKind::KnifeCopper
+            | ItemKind::ScytheCopper
+            | ItemKind::SpearCopper
+            | ItemKind::SwordCopper => 1,
             ItemKind::Stick
             | ItemKind::Rock
             | ItemKind::Apple
@@ -626,7 +941,56 @@ impl ItemKind {
             | ItemKind::Charcoal
             | ItemKind::Torch
             | ItemKind::TreeLog
-            | ItemKind::Seeds => MAX_STACK,
+            | ItemKind::Seeds
+            | ItemKind::RefractoryClayBall
+            | ItemKind::RefractoryBrick
+            | ItemKind::DustSand
+            | ItemKind::MoldBlank
+            | ItemKind::MoldAxeHeadUnfired
+            | ItemKind::MoldAxeHeadFired
+            | ItemKind::MoldChiselHeadUnfired
+            | ItemKind::MoldChiselHeadFired
+            | ItemKind::MoldHammerHeadUnfired
+            | ItemKind::MoldHammerHeadFired
+            | ItemKind::MoldHoeHeadUnfired
+            | ItemKind::MoldHoeHeadFired
+            | ItemKind::MoldIngotUnfired
+            | ItemKind::MoldIngotFired
+            | ItemKind::MoldKnifeBladeUnfired
+            | ItemKind::MoldKnifeBladeFired
+            | ItemKind::MoldMaceHeadUnfired
+            | ItemKind::MoldMaceHeadFired
+            | ItemKind::MoldPickaxeHeadUnfired
+            | ItemKind::MoldPickaxeHeadFired
+            | ItemKind::MoldProspectingHammerHeadUnfired
+            | ItemKind::MoldProspectingHammerHeadFired
+            | ItemKind::MoldSawBladeUnfired
+            | ItemKind::MoldSawBladeFired
+            | ItemKind::MoldScytheBladeUnfired
+            | ItemKind::MoldScytheBladeFired
+            | ItemKind::MoldShovelHeadUnfired
+            | ItemKind::MoldShovelHeadFired
+            | ItemKind::MoldSpearHeadUnfired
+            | ItemKind::MoldSpearHeadFired
+            | ItemKind::MoldSwordBladeUnfired
+            | ItemKind::MoldSwordBladeFired
+            | ItemKind::AxeHeadCopper
+            | ItemKind::ChiselHeadCopper
+            | ItemKind::FishHookCopper
+            | ItemKind::HammerHeadCopper
+            | ItemKind::HoeHeadCopper
+            | ItemKind::KnifeBladeCopper
+            | ItemKind::MaceHeadCopper
+            | ItemKind::PickaxeHeadCopper
+            | ItemKind::ProspectingHammerHeadCopper
+            | ItemKind::RodCopper
+            | ItemKind::SawBladeCopper
+            | ItemKind::ScytheBladeCopper
+            | ItemKind::SheetCopper
+            | ItemKind::ShovelHeadCopper
+            | ItemKind::SpearHeadCopper
+            | ItemKind::UnfinishedLampCopper
+            | ItemKind::SwordBladeCopper => MAX_STACK,
         }
     }
 
@@ -651,6 +1015,21 @@ impl ItemKind {
                 cooldown_ticks: 15,
                 range_tiles: BASE_ATTACK_RANGE_TILES * 1.05,
             }),
+            ItemKind::KnifeCopper => Some(WeaponStats {
+                damage: 6.0,
+                cooldown_ticks: 6,
+                range_tiles: BASE_ATTACK_RANGE_TILES,
+            }),
+            ItemKind::SpearCopper => Some(WeaponStats {
+                damage: 6.0,
+                cooldown_ticks: 10,
+                range_tiles: BASE_ATTACK_RANGE_TILES * 1.2,
+            }),
+            ItemKind::SwordCopper => Some(WeaponStats {
+                damage: 8.0,
+                cooldown_ticks: 12,
+                range_tiles: BASE_ATTACK_RANGE_TILES,
+            }),
             // Лук — оружие дальнего боя: в ближнем бою бесполезен (стрельба
             // обрабатывается отдельно), рука бьёт базовым ударом.
             _ => None,
@@ -667,15 +1046,16 @@ impl ItemKind {
             ItemKind::AxePrimal | ItemKind::AxeCopper => Some(ToolClass::Axe),
             ItemKind::ShovelPrimal | ItemKind::ShovelCopper => Some(ToolClass::Shovel),
             ItemKind::HoePrimal | ItemKind::HoeCopper => Some(ToolClass::Hoe),
-            ItemKind::SpearPrimal => Some(ToolClass::Spear),
-            ItemKind::KnifePrimal => Some(ToolClass::Knife),
+            ItemKind::SpearPrimal | ItemKind::SpearCopper => Some(ToolClass::Spear),
+            ItemKind::KnifePrimal | ItemKind::KnifeCopper => Some(ToolClass::Knife),
             ItemKind::HammerStone | ItemKind::HammerCopper => Some(ToolClass::Hammer),
             ItemKind::SawCopper => Some(ToolClass::Saw),
             ItemKind::SickleCopper => Some(ToolClass::Sickle),
+            ItemKind::ScytheCopper => Some(ToolClass::Scythe),
             ItemKind::ShearsCopper => Some(ToolClass::Shears),
             ItemKind::FishingRodPrimal => Some(ToolClass::FishingRod),
             ItemKind::ProspectingHammerCopper => Some(ToolClass::GeoProspecting),
-            // Класс Sword зарезервирован: мечей в игре пока нет.
+            ItemKind::SwordCopper => Some(ToolClass::Sword),
             _ => None,
         }
     }
@@ -690,7 +1070,11 @@ impl ItemKind {
             | ItemKind::HoeCopper
             | ItemKind::ShovelCopper
             | ItemKind::HammerCopper
+            | ItemKind::KnifeCopper
             | ItemKind::SickleCopper
+            | ItemKind::ScytheCopper
+            | ItemKind::SpearCopper
+            | ItemKind::SwordCopper
             | ItemKind::ShearsCopper => 1.5,
             ItemKind::SawCopper => 2.0,
             _ => 1.0,
@@ -698,7 +1082,6 @@ impl ItemKind {
     }
 
     /// Время горения предмета как топлива в тиках печи; 0 — не топливо.
-    /// Плавильная печь принимает только уголь (см. `containers.rs`).
     pub fn burn_time(self) -> u32 {
         match self {
             ItemKind::Stick => 100,
@@ -779,6 +1162,8 @@ pub enum ToolClass {
     FishingRod,
     /// Геологический молоток: разведка руд в тайле по ПКМ.
     GeoProspecting,
+    /// Коса.
+    Scythe,
 }
 
 /// Базовый радиус атаки в тайлах — расстояние от существа до цели.

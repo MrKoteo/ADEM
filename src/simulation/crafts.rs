@@ -1,15 +1,15 @@
 //! Рецепты крафта из `data/crafts/**/*.json` и сопоставление с сеткой 3×3.
 //!
 //! У каждого рецепта есть `parent` — вид (или виды) крафтера, которому
-//! рецепт доступен. Значения: `manual`, `workshop`, `smithing_table`,
-//! `campfire`, `furnace`, `blast_furnace`. Схема рецепта зависит от вида
-//! крафтера:
-//! - сеточные (`manual`, `workshop`, `smithing_table`) — `shaped`
+//! рецепт доступен. Значения: `manual`, `workshop`, `smithy`,
+//! `campfire`, `furnace`, `foundry`, `manual_processing`. Схема рецепта
+//! зависит от вида крафтера:
+//! - сеточные (`manual`, `workshop`, `smithy`) — `shaped`
 //!   (по умолчанию) с картой символов `ingredients` и сеткой `grid` или
 //!   `shapeless` с массивом `ingredients`;
-//! - кулинарные (`campfire`, `furnace`, `blast_furnace`) — один `input`,
-//!   без `shapeless`/`grid`: поля, которые для готовки бессмысленны, не
-//!   пишутся в данных.
+//! - кулинарные (`campfire`, `furnace`) — один `input`, без сетки;
+//! - литейные (`foundry`) — `input` (сырая руда) и `mold` (обожжённая форма);
+//! - формовка (`manual_processing`) — `material` и `pattern` 5×5.
 //!
 //! Папка остаётся организацией категорий рецептов, а видимость определяет `parent`. 
 //! Загрузчик проверяет раскладку (папка должна входить в `parent`), но при 
@@ -60,14 +60,16 @@ pub enum CrafterKind {
     Manual,
     /// Верстак: сетка 3×3, наследует `manual`.
     Workshop,
-    /// Кузнечный стол: сетка 3×3 + обязательные инструменты.
+    /// Кузня: сетка 3×3 + обязательные инструменты.
     SmithingTable,
     /// Костёр: готовая еда, топливо не нужно.
     Campfire,
     /// Печь: готовка на топливе.
     Furnace,
-    /// Плавильня: руда → слитки, топливо — только уголь.
-    BlastFurnace,
+    /// Литейная мастерская: тигель с рудой + форма → отливка.
+    Foundry,
+    /// Ручная формовка: холст 5×5.
+    ManualProcessing,
 }
 
 /// Схема рецептов крафтера.
@@ -77,6 +79,47 @@ pub enum RecipeShape {
     Grid,
     /// Один вход → результат, без сетки.
     Cooking,
+    /// Тигель с рудой + форма → отливка.
+    Casting,
+    /// Холст формовки 5×5.
+    ManualProcessing,
+}
+
+/// Материал ручной формовки (определяет текстуру клеток и предмет-заготовку).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ManualProcessingMaterial {
+    Clay,
+}
+
+impl ManualProcessingMaterial {
+    /// Все материалы формовки.
+    pub const ALL: [Self; 1] = [Self::Clay];
+
+    /// Строковый id в JSON.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Clay => "clay",
+        }
+    }
+
+    /// Материал по id из JSON.
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|material| material.id() == id)
+    }
+
+    /// Предмет-заготовка, с которым открывается формовка этого материала.
+    pub const fn blank_item(self) -> ItemKind {
+        match self {
+            Self::Clay => ItemKind::MoldBlank,
+        }
+    }
+
+    /// Материал формовки по предмету-заготовке.
+    pub fn from_blank_item(kind: ItemKind) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|material| material.blank_item() == kind)
+    }
 }
 
 const MANUAL_CHAIN: &[CrafterKind] = &[CrafterKind::Manual];
@@ -85,17 +128,19 @@ const CRAFTING_TABLE_CHAIN: &[CrafterKind] =
 const SMITHING_TABLE_CHAIN: &[CrafterKind] = &[CrafterKind::SmithingTable];
 const CAMPFIRE_CHAIN: &[CrafterKind] = &[CrafterKind::Campfire];
 const FURNACE_CHAIN: &[CrafterKind] = &[CrafterKind::Furnace];
-const BLAST_FURNACE_CHAIN: &[CrafterKind] = &[CrafterKind::BlastFurnace];
+const FOUNDRY_CHAIN: &[CrafterKind] = &[CrafterKind::Foundry];
+const MANUAL_PROCESSING_CHAIN: &[CrafterKind] = &[CrafterKind::ManualProcessing];
 
 impl CrafterKind {
     /// Все виды крафтеров в порядке групп.
-    pub const ALL: [CrafterKind; 6] = [
+    pub const ALL: [CrafterKind; 7] = [
         Self::Manual,
         Self::Workshop,
         Self::SmithingTable,
         Self::Campfire,
         Self::Furnace,
-        Self::BlastFurnace,
+        Self::Foundry,
+        Self::ManualProcessing,
     ];
 
     /// Число видов (размер массива групп).
@@ -106,10 +151,11 @@ impl CrafterKind {
         match self {
             Self::Manual => "manual",
             Self::Workshop => "workshop",
-            Self::SmithingTable => "smithing_table",
+            Self::SmithingTable => "smithy",
             Self::Campfire => "campfire",
             Self::Furnace => "furnace",
-            Self::BlastFurnace => "blast_furnace",
+            Self::Foundry => "foundry",
+            Self::ManualProcessing => "manual_processing",
         }
     }
 
@@ -122,13 +168,15 @@ impl CrafterKind {
     pub const fn recipe_shape(self) -> RecipeShape {
         match self {
             Self::Manual | Self::Workshop | Self::SmithingTable => RecipeShape::Grid,
-            Self::Campfire | Self::Furnace | Self::BlastFurnace => RecipeShape::Cooking,
+            Self::Campfire | Self::Furnace => RecipeShape::Cooking,
+            Self::Foundry => RecipeShape::Casting,
+            Self::ManualProcessing => RecipeShape::ManualProcessing,
         }
     }
 
-    /// Готовит ли крафтер по рецептам с одним входом.
-    pub const fn cooks(self) -> bool {
-        matches!(self, Self::Campfire | Self::Furnace | Self::BlastFurnace)
+    /// Работает ли крафтер по событийному циклу станции.
+    pub const fn station_process(self) -> bool {
+        matches!(self, Self::Campfire | Self::Furnace | Self::Foundry)
     }
 
     /// Цепочка групп для матчинга: верстак видит свои рецепты и `manual`,
@@ -140,7 +188,8 @@ impl CrafterKind {
             Self::SmithingTable => SMITHING_TABLE_CHAIN,
             Self::Campfire => CAMPFIRE_CHAIN,
             Self::Furnace => FURNACE_CHAIN,
-            Self::BlastFurnace => BLAST_FURNACE_CHAIN,
+            Self::Foundry => FOUNDRY_CHAIN,
+            Self::ManualProcessing => MANUAL_PROCESSING_CHAIN,
         }
     }
 
@@ -150,7 +199,7 @@ impl CrafterKind {
             BuildingKind::Campfire => Some(Self::Campfire),
             BuildingKind::Workshop => Some(Self::Workshop),
             BuildingKind::Furnace => Some(Self::Furnace),
-            BuildingKind::BlastFurnace => Some(Self::BlastFurnace),
+            BuildingKind::Foundry => Some(Self::Foundry),
             BuildingKind::SmithingTable => Some(Self::SmithingTable),
             // Остальное не имеет функций крафта.
             BuildingKind::Barrel
@@ -170,6 +219,16 @@ pub enum RecipeBody {
     Shapeless(Vec<(ItemKind, Option<ItemTag>, u32)>),
     /// Кулинарный вход: вид + тег + количество.
     Cooking { input: (ItemKind, Option<ItemTag>, u32) },
+    /// Литейный рецепт: руда в тигле + обожжённая форма.
+    Casting {
+        input: (ItemKind, Option<ItemTag>, u32),
+        mold: ItemKind,
+    },
+    /// Ручная формовка: материал и узор 5×5.
+    ManualProcessing {
+        material: ManualProcessingMaterial,
+        pattern: [bool; 25],
+    },
 }
 
 /// Разобранный рецепт с уже разрешёнными видами предметов.
@@ -328,6 +387,16 @@ impl CraftBook {
         self.groups[crafter as usize]
             .iter()
             .map(move |&index| &self.recipes[index as usize])
+    }
+
+    /// Рецепт ручной формовки по материалу и узору 5×5 (первый загруженный).
+    pub fn manual_processing_recipe(
+        &self,
+        material: ManualProcessingMaterial,
+        pattern: &[bool; 25],
+    ) -> Option<&CraftRecipe> {
+        self.recipes_for(CrafterKind::ManualProcessing)
+            .find(|recipe| recipe.manual_processing_matches(material, pattern))
     }
 }
 

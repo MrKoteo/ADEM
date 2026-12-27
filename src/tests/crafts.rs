@@ -498,3 +498,62 @@ fn tag_json_normalizes_empty_and_rejects_bad_fields() {
     .expect_err("лишнее поле тега должно быть ошибкой");
     assert!(!bad_field.is_empty());
 }
+
+/// Ручная формовка и литейный рецепт разбираются из JSON: узор 5×5
+/// сравнивается точно, форма литья должна быть обожжённой.
+#[test]
+fn manual_processing_and_casting_recipes_parse() {
+    use crate::simulation::crafts::{ManualProcessingMaterial, parse_recipe};
+    use crate::simulation::items::ItemKind;
+
+    let processing = parse_recipe(
+        r#"{
+            "id": "pickaxe_head_mold_unfired",
+            "parent": "manual_processing",
+            "material": "clay",
+            "pattern": [
+                [false, false, false, false, false],
+                [false, true, true, true, false],
+                [true, false, false, false, true],
+                [false, false, false, false, false],
+                [false, false, false, false, false]
+            ],
+            "result": { "item": "pickaxe_head_mold_unfired", "count": 1 }
+        }"#,
+    )
+    .expect("рецепт формовки должен разбираться");
+    let (material, pattern) = processing.manual_processing_pattern().unwrap();
+    assert_eq!(material, ManualProcessingMaterial::Clay);
+    assert!(processing.manual_processing_matches(material, &pattern));
+    let mut shifted = pattern;
+    shifted.rotate_right(1);
+    assert!(!processing.manual_processing_matches(material, &shifted));
+
+    let casting = parse_recipe(
+        r#"{
+            "id": "pickaxe_head_copper",
+            "parent": "foundry",
+            "input": { "item": "raw_copper", "count": 10 },
+            "mold": "pickaxe_head_mold_fired",
+            "result": { "item": "pickaxe_head_copper", "count": 1 }
+        }"#,
+    )
+    .expect("литейный рецепт должен разбираться");
+    assert_eq!(
+        casting.casting_input(),
+        Some((ItemKind::RawCopper, None, 10))
+    );
+    assert_eq!(casting.casting_mold(), Some(ItemKind::MoldPickaxeHeadFired));
+
+    let bad_mold = parse_recipe(
+        r#"{
+            "id": "bad_cast",
+            "parent": "foundry",
+            "input": { "item": "raw_copper", "count": 10 },
+            "mold": "pickaxe_head_mold_unfired",
+            "result": { "item": "pickaxe_head_copper", "count": 1 }
+        }"#,
+    )
+    .expect_err("необожжённая форма не должна приниматься");
+    assert!(bad_mold.contains("обожжена"));
+}

@@ -1,0 +1,10 @@
+{
+  "id": "ingot_copper",
+  "parent": "foundry",
+  "input": {"item": "raw_copper", "count": 10},
+  "mold": "ingot_mold_fired",
+  "result": {"item": "ingot_copper", "count": 1},
+  "knowledge": [
+    "copper_smelting"
+  ]
+}

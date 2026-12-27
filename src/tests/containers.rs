@@ -1,16 +1,16 @@
-//! Контейнеры станций: рабочий цикл печи (поджиг → готовка → результат),
-//! топливные правила плавильни, правила слотов и ёмкости хранилищ.
+//! Контейнеры станций: рабочий цикл печи и литейной мастерской (поджиг →
+//! готовка/отливка → результат), топливные правила, правила слотов и ёмкости.
 
 use crate::simulation::commands::Command;
 use crate::simulation::containers::{
-    self, capacity, can_put_into, container_at, wake_station, BLAST_FUEL, BLAST_INPUT,
-    CAMPFIRE_INPUT, FURNACE_FUEL, FURNACE_INPUT, FURNACE_OUTPUT,
+    self, capacity, can_put_into, container_at, wake_station, CAMPFIRE_INPUT, FOUNDRY_CRUCIBLE,
+    FOUNDRY_FUEL, FOUNDRY_MOLD, FOUNDRY_OUTPUT, FURNACE_FUEL, FURNACE_INPUT, FURNACE_OUTPUT,
     FURNACE_WASTE, SLOT_AREA_PLAYER_MISC,
 };
 use crate::simulation::crafts::CraftBook;
 use crate::simulation::dirty::DirtyTiles;
 use crate::simulation::entities::EntityKind;
-use crate::simulation::items::{ItemKind, ItemStack};
+use crate::simulation::items::{ItemKind, ItemStack, ItemStorage};
 use crate::simulation::knowledge::KnowledgeCatalog;
 use crate::simulation::objects::{BuildingKind, ObjectKind, WorldObject};
 use crate::simulation::scheduler::TaskKind;
@@ -104,31 +104,53 @@ fn furnace_stops_without_fuel() {
 }
 
 #[test]
-fn blast_furnace_accepts_only_coal() {
-    let (mut world, book) = furnace_world(BuildingKind::BlastFurnace);
+fn foundry_casts_copper_from_crucible_and_mold() {
+    let (mut world, book) = furnace_world(BuildingKind::Foundry);
     let pos = TilePos { x: 10, y: 10 };
-    // Правила слотов: уголь — да, дровяной уголь и палки — нет.
-    assert!(can_put_into(ObjectKind::Building(BuildingKind::BlastFurnace), BLAST_FUEL[0], ItemKind::Coal));
-    assert!(!can_put_into(ObjectKind::Building(BuildingKind::BlastFurnace), BLAST_FUEL[0], ItemKind::Charcoal));
-    assert!(!can_put_into(ObjectKind::Building(BuildingKind::BlastFurnace), BLAST_FUEL[0], ItemKind::Stick));
-    // Выход и отходы — только забирать.
-    assert!(!can_put_into(ObjectKind::Building(BuildingKind::BlastFurnace), containers::BLAST_OUTPUT, ItemKind::Coal));
+    let foundry = ObjectKind::Building(BuildingKind::Foundry);
+    // Входы: тигель и обожжённая форма; топливо — уголь и древесный уголь.
+    assert!(can_put_into(foundry, FOUNDRY_CRUCIBLE, ItemKind::CrucibleFired));
+    assert!(!can_put_into(foundry, FOUNDRY_CRUCIBLE, ItemKind::CrucibleUnfired));
+    assert!(can_put_into(foundry, FOUNDRY_MOLD, ItemKind::MoldIngotFired));
+    assert!(!can_put_into(foundry, FOUNDRY_MOLD, ItemKind::MoldIngotUnfired));
+    assert!(can_put_into(foundry, FOUNDRY_FUEL[0], ItemKind::Coal));
+    assert!(can_put_into(foundry, FOUNDRY_FUEL[0], ItemKind::Charcoal));
+    assert!(!can_put_into(foundry, FOUNDRY_FUEL[0], ItemKind::Stick));
+    assert!(!can_put_into(foundry, FOUNDRY_OUTPUT, ItemKind::Coal));
 
-    put(&mut world, pos, BLAST_INPUT[0], ItemStack { kind: ItemKind::RawCopper, tag: None, count: 1 });
-    put(&mut world, pos, BLAST_FUEL[0], ItemStack { kind: ItemKind::Charcoal, tag: None, count: 5 });
+    let mut storage = ItemStorage::empty();
+    assert_eq!(storage.add(ItemKind::RawCopper, 20), 0);
+    let mut crucible = ItemStack::new(ItemKind::CrucibleFired, 1);
+    crucible.set_storage(storage);
+    put(&mut world, pos, FOUNDRY_CRUCIBLE, crucible);
+    put(
+        &mut world,
+        pos,
+        FOUNDRY_MOLD,
+        ItemStack::new(ItemKind::MoldIngotFired, 1),
+    );
     let mut sched = crate::simulation::Scheduler::default();
     wake_station(&mut world, &mut sched, 0, &book, pos);
-    assert!(!container_at(&world, pos).unwrap().is_lit());
+    assert!(!container_at(&world, pos).unwrap().is_lit(), "нет топлива");
 
-    // С углём плавка идёт до 200-го тика.
-    put(&mut world, pos, BLAST_FUEL[1], ItemStack { kind: ItemKind::Coal, tag: None, count: 1 });
+    put(&mut world, pos, FOUNDRY_FUEL[0], ItemStack::new(ItemKind::Charcoal, 2));
     wake_station(&mut world, &mut sched, 0, &book, pos);
     assert!(container_at(&world, pos).unwrap().is_lit());
-    run_stations(&mut world, &mut sched, &book, containers::BLAST_COOK_TICKS);
+    run_stations(&mut world, &mut sched, &book, containers::FOUNDRY_COOK_TICKS);
+    let container = container_at(&world, pos).unwrap();
     assert_eq!(
-        container_at(&world, pos).unwrap().get(containers::BLAST_OUTPUT),
-        Some(ItemStack { kind: ItemKind::IngotCopper, tag: None, count: 1 })
+        container.get(FOUNDRY_OUTPUT),
+        Some(ItemStack::new(ItemKind::IngotCopper, 1))
     );
+    let crucible = container.get(FOUNDRY_CRUCIBLE).unwrap();
+    assert_eq!(crucible.kind, ItemKind::CrucibleFired);
+    assert_eq!(crucible.storage().unwrap().count_of(ItemKind::RawCopper), 10);
+    assert_eq!(
+        container.get(FOUNDRY_MOLD),
+        Some(ItemStack::new(ItemKind::MoldIngotFired, 1))
+    );
+    // Второго топлива хватает на продолжение цикла.
+    assert!(container.cook_finish_tick.is_some());
 }
 
 #[test]
@@ -187,7 +209,7 @@ fn campfire_requires_fire_control_knowledge() {
 fn container_rules_and_capacities() {
     // Ёмкости по видам; верстак и кузнечный стол контейнера не имеют.
     assert_eq!(capacity(ObjectKind::Building(BuildingKind::Furnace)), Some(5));
-    assert_eq!(capacity(ObjectKind::Building(BuildingKind::BlastFurnace)), Some(7));
+    assert_eq!(capacity(ObjectKind::Building(BuildingKind::Foundry)), Some(7));
     assert_eq!(capacity(ObjectKind::Building(BuildingKind::Barrel)), Some(containers::BARREL_SLOTS));
     assert_eq!(capacity(ObjectKind::Building(BuildingKind::Storage)), Some(containers::STORAGE_SLOTS));
     assert_eq!(capacity(ObjectKind::Building(BuildingKind::Workshop)), None);

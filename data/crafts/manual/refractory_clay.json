@@ -1,0 +1,10 @@
+{
+  "id": "refractory_clay",
+  "parent": "manual",
+  "shapeless": true,
+  "ingredients": [
+    {"item": "clod_clay", "count": 1},
+    {"item": "dust_sand","count": 1}
+  ],
+  "result": { "item": "refractory_clay_ball", "count": 1 }
+}

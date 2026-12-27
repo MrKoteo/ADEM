@@ -14,6 +14,12 @@
   {"id": "hint_output", "text": "Результат — забирать"},
   {"id": "hint_ore", "text": "Вход: руда"},
   {"id": "hint_coal_only", "text": "Топливо: только уголь"},
-  {"id": "hint_campfire_input", "text": "Что готовим"}
+  {"id": "hint_campfire_input", "text": "Что готовим"},
+  {"id": "crucible_slot", "text": "Тигель"},
+  {"id": "mold_slot", "text": "Форма"},
+  {"id": "fuel", "text": "Топливо"},
+  {"id": "hint_crucible", "text": "Тигель: обожжённый тигель с рудой"},
+  {"id": "hint_mold", "text": "Форма: обожжённая глиняная форма"},
+  {"id": "hint_foundry_fuel", "text": "Топливо: уголь или древесный уголь"}
  ]
 }

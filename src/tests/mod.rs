@@ -18,6 +18,7 @@ mod fishing;
 mod generation;
 mod heightmap;
 mod item_entity;
+mod items;
 mod knowledge;
 mod layout;
 mod localization;

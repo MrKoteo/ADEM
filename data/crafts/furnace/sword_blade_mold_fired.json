@@ -1,0 +1,12 @@
+{
+  "id": "sword_blade_mold_fired",
+  "parent": [
+    "campfire",
+    "furnace"
+  ],
+  "knowledge": [
+    "fire_control"
+  ],
+  "input": {"item": "sword_blade_mold_unfired", "count": 1},
+  "result": {"item": "sword_blade_mold_fired", "count": 1}
+}

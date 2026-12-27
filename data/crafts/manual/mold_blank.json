@@ -1,0 +1,9 @@
+{
+  "id": "mold_blank",
+  "parent": "manual",
+  "shapeless": true,
+  "ingredients": [
+    {"item": "clod_clay", "count": 3}
+  ],
+  "result": { "item": "mold_blank", "count": 1 }
+}

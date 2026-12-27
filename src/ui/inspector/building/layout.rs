@@ -15,7 +15,7 @@ pub(super) fn initial_building_position(
         ObjectKind::Building(BuildingKind::Barrel) => 260.0,
         ObjectKind::Building(BuildingKind::Storage) => 205.0,
         ObjectKind::Building(BuildingKind::Hut) => 200.0,
-        ObjectKind::Building(BuildingKind::BlastFurnace) => 420.0,
+        ObjectKind::Building(BuildingKind::Foundry) => 420.0,
         _ => 350.0,
     };
     let size = Vec2::new(BUILDING_INSPECTOR_WIDTH, height);
@@ -158,33 +158,34 @@ fn spawn_building_container_slots(
     }
 
     // Печи и костёр: раскладка «вход → стрелка → выход».
-    let (inputs, fuels, output, waste, input_label, fuel_label) = match kind {
+    let (inputs, fuels, output, waste, input_label_keys, fuel_label_key) = match kind {
         ObjectKind::Building(BuildingKind::Furnace) => (
             &[containers::FURNACE_INPUT][..],
             &[containers::FURNACE_FUEL][..],
             containers::FURNACE_OUTPUT,
             &containers::FURNACE_WASTE[..],
-            loc.get("ui.input.text"),
-            "",
+            &["ui.input.text"][..],
+            None,
         ),
-        ObjectKind::Building(BuildingKind::BlastFurnace) => (
-            &containers::BLAST_INPUT[..],
-            &containers::BLAST_FUEL[..],
-            containers::BLAST_OUTPUT,
-            &containers::BLAST_WASTE[..],
-            loc.get("ui.ore.text"),
-            loc.get("ui.coal.text"),
+        ObjectKind::Building(BuildingKind::Foundry) => (
+            &[containers::FOUNDRY_CRUCIBLE, containers::FOUNDRY_MOLD][..],
+            &containers::FOUNDRY_FUEL[..],
+            containers::FOUNDRY_OUTPUT,
+            &containers::FOUNDRY_WASTE[..],
+            &["ui.crucible_slot.text", "ui.mold_slot.text"][..],
+            Some("ui.fuel.text"),
         ),
         ObjectKind::Building(BuildingKind::Campfire) => (
             &[containers::CAMPFIRE_INPUT][..],
             &[][..],
             containers::CAMPFIRE_OUTPUT,
             &[][..],
-            loc.get("ui.input.text"),
-            "",
+            &["ui.input.text"][..],
+            None,
         ),
         _ => return,
     };
+    let fuel_label = fuel_label_key.map_or("", |key| loc.get(key));
 
     panel
         .spawn(Node {
@@ -208,8 +209,11 @@ fn spawn_building_container_slots(
                         ..default()
                     })
                     .with_children(|column| {
-                        for &index in inputs {
-                            spawn_building_slot(column, pos, index, font, input_label, 1.0);
+                        for (position, &index) in inputs.iter().enumerate() {
+                            let label = input_label_keys
+                                .get(position)
+                                .map_or("", |key| loc.get(key));
+                            spawn_building_slot(column, pos, index, font, label, 1.0);
                         }
                         if !fuels.is_empty() {
                             column.spawn((

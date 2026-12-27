@@ -425,9 +425,9 @@ fn building_content_id(kind: BuildingKind) -> &'static str {
         BuildingKind::Workshop => "workshop",
         BuildingKind::Furnace => "furnace",
         BuildingKind::Barrel => "barrel",
-        BuildingKind::BlastFurnace => "blast_furnace",
+        BuildingKind::Foundry => "foundry",
         BuildingKind::Storage => "storage",
-        BuildingKind::SmithingTable => "smithing_table",
+        BuildingKind::SmithingTable => "smithy",
         BuildingKind::Hut => "hut",
         BuildingKind::Mine => "mine",
     }

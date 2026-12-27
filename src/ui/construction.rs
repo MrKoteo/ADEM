@@ -350,9 +350,9 @@ pub(crate) fn building_key(kind: BuildingKind) -> &'static str {
         BuildingKind::Workshop => "building.workshop.name",
         BuildingKind::Furnace => "building.furnace.name",
         BuildingKind::Barrel => "building.barrel.name",
-        BuildingKind::BlastFurnace => "building.blast_furnace.name",
+        BuildingKind::Foundry => "building.foundry.name",
         BuildingKind::Storage => "building.storage.name",
-        BuildingKind::SmithingTable => "building.smithing_table.name",
+        BuildingKind::SmithingTable => "building.smithy.name",
         BuildingKind::Hut => "building.hut.name",
         BuildingKind::Mine => "building.mine.name",
     }

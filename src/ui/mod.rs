@@ -4,6 +4,7 @@ pub mod bottom_panel;
 pub mod building_menu;
 pub mod construction;
 pub mod creative;
+pub mod crucible;
 pub mod fps;
 pub mod generation_menu;
 pub mod health;
@@ -13,6 +14,7 @@ pub mod icons;
 pub mod inspector;
 pub mod inventory;
 pub mod loading;
+pub mod manual_processing;
 pub mod menu_bg;
 pub mod menus;
 pub mod messages;
@@ -53,6 +55,8 @@ pub struct BlocksWorldInput;
 pub struct UiDragBlockers<'w, 's> {
     inventory: Res<'w, inventory::InventoryUi>,
     station: Res<'w, stations::StationUi>,
+    crucible: Res<'w, crucible::CrucibleUi>,
+    manual: Res<'w, manual_processing::ManualProcessingUi>,
     creative: Res<'w, creative::CreativeUi>,
     inspector: Res<'w, inspector::InspectorUi>,
     building: Res<'w, inspector::BuildingInspectorUi>,
@@ -64,6 +68,9 @@ impl UiDragBlockers<'_, '_> {
     pub fn is_dragging(&self) -> bool {
         self.inventory.drag.is_some()
         || self.station.drag.is_some()
+        || self.crucible.drag.is_some()
+        || self.crucible.window_drag.is_some()
+        || self.manual.window_drag.is_some()
         || self.creative.is_dragging()
         || self.inspector.is_dragging()
         || self.building.is_dragging()
@@ -163,6 +170,8 @@ impl Plugin for UiPlugin {
             .add_plugins(messages::MessagesPlugin)
             .add_plugins(construction::ConstructionPlugin)
             .add_plugins(stations::StationPlugin)
+            .add_plugins(crucible::CruciblePlugin)
+            .add_plugins(manual_processing::ManualProcessingPlugin)
             .add_plugins(inspector::InspectorPlugin)
             .add_plugins(loading::LoadingPlugin)
             .add_plugins(tooltip::TooltipPlugin)

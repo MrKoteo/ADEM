@@ -1,0 +1,13 @@
+{
+  "id": "shovel_copper",
+  "parent": "manual",
+  "knowledge": [
+    "copper_smelting"
+  ],
+  "shapeless": true,
+  "ingredients": [
+    {"item": "stick", "count": 1},
+    {"item": "shovel_head_copper", "count": 1}
+  ],
+  "result": { "item": "shovel_copper", "count": 1 }
+}

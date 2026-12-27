@@ -46,6 +46,8 @@ pub(crate) struct GameTextures {
     play: Handle<Image>,
     pause: Handle<Image>,
     world: Handle<Image>,
+    manual_clay_touched: Handle<Image>,
+    manual_clay_untouched: Handle<Image>,
     /// Единый список источников для сборки атласов. Освобождается сразу
     /// после успешной сборки: дальше нужны только сами атласы и UI-хэндлы.
     pub(super) atlas_sources: Option<AtlasSources>,
@@ -121,6 +123,8 @@ impl GameTextures {
         let play = load(TextureKey::Ui(UiTexture::Play));
         let pause = load(TextureKey::Ui(UiTexture::Pause));
         let world = load(TextureKey::Ui(UiTexture::World));
+        let manual_clay_touched = load(TextureKey::Ui(UiTexture::ManualProcessingClayTouched));
+        let manual_clay_untouched = load(TextureKey::Ui(UiTexture::ManualProcessingClayUntouched));
 
         // Готовые списки источников и их позиции. Собираются один раз —
         // система атласов потом не перестраивает Vec каждый кадр.
@@ -210,6 +214,8 @@ impl GameTextures {
             play,
             pause,
             world,
+            manual_clay_touched,
+            manual_clay_untouched,
         }
     }
 
@@ -268,6 +274,22 @@ impl GameTextures {
     /// Иконка плитки меню генерации мира.
     pub(crate) fn world(&self) -> &Handle<Image> {
         &self.world
+    }
+
+    /// Текстура клетки ручной формовки для материала.
+    pub(crate) fn manual_processing_texture(
+        &self,
+        material: crate::simulation::crafts::ManualProcessingMaterial,
+        touched: bool,
+    ) -> &Handle<Image> {
+        match (material, touched) {
+            (crate::simulation::crafts::ManualProcessingMaterial::Clay, true) => {
+                &self.manual_clay_touched
+            }
+            (crate::simulation::crafts::ManualProcessingMaterial::Clay, false) => {
+                &self.manual_clay_untouched
+            }
+        }
     }
 }
 

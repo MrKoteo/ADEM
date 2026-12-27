@@ -1,0 +1,10 @@
+{
+  "id": "hoe_head_copper",
+  "parent": "foundry",
+  "knowledge": [
+    "copper_smelting"
+  ],
+  "input": {"item": "raw_copper", "count": 10},
+  "mold": "hoe_head_mold_fired",
+  "result": {"item": "hoe_head_copper", "count": 1}
+}

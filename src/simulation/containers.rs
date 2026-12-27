@@ -5,12 +5,12 @@
 //! у каждой станции своя — индексы фиксированы константами, чтобы UI,
 //! симуляция и сохранения читали одни и те же адреса.
 //!
-//! Рабочий цикл печей (печь, плавильня, костёр) — событийный, без опроса
-//! каждый тик: контейнер хранит **абсолютные** тики готовки и прогорания
-//! топлива (`cook_finish_tick`, `burn_out_tick`), в планировщике стоит
-//! одна задача `TaskKind::StationTick` на ближайшее из событий. Задача
+//! Рабочий цикл станций (печь, литейная мастерская, костёр) — событийный,
+//! без опроса каждый тик: контейнер хранит **абсолютные** тики готовки/плавки
+//! и прогорания топлива (`cook_finish_tick`, `burn_out_tick`), в планировщике
+//! стоит одна задача `TaskKind::StationTick` на ближайшее из событий. Задача
 //! перевыставляется после каждого события, пока цикл продолжается.
-//! Стоимость — O(1) на событие; выключенные печи задач не имеют.
+//! Стоимость — O(1) на событие; выключенные станции задач не имеют.
 
 use super::crafts::{CraftBook, CraftRecipe, CrafterKind};
 use super::dirty::DirtyTiles;
@@ -33,13 +33,15 @@ pub const FURNACE_OUTPUT: usize = 2;
 /// Слоты печи: отходы (зола от топлива).
 pub const FURNACE_WASTE: [usize; 2] = [3, 4];
 
-/// Слоты плавильной печи: два входа, два топлива.
-pub const BLAST_INPUT: [usize; 2] = [0, 1];
-pub const BLAST_FUEL: [usize; 2] = [2, 3];
-/// Слот плавильной печи: результат.
-pub const BLAST_OUTPUT: usize = 4;
-/// Слоты плавильной печи: отходы.
-pub const BLAST_WASTE: [usize; 2] = [5, 6];
+/// Слоты литейной мастерской: тигель с рудой и обожжённая форма.
+pub const FOUNDRY_CRUCIBLE: usize = 0;
+pub const FOUNDRY_MOLD: usize = 1;
+/// Слоты литейной мастерской: два топлива.
+pub const FOUNDRY_FUEL: [usize; 2] = [2, 3];
+/// Слот литейной мастерской: результат.
+pub const FOUNDRY_OUTPUT: usize = 4;
+/// Слоты литейной мастерской: отходы.
+pub const FOUNDRY_WASTE: [usize; 2] = [5, 6];
 
 /// Число слотов хранения у бочки.
 pub const BARREL_SLOTS: usize = 24;
@@ -48,8 +50,8 @@ pub const STORAGE_SLOTS: usize = 16;
 
 /// Время готовки в печи, тиков (решение автора).
 pub const FURNACE_COOK_TICKS: u64 = 100;
-/// Время плавки в плавильной печи, тиков.
-pub const BLAST_COOK_TICKS: u64 = 200;
+/// Время выплавки одной отливки в литейной мастерской, тиков.
+pub const FOUNDRY_COOK_TICKS: u64 = 100;
 /// Время готовки на костре, тиков: примитивный способ — дольше печи.
 pub const CAMPFIRE_COOK_TICKS: u64 = 200;
 
@@ -58,7 +60,7 @@ pub const SLOT_AREA_PLAYER_MISC: u8 = 0xFF;
 
 /// Шанс, что прогоревшее топливо оставит золу в отходах.
 const ASH_CHANCE: f32 = 0.4;
-/// Шанс золы у угля в плавильной печи: горит чище.
+/// Шанс золы у угля в топке станции: горит чище.
 const COAL_ASH_CHANCE: f32 = 0.25;
 
 /// Раскладка слотов станции по видам (статические срезы — без аллокаций).
@@ -87,11 +89,11 @@ fn layout(kind: ObjectKind) -> Option<StationLayout> {
             output: FURNACE_OUTPUT,
             waste: &FURNACE_WASTE,
         }),
-        BuildingKind::BlastFurnace => Some(StationLayout {
-            inputs: &BLAST_INPUT,
-            fuels: &BLAST_FUEL,
-            output: BLAST_OUTPUT,
-            waste: &BLAST_WASTE,
+        BuildingKind::Foundry => Some(StationLayout {
+            inputs: &[FOUNDRY_CRUCIBLE, FOUNDRY_MOLD],
+            fuels: &FOUNDRY_FUEL,
+            output: FOUNDRY_OUTPUT,
+            waste: &FOUNDRY_WASTE,
         }),
         _ => None,
     }
@@ -170,7 +172,7 @@ pub fn capacity(kind: ObjectKind) -> Option<usize> {
     match kind {
         BuildingKind::Campfire => Some(2),
         BuildingKind::Furnace => Some(5),
-        BuildingKind::BlastFurnace => Some(7),
+        BuildingKind::Foundry => Some(7),
         BuildingKind::Barrel => Some(BARREL_SLOTS),
         BuildingKind::Storage => Some(STORAGE_SLOTS),
         // Остальное контейнера не имеет: их сетка временная и живёт в UI.
@@ -218,15 +220,15 @@ pub fn is_output_slot(kind: ObjectKind, slot: usize) -> bool {
     output_slot(kind) == Some(slot)
 }
 
-/// Кулинарный крафтер станции в `CraftBook`. `None` — станция без готовки.
-pub fn cooking_crafter(kind: ObjectKind) -> Option<CrafterKind> {
+/// Крафтер станции с событийным рабочим циклом. `None` — станция без цикла.
+pub fn station_crafter(kind: ObjectKind) -> Option<CrafterKind> {
     let ObjectKind::Building(kind) = kind else {
         return None;
     };
-    CrafterKind::from_building(kind).filter(|crafter| crafter.cooks())
+    CrafterKind::from_building(kind).filter(|crafter| crafter.station_process())
 }
 
-/// Время готовки станции, тиков. Публично: UI читает для шкалы прогресса.
+/// Время операции станции, тиков. Публично: UI читает для шкалы прогресса.
 pub fn cook_time_ticks(kind: ObjectKind) -> u64 {
     let ObjectKind::Building(kind) = kind else {
         return 0;
@@ -234,14 +236,14 @@ pub fn cook_time_ticks(kind: ObjectKind) -> u64 {
     match kind {
         BuildingKind::Campfire => CAMPFIRE_COOK_TICKS,
         BuildingKind::Furnace => FURNACE_COOK_TICKS,
-        BuildingKind::BlastFurnace => BLAST_COOK_TICKS,
+        BuildingKind::Foundry => FOUNDRY_COOK_TICKS,
         _ => 0,
     }
 }
 
 /// Можно ли положить предмет в слот контейнера станции (правила размещения
 /// для UI и команд переноса). Выход и отходы — только забирать; топливо —
-/// только горючее (плавильня — только уголь); вход — что угодно.
+/// только подходящее станции; входы литейной принимают тигель и форму.
 pub fn can_put_into(kind: ObjectKind, slot: usize, item: ItemKind) -> bool {
     let ObjectKind::Building(kind) = kind else {
         return false;
@@ -258,10 +260,14 @@ pub fn can_put_into(kind: ObjectKind, slot: usize, item: ItemKind) -> bool {
             FURNACE_INPUT => true,
             _ => false,
         },
-        BuildingKind::BlastFurnace => match slot {
-            s if s == BLAST_OUTPUT || BLAST_WASTE.contains(&s) => false,
-            i if BLAST_FUEL.contains(&i) => item == ItemKind::Coal,
-            i if BLAST_INPUT.contains(&i) => true,
+        BuildingKind::Foundry => match slot {
+            FOUNDRY_OUTPUT => false,
+            FOUNDRY_CRUCIBLE => item == ItemKind::CrucibleFired,
+            FOUNDRY_MOLD => item.is_fired_mold(),
+            i if FOUNDRY_FUEL.contains(&i) => {
+                matches!(item, ItemKind::Coal | ItemKind::Charcoal)
+            }
+            s if FOUNDRY_WASTE.contains(&s) => false,
             _ => false,
         },
         // Хранилища: любые предметы в любые слоты.
@@ -297,11 +303,42 @@ fn schedule_next(sched: &mut Scheduler, pos: TilePos, container: &Container) {
     }
 }
 
+/// Литейный рецепт по тиглю с рудой и обожжённой форме.
+pub fn foundry_recipe_for<'a>(
+    book: &'a CraftBook,
+    crucible: &ItemStack,
+    mold: &ItemStack,
+) -> Option<&'a CraftRecipe> {
+    if crucible.kind != ItemKind::CrucibleFired {
+        return None;
+    }
+    let storage = crucible.storage()?;
+    if !mold.kind.is_fired_mold() {
+        return None;
+    }
+    book.recipes_for(CrafterKind::Foundry).find(|recipe| {
+        if recipe.casting_mold() != Some(mold.kind) {
+            return false;
+        }
+        let Some((ore, tag, need)) = recipe.casting_input() else {
+            return false;
+        };
+        tag.is_none() && storage.count_of(ore) >= need
+    })
+}
+
+/// Литейный рецепт, доступный по текущим тиглю и форме в контейнере.
+fn foundry_recipe<'a>(book: &'a CraftBook, container: &Container) -> Option<&'a CraftRecipe> {
+    let crucible = container.get(FOUNDRY_CRUCIBLE)?;
+    let mold = container.get(FOUNDRY_MOLD)?;
+    foundry_recipe_for(book, &crucible, &mold)
+}
+
 /// Поджигает станцию, если есть чем: подходящий вход в слоте входа, место
 /// под результат и топливо (у костра топливо не нужно). Списывает одну
 /// единицу топлива и выставляет сроки. Возвращает `true` при поджиге.
 fn try_ignite(world: &mut World, book: &CraftBook, pos: TilePos, kind: ObjectKind, tick: u64) -> bool {
-    let Some(crafter) = cooking_crafter(kind) else {
+    let Some(crafter) = station_crafter(kind) else {
         return false;
     };
     let Some(l) = layout(kind) else {
@@ -312,27 +349,36 @@ fn try_ignite(world: &mut World, book: &CraftBook, pos: TilePos, kind: ObjectKin
     let Some(container) = container_at_mut(world, pos) else {
         return false;
     };
-    // Вход: первый слот входа с достаточным запасом ингредиента рецепта
-    // и местом под результат.
-    let mut input_kind = None;
-    for &input_slot in l.inputs {
-        if let Some(stack) = container.get(input_slot)
-            && let Some(recipe) = book.cooking_recipe(crafter, stack.kind, stack.tag)
-            && let Some((_, _, need)) = recipe.cooking_input()
-            && need <= stack.count
-            && result_fits(container, l.output, recipe)
-        {
-            input_kind = Some(stack.kind);
-            break;
+    if kind == ObjectKind::Building(BuildingKind::Foundry) {
+        let Some(recipe) = foundry_recipe(book, container) else {
+            return false;
+        };
+        if !result_fits(container, l.output, recipe) {
+            return false;
+        }
+    } else {
+        // Вход: первый слот входа с достаточным запасом ингредиента рецепта
+        // и местом под результат.
+        let mut input_ready = false;
+        for &input_slot in l.inputs {
+            if let Some(stack) = container.get(input_slot)
+                && let Some(recipe) = book.cooking_recipe(crafter, stack.kind, stack.tag)
+                && let Some((_, _, need)) = recipe.cooking_input()
+                && need <= stack.count
+                && result_fits(container, l.output, recipe)
+            {
+                input_ready = true;
+                break;
+            }
+        }
+        if !input_ready {
+            return false;
         }
     }
-    let Some(_input_kind) = input_kind else {
-        return false;
-    };
 
     // Топливо: у костра его нет (горит вечно), у печей — первое доступное
-    // горючее; правила размещения те же, что у `can_put_into` (плавильня
-    // жжёт только уголь даже при чужом топливе, попавшем в слот мимо UI).
+    // топливо по правилам `can_put_into` (литейная принимает уголь и
+    // древесный уголь).
     let mut burn_out = None;
     let mut burning_fuel = None;
     if kind != ObjectKind::Building(BuildingKind::Campfire) {
@@ -374,7 +420,45 @@ fn ash_roll(seed: u64, tick: u64, chunk: ChunkPos, local: u8) -> f32 {
     (h >> 40) as f32 / (1u32 << 24) as f32
 }
 
-/// Событие станции: завершить готовку или погасить топливо, затем
+/// Завершает одну отливку в литейной мастерской: списывает руду из тигля
+/// и кладёт результат в выход. Тигель и форма остаются на местах.
+fn finish_foundry_cast(world: &mut World, pos: TilePos, book: &CraftBook) -> bool {
+    let Some((ore, need, result)) = container_at(world, pos).and_then(|container| {
+        let recipe = foundry_recipe(book, container)?;
+        if !result_fits(container, FOUNDRY_OUTPUT, recipe) {
+            return None;
+        }
+        let (ore, _, need) = recipe.casting_input()?;
+        Some((ore, need, recipe.result))
+    }) else {
+        return false;
+    };
+    let Some(container) = container_at_mut(world, pos) else {
+        return false;
+    };
+    let Some(mut crucible) = container.get(FOUNDRY_CRUCIBLE) else {
+        return false;
+    };
+    let mut storage = crucible.storage().unwrap_or_default();
+    if !storage.take(ore, need) {
+        return false;
+    }
+    crucible.set_storage(storage);
+    if !container.replace(FOUNDRY_CRUCIBLE, crucible) {
+        return false;
+    }
+    let out = match container.get(FOUNDRY_OUTPUT) {
+        None => result,
+        Some(mut out) => {
+            out.count += result.count;
+            out
+        }
+    };
+    container.replace(FOUNDRY_OUTPUT, out);
+    true
+}
+
+/// Событие станции: завершить готовку/отливку или погасить топливо, затем
 /// перевыставить задачу, пока цикл продолжается. Вызывается из app-слоя
 /// по исполненной задаче `TaskKind::StationTick`.
 pub fn apply_station_tick(
@@ -391,37 +475,40 @@ pub fn apply_station_tick(
         // Станцию снесли — контейнер обязана была удалить `set_object`.
         return;
     };
-    if cooking_crafter(kind).is_none() {
+    if station_crafter(kind).is_none() {
         return;
     }
 
-    // Готовка завершается раньше/вместе с топливом: выкладываем результат.
+    // Готовка/отливка завершается раньше/вместе с топливом: выкладываем результат.
     if container_at(world, pos).is_some_and(|c| c.cook_finish_tick == Some(tick)) {
         let l = layout(kind).unwrap();
-        let crafter = cooking_crafter(kind).unwrap();
-        let container = container_at_mut(world, pos).unwrap();
-        container.cook_finish_tick = None;
-        if let Some(&input_slot) = l.inputs.first()
-            && let Some(stack) = container.get(input_slot)
-            && let Some(recipe) = book.cooking_recipe(crafter, stack.kind, stack.tag)
-            && let Some((_, _, need)) = recipe.cooking_input() {
-                // Место под результат и запас ингредиента проверялись
-                // поджигом; повторная проверка — на случай ручного
-                // вмешательства через UI.
-                if result_fits(container, l.output, recipe) && stack.count >= need {
-                    let left = stack.count - need;
-                    let next = (left > 0).then_some(ItemStack { count: left, ..stack });
-                    *container.slot_mut(input_slot).unwrap() = next;
-                    let out_stack = match container.get(l.output) {
-                        None => recipe.result,
-                        Some(mut out) => {
-                            out.count += recipe.result.count;
-                            out
-                        }
-                    };
-                    *container.slot_mut(l.output).unwrap() = Some(out_stack);
+        let crafter = station_crafter(kind).unwrap();
+        container_at_mut(world, pos).unwrap().cook_finish_tick = None;
+        if kind == ObjectKind::Building(BuildingKind::Foundry) {
+            finish_foundry_cast(world, pos, book);
+        } else if let Some(&input_slot) = l.inputs.first() {
+            let container = container_at_mut(world, pos).unwrap();
+            if let Some(stack) = container.get(input_slot)
+                && let Some(recipe) = book.cooking_recipe(crafter, stack.kind, stack.tag)
+                && let Some((_, _, need)) = recipe.cooking_input() {
+                    // Место под результат и запас ингредиента проверялись
+                    // поджигом; повторная проверка — на случай ручного
+                    // вмешательства через UI.
+                    if result_fits(container, l.output, recipe) && stack.count >= need {
+                        let left = stack.count - need;
+                        let next = (left > 0).then_some(ItemStack { count: left, ..stack });
+                        *container.slot_mut(input_slot).unwrap() = next;
+                        let out_stack = match container.get(l.output) {
+                            None => recipe.result,
+                            Some(mut out) => {
+                                out.count += recipe.result.count;
+                                out
+                            }
+                        };
+                        *container.slot_mut(l.output).unwrap() = Some(out_stack);
+                    }
                 }
-            }
+        }
         dirty.decor(pos);
     }
 
@@ -492,7 +579,7 @@ pub fn wake_station(
     let Some(kind) = world.object_at(pos).map(|o| o.kind) else {
         return;
     };
-    if cooking_crafter(kind).is_none() {
+    if station_crafter(kind).is_none() {
         return;
     }
     if container_at(world, pos).is_some_and(|c| c.cook_finish_tick.is_some()) {

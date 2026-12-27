@@ -48,8 +48,8 @@ impl Plugin for HotbarPlugin {
 pub struct HotbarRoot;
 
 #[derive(Component)]
-struct HotbarSlot {
-    index: usize,
+pub(crate) struct HotbarSlot {
+    pub(crate) index: usize,
 }
 
 #[derive(Component)]
@@ -157,6 +157,8 @@ fn handle_hotbar_selection(
     mut state: ResMut<GameState>,
     inv: Res<InventoryUi>,
     station: Res<crate::ui::stations::StationUi>,
+    crucible: Res<crate::ui::crucible::CrucibleUi>,
+    manual: Res<crate::ui::manual_processing::ManualProcessingUi>,
     creative: Res<crate::ui::creative::CreativeUi>,
     focus: Res<InputFocus>,
     text_inputs: Query<(), With<TextInput>>,
@@ -171,7 +173,8 @@ fn handle_hotbar_selection(
     // Пока открыто окно инвентаря или станции, цифры 1–8 принадлежат GUI
     // (перекладывание предметов по номеру слота), а не выбору слота
     // хотбара — иначе выбор прыгал бы под руками. Q/E работают всегда.
-    let gui_open = inv.open || station.open || creative.is_open();
+    let gui_open =
+        inv.open || station.open || crucible.open || manual.open || creative.is_open();
     let inventory_key = settings.controls.key(ControlAction::Inventory);
     // Хотбар есть только у разумного существа (с «умом»); волк не выбирает
     // слоты — инвентаря у него нет.
@@ -225,6 +228,8 @@ pub(crate) fn handle_hotbar_wheel(
     mut state: ResMut<GameState>,
     inv: Res<InventoryUi>,
     station: Res<crate::ui::stations::StationUi>,
+    crucible: Res<crate::ui::crucible::CrucibleUi>,
+    manual: Res<crate::ui::manual_processing::ManualProcessingUi>,
     creative: Res<crate::ui::creative::CreativeUi>,
     scroll_owned: Res<crate::ui::widgets::WheelOwnedByUi>,
     focus: Res<InputFocus>,
@@ -255,6 +260,8 @@ pub(crate) fn handle_hotbar_wheel(
     }
     if inv.open
         || station.open
+        || crucible.open
+        || manual.open
         || state.active_menu.is_some()
         || creative.is_open()
         || scroll_owned.0
@@ -305,6 +312,7 @@ fn cycle_slot(current: usize, steps: i32) -> usize {
 fn refresh_hotbar(
     state: Res<GameState>,
     icons: Res<UiIcons>,
+    crucible: Res<crate::ui::crucible::CrucibleUi>,
     mut slots: Query<(&HotbarSlot, &mut BorderColor, &mut BackgroundColor, &Children)>,
     mut images: Query<&mut ImageNode>,
     mut texts: Query<(&mut Text, Option<&HotbarCount>)>,
@@ -317,7 +325,8 @@ fn refresh_hotbar(
     };
     for (slot, mut border, mut bg, children) in &mut slots {
         let stack = p.inventory.items.get(slot.index).copied().flatten();
-        let selected = p.selected_slot == slot.index;
+        let selected = p.selected_slot == slot.index|| (crucible.open
+            && crucible.selected == Some(crate::ui::crucible::CrucibleAddress::Player(slot.index)));
         let want_border = if selected {
             style::SURFACE_ACTIVE
         } else {

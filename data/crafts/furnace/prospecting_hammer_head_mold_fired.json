@@ -1,0 +1,12 @@
+{
+  "id": "prospecting_hammer_head_mold_fired",
+  "parent": [
+    "campfire",
+    "furnace"
+  ],
+  "knowledge": [
+    "fire_control"
+  ],
+  "input": {"item": "prospecting_hammer_head_mold_unfired", "count": 1},
+  "result": {"item": "prospecting_hammer_head_mold_fired", "count": 1}
+}

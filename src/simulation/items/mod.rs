@@ -112,23 +112,148 @@ pub struct SlotRef {
     pub index: usize,
 }
 
+/// Число слотов встроенного хранилища предмета (например, тигля).
+pub const STORAGE_SLOTS: usize = 4;
+/// Максимум единиц одного вида ресурса в слоте хранилища предмета.
+pub const STORAGE_SLOT_MAX: u8 = 10;
+
+/// Содержимое одного слота встроенного хранилища предмета.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct StoredStack {
+    pub kind: ItemKind,
+    pub count: u8,
+}
+
+impl StoredStack {
+    /// Стек-представление для UI и общих операций переноса.
+    pub fn to_stack(self) -> ItemStack {
+        ItemStack::new(self.kind, u32::from(self.count))
+    }
+}
+
+/// Встроенное хранилище предмета: четыре слота только под сырые руды.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct ItemStorage {
+    slots: [Option<StoredStack>; STORAGE_SLOTS],
+}
+
+impl ItemStorage {
+    /// Пустое хранилище.
+    pub const fn empty() -> Self {
+        Self {
+            slots: [None; STORAGE_SLOTS],
+        }
+    }
+
+    /// Нет ли в хранилище предметов.
+    pub fn is_empty(&self) -> bool {
+        self.slots.iter().all(Option::is_none)
+    }
+
+    /// Содержимое слота, если он занят.
+    pub fn get(&self, index: usize) -> Option<StoredStack> {
+        self.slots.get(index).copied().flatten()
+    }
+
+    /// Записывает слот; нулевое количество или `None` очищают его.
+    pub fn set(&mut self, index: usize, stack: Option<StoredStack>) {
+        if let Some(cell) = self.slots.get_mut(index) {
+            *cell = stack.filter(|stack| stack.count > 0);
+        }
+    }
+
+    /// Суммарное число единиц вида `kind` во всех слотах.
+    pub fn count_of(&self, kind: ItemKind) -> u32 {
+        self.slots
+            .iter()
+            .flatten()
+            .filter(|stack| stack.kind == kind)
+            .map(|stack| u32::from(stack.count))
+            .sum()
+    }
+
+    /// Доливает сырую руду `kind` в хранилище и возвращает остаток,
+    /// не поместившийся в четыре слота по `STORAGE_SLOT_MAX` единиц.
+    #[cfg(test)]
+    pub fn add(&mut self, kind: ItemKind, count: u32) -> u32 {
+        if !kind.is_raw_ore() {
+            return count;
+        }
+        let mut left = count;
+        for slot in self.slots.iter_mut().flatten() {
+            if left == 0 {
+                break;
+            }
+            if slot.kind == kind && slot.count < STORAGE_SLOT_MAX {
+                let add = u32::from(STORAGE_SLOT_MAX - slot.count).min(left);
+                slot.count += add as u8;
+                left -= add;
+            }
+        }
+        for cell in &mut self.slots {
+            if left == 0 {
+                break;
+            }
+            if cell.is_none() {
+                let add = u32::from(STORAGE_SLOT_MAX).min(left);
+                *cell = Some(StoredStack {
+                    kind,
+                    count: add as u8,
+                });
+                left -= add;
+            }
+        }
+        left
+    }
+
+    /// Списывает `count` единиц вида `kind` из слотов. `false` — не хватает,
+    /// тогда хранилище не меняется.
+    pub fn take(&mut self, kind: ItemKind, count: u32) -> bool {
+        if self.count_of(kind) < count {
+            return false;
+        }
+        let mut left = count;
+        for cell in &mut self.slots {
+            if left == 0 {
+                break;
+            }
+            let Some(stack) = cell else { continue };
+            if stack.kind != kind {
+                continue;
+            }
+            let take = u32::from(stack.count).min(left);
+            stack.count -= take as u8;
+            left -= take;
+            if stack.count == 0 {
+                *cell = None;
+            }
+        }
+        true
+    }
+}
+
 /// Дополнительные данные стека предмета. Тег есть только у стека с
 /// непустыми данными: отсутствие тега — `None`, лишние данные не пишутся.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ItemTag {
     /// Культура, которая будет посажена универсальными семенами.
     pub crop: Option<CropKind>,
+    /// Встроенное хранилище предмета (тигель).
+    pub storage: Option<ItemStorage>,
 }
 
 impl ItemTag {
     /// Тег универсальных семян для указанной культуры.
     pub const fn for_crop(crop: CropKind) -> Self {
-        Self { crop: Some(crop) }
+        Self {
+            crop: Some(crop),
+            storage: None,
+        }
     }
 
     /// Нет ли в теге полезных данных (такой тег не хранится).
-    pub const fn is_empty(self) -> bool {
-        self.crop.is_none()
+    pub fn is_empty(self) -> bool {
+        self.crop.is_none() && self.storage.is_none_or(|storage| storage.is_empty())
     }
 }
 
@@ -155,6 +280,18 @@ impl ItemStack {
     /// Есть ли у стека непустой тег.
     pub const fn has_tag(&self) -> bool {
         self.tag.is_some()
+    }
+
+    /// Встроенное хранилище стека (копия — оно маленькое и `Copy`).
+    pub fn storage(&self) -> Option<ItemStorage> {
+        self.tag.and_then(|tag| tag.storage)
+    }
+
+    /// Заменяет встроенное хранилище стека; пустое убирает данные тега.
+    pub fn set_storage(&mut self, storage: ItemStorage) {
+        let crop = self.tag.and_then(|tag| tag.crop);
+        let storage = (!storage.is_empty()).then_some(storage);
+        self.tag = (crop.is_some() || storage.is_some()).then_some(ItemTag { crop, storage });
     }
 }
 

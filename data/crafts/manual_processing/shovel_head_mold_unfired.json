@@ -1,0 +1,13 @@
+{
+  "id": "shovel_head_mold_unfired",
+  "parent": "manual_processing",
+  "material": "clay",
+  "pattern": [
+    [false, true, true, true,false],
+    [false, true, true, true,false],
+    [false, true, true, true,false],
+    [false, true, true, true,false],
+    [false,false, true,false,false]
+  ],
+  "result": { "item": "shovel_head_mold_unfired", "count": 1 }
+}

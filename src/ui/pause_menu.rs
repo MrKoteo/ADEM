@@ -190,7 +190,17 @@ fn handle_escape(
     mut hut_menu: ResMut<crate::ui::hut_menu::HutMenuUi>,
     mut mine_menu: ResMut<MineUi>,
     mut queue: ResMut<CommandQueueRes>,
-    (capture, focus, text_inputs, fonts, settings, localization, mut generation_menu): (
+    (
+        capture,
+        focus,
+        text_inputs,
+        fonts,
+        settings,
+        localization,
+        mut generation_menu,
+        mut crucible,
+        mut manual,
+    ): (
         Res<BindingCapture>,
         Res<InputFocus>,
         Query<(), With<TextInput>>,
@@ -198,15 +208,27 @@ fn handle_escape(
         Res<Settings>,
         Res<Localization>,
         ResMut<GenerationMenuUi>,
+        ResMut<crate::ui::crucible::CrucibleUi>,
+        ResMut<crate::ui::manual_processing::ManualProcessingUi>,
     ),
     // Корни модальных окон одним параметром-кортежем: у систем Bevy
     // предел в 16 параметров, а закрытие окон трогает каждый из них.
-    (roots, modal_roots, inventory_roots, station_roots, construction_roots): (
+    (
+        roots,
+        modal_roots,
+        inventory_roots,
+        station_roots,
+        construction_roots,
+        crucible_roots,
+        manual_roots,
+    ): (
         Query<Entity, With<PauseMenuRoot>>,
         Query<Entity, With<crate::ui::menus::MenuRoot>>,
         Query<Entity, With<InventoryRoot>>,
         Query<Entity, With<crate::ui::stations::StationRoot>>,
         Query<Entity, With<ConstructionRoot>>,
+        Query<Entity, With<crate::ui::crucible::CrucibleRoot>>,
+        Query<Entity, With<crate::ui::manual_processing::ManualProcessingRoot>>,
     ),
 ) {
     if capture.0.is_some() || !keys.just_pressed(KeyCode::Escape) {
@@ -264,6 +286,19 @@ fn handle_escape(
         station.open = false;
         station.selected = None;
         for e in &station_roots {
+            commands.entity(e).try_despawn();
+        }
+        return;
+    }
+
+    // Окна тигля и ручной формовки — тот же слой.
+    if crucible.open || manual.open {
+        crucible.close();
+        manual.close();
+        for e in &crucible_roots {
+            commands.entity(e).try_despawn();
+        }
+        for e in &manual_roots {
             commands.entity(e).try_despawn();
         }
         return;

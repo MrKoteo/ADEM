@@ -1,0 +1,13 @@
+{
+  "id": "hoe_head_mold_unfired",
+  "parent": "manual_processing",
+  "material": "clay",
+  "pattern": [
+    [false,false,false,false,false],
+    [ true, true, true, true, true],
+    [ true, true,false,false,false],
+    [false,false,false,false,false],
+    [false,false,false,false,false]
+  ],
+  "result": { "item": "hoe_head_mold_unfired", "count": 1 }
+}

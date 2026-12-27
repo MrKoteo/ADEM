@@ -59,14 +59,14 @@ pub use commands::{Command, CommandQueue};
 pub use containers::{
     Container, BARREL_SLOTS, STORAGE_SLOTS, capacity as container_capacity,
     can_put_into, container_at, container_at_mut, wake_station,
-    FURNACE_COOK_TICKS, BLAST_COOK_TICKS, CAMPFIRE_COOK_TICKS,
+    FURNACE_COOK_TICKS, FOUNDRY_COOK_TICKS, CAMPFIRE_COOK_TICKS,
     FURNACE_INPUT, FURNACE_FUEL, FURNACE_OUTPUT, FURNACE_WASTE,
-    BLAST_INPUT, BLAST_FUEL, BLAST_OUTPUT, BLAST_WASTE,
+    FOUNDRY_CRUCIBLE, FOUNDRY_MOLD, FOUNDRY_FUEL, FOUNDRY_OUTPUT, FOUNDRY_WASTE,
     CAMPFIRE_INPUT, CAMPFIRE_OUTPUT, SLOT_AREA_PLAYER_MISC,
 };
 pub use crafts::{
-    CraftBook, CraftBookLoad, CraftRecipe, CrafterKind, RecipeBody, RecipeShape,
-    ShapedPattern, GRID_SLOTS, MANUAL_CATEGORY,
+    CraftBook, CraftBookLoad, CraftRecipe, CrafterKind, ManualProcessingMaterial, RecipeBody,
+    RecipeShape, ShapedPattern, GRID_SLOTS, MANUAL_CATEGORY,
 };
 pub use crops::{Crop, CropKind, CROP_KIND_COUNT, MAX_CROP_STAGES};
 pub use dirty::DirtyTiles;
@@ -76,7 +76,10 @@ pub use fatigue::{Fatigue, FATIGUE_MAX};
 pub use hunger::{Activity, Hunger, EAT_COOLDOWN_TICKS, HUNGER_MAX};
 pub use metabolism::Metabolism;
 pub use item_entity::{ItemEntities, ItemEntity};
-pub use items::{Inventory, ItemKind, ItemStack, ITEM_KIND_COUNT, MISC_SLOTS, ToolClass};
+pub use items::{
+    Inventory, ItemKind, ItemStack, ItemStorage, StoredStack, ITEM_KIND_COUNT, MISC_SLOTS,
+    STORAGE_SLOTS as ITEM_STORAGE_SLOTS, STORAGE_SLOT_MAX, ToolClass,
+};
 pub use needs::{Need, NeedKind};
 pub use objects::{BuildingKind, ObjectKind, ObjectStage, WorldObject};
 pub use notices::WorldNotice;

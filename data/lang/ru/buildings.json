@@ -4,9 +4,9 @@
   {"id": "workshop", "name": "Мастерская"},
   {"id": "furnace", "name": "Печь"},
   {"id": "barrel", "name": "Бочка"},
-  {"id": "blast_furnace", "name": "Плавильная печь"},
+  {"id": "foundry", "name": "Литейная мастерская"},
   {"id": "storage", "name": "Склад"},
-  {"id": "smithing_table", "name": "Кузнечный стол"},
+  {"id": "smithy", "name": "Кузня"},
   {"id": "hut", "name": "Шалаш"},
   {"id": "mine", "name": "Шахта"}
  ]

@@ -1060,6 +1060,50 @@ fn hoe_plows_grass_to_dirt_then_farmland_and_back() {
 /// Реестр предметов: дискриминанты совпадают с порядком `ALL`, строковые id
 /// уникальны, а обратные преобразования (`from_id`, `from_discriminant`)
 /// возвращают тот же вид. Проверка ловит рассинхрон массивов иконок/текстур.
+/// Глина и песок добываются лопатой: запас 100 создаётся лениво при первом
+/// ударе, один удар даёт один предмет, исчерпанный тайл становится землёй.
+#[test]
+fn shovel_digs_clay_and_sand_lazily_until_depleted() {
+    use crate::simulation::items::ItemKind;
+    use crate::simulation::tile::ResourceKind;
+
+    let mut world = World::new(WorldSize::new(256), 7);
+    let clay_pos = TilePos { x: 10, y: 10 };
+    let sand_pos = TilePos { x: 11, y: 10 };
+    world.set_terrain(clay_pos, TileType::Clay);
+    world.set_terrain(sand_pos, TileType::Sand);
+    let actor = spawn_human(&mut world, WorldPos::of_tile_center(clay_pos));
+    mind_mut(&mut world, actor).inventory.items[0] =
+        Some(crate::simulation::ItemStack {
+            kind: ItemKind::ShovelPrimal,
+            tag: None,
+            count: 1,
+        });
+    mind_mut(&mut world, actor).selected_slot = 0;
+
+    assert!(actions::interact(&mut world, actor, clay_pos, 0));
+    assert_eq!(world.resource_amount(clay_pos, ResourceKind::Clay), 99);
+    assert_eq!(mind(&world, actor).inventory.count_of(ItemKind::ClayClod), 1);
+    assert_eq!(world.terrain_kind(clay_pos), TileType::Clay);
+
+    world.set_resource(clay_pos, ResourceKind::Clay, 1);
+    assert!(actions::interact(&mut world, actor, clay_pos, 0));
+    assert_eq!(world.resource_amount(clay_pos, ResourceKind::Clay), 0);
+    assert_eq!(world.terrain_kind(clay_pos), TileType::Dirt);
+    assert_eq!(mind(&world, actor).inventory.count_of(ItemKind::ClayClod), 2);
+
+    assert!(actions::interact(&mut world, actor, sand_pos, 0));
+    assert_eq!(world.resource_amount(sand_pos, ResourceKind::Sand), 99);
+    assert_eq!(mind(&world, actor).inventory.count_of(ItemKind::DustSand), 1);
+    assert_eq!(world.terrain_kind(sand_pos), TileType::Sand);
+
+    // Без лопаты глина не добывается.
+    world.set_terrain(clay_pos, TileType::Clay);
+    mind_mut(&mut world, actor).inventory.items[0] = None;
+    assert!(!actions::interact(&mut world, actor, clay_pos, 0));
+    assert_eq!(world.terrain_kind(clay_pos), TileType::Clay);
+}
+
 #[test]
 fn item_registry_is_consistent() {
     use crate::simulation::items::{ItemKind, ITEM_KIND_COUNT};

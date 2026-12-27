@@ -1,0 +1,10 @@
+{
+  "id": "saw_blade_copper",
+  "parent": "foundry",
+  "knowledge": [
+    "copper_smelting"
+  ],
+  "input": {"item": "raw_copper", "count": 10},
+  "mold": "saw_blade_mold_fired",
+  "result": {"item": "saw_blade_copper", "count": 1}
+}

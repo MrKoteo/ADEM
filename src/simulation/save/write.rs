@@ -5,7 +5,7 @@
 use crate::simulation::chunk::{ResourceLayers, SparseLayer, TerrainTiles};
 use crate::simulation::heightmap::Heightmap;
 use crate::simulation::entities::{EntityStore, HumanMind};
-use crate::simulation::items::{ItemStack, MISC_SLOTS};
+use crate::simulation::items::{ItemStack, MISC_SLOTS, STORAGE_SLOTS};
 use crate::simulation::objects::WorldObject;
 use crate::simulation::scheduler::{Scheduler, TaskKind};
 use crate::simulation::settlement::Settlements;
@@ -358,16 +358,37 @@ fn write_slots(w: &mut Vec<u8>, slots: &[Option<ItemStack>]) {
         }
     }
 }
-/// Пишет поля стека: байт вида (бит `0x80` — есть тег), при теге байт
-/// дискриминанта культуры, затем `count u32`. Пустой тег не пишется.
+/// Пишет поля стека: вид, флаги тега, данные тега и `count u32`.
 fn write_stack_fields(w: &mut Vec<u8>, stack: ItemStack) {
     debug_assert!(!stack.has_tag() || stack.tag.is_some_and(|tag| !tag.is_empty()));
-    match stack.tag.and_then(|tag| tag.crop) {
-        Some(crop) => {
-            w.push(stack.kind as u8 | 0x80);
-            w.push(crop as u8);
+    let tag = stack.tag.filter(|tag| !tag.is_empty());
+    let crop = tag.and_then(|tag| tag.crop);
+    let storage = tag.and_then(|tag| tag.storage);
+    let mut flags = 0_u8;
+    if crop.is_some() {
+        flags |= 0x01;
+    }
+    if storage.is_some() {
+        flags |= 0x02;
+    }
+    w.push(stack.kind as u8);
+    w.push(flags);
+    if let Some(crop) = crop {
+        w.push(crop as u8);
+    }
+    if let Some(storage) = storage {
+        for index in 0..STORAGE_SLOTS {
+            match storage.get(index) {
+                Some(slot) => {
+                    w.push(slot.kind as u8);
+                    w.push(slot.count);
+                }
+                None => {
+                    w.push(0xFF);
+                    w.push(0);
+                }
+            }
         }
-        None => w.push(stack.kind as u8),
     }
     write_u32(w, stack.count);
 }

@@ -115,28 +115,26 @@ pub enum ResourceKind {
     None = 0,
     Copper,
     Clay,
-    /// Дерево из тайла лесной травы; появится с добычей дерева.
-    #[allow(dead_code)]
     Wood,
-    /// Камень, откалываемый от валунов.
     Stone,
-    /// Палка (из кустов, побочно из деревьев).
     Stick,
     /// Оловянная руда.
     Tin,
+    Sand,
 }
 
 impl ResourceKind {
     /// Виды ресурсов, у которых есть свой разреженный слой чанка.
     /// Порядок задаёт индекс слоя и порядок записи в сохранении —
     /// новые виды добавляются только в конец.
-    pub const LAYERED: [ResourceKind; 6] = [
+    pub const LAYERED: [ResourceKind; 7] = [
         ResourceKind::Copper,
         ResourceKind::Clay,
         ResourceKind::Wood,
         ResourceKind::Stone,
         ResourceKind::Stick,
         ResourceKind::Tin,
+        ResourceKind::Sand,
     ];
 
     /// Вид ресурса по стабильному значению u8 (сохранения).
@@ -149,6 +147,7 @@ impl ResourceKind {
             4 => Some(Self::Stone),
             5 => Some(Self::Stick),
             6 => Some(Self::Tin),
+            7 => Some(Self::Sand),
             _ => None,
         }
     }
@@ -163,6 +162,7 @@ impl ResourceKind {
             ResourceKind::Stone => Some(3),
             ResourceKind::Stick => Some(4),
             ResourceKind::Tin => Some(5),
+            ResourceKind::Sand => Some(6),
         }
     }
 
@@ -179,7 +179,8 @@ impl ResourceKind {
             | ResourceKind::Clay
             | ResourceKind::Wood
             | ResourceKind::Stone
-            | ResourceKind::Stick => None,
+            | ResourceKind::Stick
+            | ResourceKind::Sand => None,
         }
     }
 }

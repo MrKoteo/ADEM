@@ -213,8 +213,9 @@ pub(super) fn apply(
                     m.inventory.items[slot].map(|stack| (slot, stack))
                 });
             // Бросается копьё из руки: пустой слот или другой предмет — команда бессмысленна.
-            let Some((slot, _)) = slot.filter(|(_, stack)| stack.kind == ItemKind::SpearPrimal)
-            else {
+            let Some((slot, _)) = slot.filter(|(_, stack)| {
+                stack.kind.tool_class() == Some(crate::simulation::ToolClass::Spear)
+            }) else {
                 return false;
             };
             if !in_bounds(world, target) {
@@ -310,6 +311,51 @@ pub(super) fn apply(
                 return false;
             }
             actions::add_craft_fatigue(world, actor, count);
+            true
+        },
+        Command::PlayerManualProcessing { slot, pattern } => {
+            let Some(actor) = actor else { return false };
+            let slot = usize::from(slot);
+            if slot >= MISC_SLOTS {
+                return false;
+            }
+            let Some(stack) = world
+                .entities
+                .get(actor)
+                .and_then(|entity| entity.mind.as_ref())
+                .and_then(|mind| mind.inventory.items.get(slot).copied().flatten())
+            else {
+                return false;
+            };
+            let Some(material) = crate::simulation::crafts::ManualProcessingMaterial::from_blank_item(stack.kind) else {
+                return false;
+            };
+            let Some(recipe) = world
+                .craft_book
+                .manual_processing_recipe(material, &pattern)
+                .map(|recipe| recipe.result)
+            else {
+                return false;
+            };
+            let Some(mind) = mind_of(world, actor) else { return false };
+            let mut probe = mind.inventory;
+            let left_blank = stack.count - 1;
+            probe.items[slot] = (left_blank > 0).then_some(ItemStack {
+                count: left_blank,
+                ..stack
+            });
+            if probe.add_stack(recipe) != 0 {
+                return false;
+            }
+            let Some(mind) = mind_of(world, actor) else { return false };
+            let left_blank = stack.count - 1;
+            mind.inventory.items[slot] = (left_blank > 0).then_some(ItemStack {
+                count: left_blank,
+                ..stack
+            });
+            let left = mind.inventory.add_stack(recipe);
+            debug_assert_eq!(left, 0, "проверка места должна гарантировать стак");
+            actions::add_craft_fatigue(world, actor, 1);
             true
         },
         _ => false,

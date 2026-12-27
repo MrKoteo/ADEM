@@ -468,8 +468,8 @@ fn beach_kind_at(
     }
 }
 
-/// Объекты, ресурсы и глина. Отдельный RNG-поток, чтобы правки объектов не
-/// сдвигали шум рельефа.
+/// Объекты и глина. Отдельный RNG-поток, чтобы правки объектов не сдвигали
+/// шум рельефа. Запас глины и песка создаётся лениво при первой добыче.
 fn place_content(
     world: &mut World,
     heights: &HeightField,
@@ -488,7 +488,6 @@ fn place_content(
             // строго возрастают) и одним блоком отдаются слою — без O(n)
             // сдвигов при каждой вставке.
             let mut objects = thin_vec::ThinVec::new();
-            let mut clay = thin_vec::ThinVec::new();
             let mut terrain_changed = false;
             for ly in 0..CHUNK_SIZE {
                 for lx in 0..CHUNK_SIZE {
@@ -544,7 +543,8 @@ fn place_content(
                     }
 
                     // Глина на низкой земле/траве; руды генерируются жилами
-                    // отдельным проходом.
+                    // отдельным проходом. Запас глины не пишется: он
+                    // появляется при первой добыче лопатой.
                     if matches!(
                         chunk.terrain.get(idx),
                         TileType::Grass | TileType::Dirt
@@ -552,7 +552,6 @@ fn place_content(
                         && rng.random::<f32>() < 0.02
                     {
                         terrain_changed |= chunk.terrain.set(idx, TileType::Clay);
-                        clay.push((idx as u8, 30 + rng.random_range(0..50)));
                     }
                 }
             }
@@ -560,12 +559,6 @@ fn place_content(
                 chunk.terrain.try_compress();
             }
             chunk.objects = SparseLayer::from_sorted(objects);
-            if !clay.is_empty() {
-                chunk
-                    .extras_mut()
-                    .resources
-                    .set_layer(ResourceKind::Clay, SparseLayer::from_sorted(clay));
-            }
         }
     }
     true

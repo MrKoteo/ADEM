@@ -2,6 +2,8 @@
 
 use super::*;
 use super::helpers::*;
+use crate::simulation::items::{STORAGE_SLOT_MAX, STORAGE_SLOTS, StoredStack};
+use crate::simulation::objects::ObjectKind;
 
 pub(super) fn apply(
     world: &mut World,
@@ -22,6 +24,15 @@ pub(super) fn apply(
                 dirty.decor(pos);
                 containers::wake_station(world, sched, tick, book, pos);
             }
+            true
+        },
+        Command::CrucibleMoveItem {
+            crucible_slot,
+            from,
+            to,
+            count,
+        } => {
+            crucible_move_item(world, actor, crucible_slot, from, to, count);
             true
         },
         Command::ContainerMoveItem { pos, from, to } => {
@@ -123,6 +134,286 @@ pub(super) fn apply(
     }
 }
 
+/// Адрес слота при переносе в тигле: слот misc игрока или слот хранилища
+/// тигля (всего `STORAGE_SLOTS`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CrucibleSlot {
+    Player(usize),
+    Storage(usize),
+}
+
+fn decode_crucible_slot(address: (u8, u8)) -> Option<CrucibleSlot> {
+    if address.0 == containers::SLOT_AREA_PLAYER_MISC {
+        (usize::from(address.1) < MISC_SLOTS).then_some(CrucibleSlot::Player(
+            usize::from(address.1),
+        ))
+    } else {
+        let slot = usize::from(address.0);
+        (address.1 == 0 && slot < STORAGE_SLOTS).then_some(CrucibleSlot::Storage(slot))
+    }
+}
+
+/// Перенос между слотами 2×2 тигля в руке и misc игрока (команда
+/// `CrucibleMoveItem`). В хранилище тигля кладутся только сырые руды,
+/// не больше `STORAGE_SLOT_MAX` единиц на слот.
+fn crucible_move_item(
+    world: &mut World,
+    actor: Option<u64>,
+    crucible_slot: u8,
+    from: (u8, u8),
+    to: (u8, u8),
+    count: u8,
+) -> bool {
+    let Some(actor) = actor else {
+        return false;
+    };
+    let slot = usize::from(crucible_slot);
+    if slot >= MISC_SLOTS {
+        return false;
+    }
+    let (Some(source), Some(target)) = (
+        decode_crucible_slot(from),
+        decode_crucible_slot(to),
+    ) else {
+        return false;
+    };
+    if source == target {
+        return false;
+    }
+    // Окно тигля не должно позволять подменить сам тигель в его горячем слоте.
+    for address in [source, target] {
+        if matches!(address, CrucibleSlot::Player(index) if index == slot) {
+            return false;
+        }
+    }
+    let Some(mind) = mind_of(world, actor) else {
+        return false;
+    };
+    let Some(crucible_stack) = mind.inventory.items[slot] else {
+        return false;
+    };
+    if crucible_stack.kind != ItemKind::CrucibleFired {
+        return false;
+    }
+
+    // Перенос внутри misc игрока — общие правила инвентаря.
+    if let (CrucibleSlot::Player(from_slot), CrucibleSlot::Player(to_slot)) = (source, target)
+    {
+        return mind.inventory.transfer(
+            SlotRef {
+                area: SlotArea::Misc,
+                index: from_slot,
+            },
+            SlotRef {
+                area: SlotArea::Misc,
+                index: to_slot,
+            },
+        );
+    }
+
+    let mut storage = crucible_stack.storage().unwrap_or_default();
+    let cap = u32::from(STORAGE_SLOT_MAX);
+    let amount = |source_count: u32| -> u32 {
+        if count == 0 {
+            source_count
+        } else {
+            u32::from(count).min(source_count)
+        }
+    };
+
+    match (source, target) {
+        (CrucibleSlot::Player(from_slot), CrucibleSlot::Storage(to_slot)) => {
+            let Some(source_stack) = mind.inventory.items[from_slot] else {
+                return false;
+            };
+            if !source_stack.kind.is_raw_ore() || source_stack.tag.is_some() {
+                return false;
+            }
+            let moving = amount(source_stack.count);
+            if moving == 0 {
+                return false;
+            }
+            match storage.get(to_slot) {
+                None => {
+                    let moved = moving.min(cap);
+                    storage.set(
+                        to_slot,
+                        Some(StoredStack {
+                            kind: source_stack.kind,
+                            count: moved as u8,
+                        }),
+                    );
+                    mind.inventory.items[from_slot] = (source_stack.count > moved).then_some(
+                        ItemStack {
+                            count: source_stack.count - moved,
+                            ..source_stack
+                        },
+                    );
+                }
+                Some(existing) if existing.kind == source_stack.kind => {
+                    let space = cap.saturating_sub(u32::from(existing.count));
+                    let moved = moving.min(space);
+                    if moved == 0 {
+                        return false;
+                    }
+                    storage.set(
+                        to_slot,
+                        Some(StoredStack {
+                            kind: existing.kind,
+                            count: existing.count + moved as u8,
+                        }),
+                    );
+                    mind.inventory.items[from_slot] = (source_stack.count > moved).then_some(
+                        ItemStack {
+                            count: source_stack.count - moved,
+                            ..source_stack
+                        },
+                    );
+                }
+                Some(existing) => {
+                    if moving != source_stack.count || source_stack.count > cap {
+                        return false;
+                    }
+                    storage.set(
+                        to_slot,
+                        Some(StoredStack {
+                            kind: source_stack.kind,
+                            count: source_stack.count as u8,
+                        }),
+                    );
+                    mind.inventory.items[from_slot] = Some(existing.to_stack());
+                }
+            }
+        }
+        (CrucibleSlot::Storage(from_slot), CrucibleSlot::Player(to_slot)) => {
+            let Some(source_stored) = storage.get(from_slot) else {
+                return false;
+            };
+            let moving = amount(u32::from(source_stored.count));
+            if moving == 0 {
+                return false;
+            }
+            let source_stack = source_stored.to_stack();
+            let left = source_stored.count - moving as u8;
+            let new_source = (left > 0).then_some(StoredStack {
+                kind: source_stored.kind,
+                count: left,
+            });
+            match mind.inventory.items[to_slot] {
+                None => {
+                    storage.set(from_slot, new_source);
+                    mind.inventory.items[to_slot] = Some(ItemStack::new(
+                        source_stored.kind,
+                        moving,
+                    ));
+                }
+                Some(target_stack)
+                    if target_stack.kind == source_stored.kind && target_stack.tag.is_none() =>
+                {
+                    let space = source_stored.kind.max_stack().saturating_sub(target_stack.count);
+                    let moved = moving.min(space);
+                    if moved == 0 {
+                        return false;
+                    }
+                    let left = source_stored.count - moved as u8;
+                    storage.set(
+                        from_slot,
+                        (left > 0).then_some(StoredStack {
+                            kind: source_stored.kind,
+                            count: left,
+                        }),
+                    );
+                    mind.inventory.items[to_slot] = Some(ItemStack {
+                        count: target_stack.count + moved,
+                        ..target_stack
+                    });
+                }
+                Some(target_stack) => {
+                    if moving != u32::from(source_stored.count)
+                        || !target_stack.kind.is_raw_ore()
+                        || target_stack.tag.is_some()
+                        || target_stack.count > cap
+                    {
+                        return false;
+                    }
+                    storage.set(
+                        from_slot,
+                        Some(StoredStack {
+                            kind: target_stack.kind,
+                            count: target_stack.count as u8,
+                        }),
+                    );
+                    mind.inventory.items[to_slot] = Some(source_stack);
+                }
+            }
+        }
+        (CrucibleSlot::Storage(from_slot), CrucibleSlot::Storage(to_slot)) => {
+            let Some(source_stored) = storage.get(from_slot) else {
+                return false;
+            };
+            let moving = amount(u32::from(source_stored.count));
+            if moving == 0 {
+                return false;
+            }
+            match storage.get(to_slot) {
+                None => {
+                    let moved = moving.min(cap);
+                    storage.set(
+                        to_slot,
+                        Some(StoredStack {
+                            kind: source_stored.kind,
+                            count: moved as u8,
+                        }),
+                    );
+                    let left = source_stored.count - moved as u8;
+                    storage.set(
+                        from_slot,
+                        (left > 0).then_some(StoredStack {
+                            kind: source_stored.kind,
+                            count: left,
+                        }),
+                    );
+                }
+                Some(existing) if existing.kind == source_stored.kind => {
+                    let space = cap.saturating_sub(u32::from(existing.count));
+                    let moved = moving.min(space);
+                    if moved == 0 {
+                        return false;
+                    }
+                    storage.set(
+                        to_slot,
+                        Some(StoredStack {
+                            kind: existing.kind,
+                            count: existing.count + moved as u8,
+                        }),
+                    );
+                    let left = source_stored.count - moved as u8;
+                    storage.set(
+                        from_slot,
+                        (left > 0).then_some(StoredStack {
+                            kind: source_stored.kind,
+                            count: left,
+                        }),
+                    );
+                }
+                Some(existing) => {
+                    if moving != u32::from(source_stored.count) {
+                        return false;
+                    }
+                    storage.set(from_slot, Some(existing));
+                    storage.set(to_slot, Some(source_stored));
+                }
+            }
+        }
+        (CrucibleSlot::Player(_), CrucibleSlot::Player(_)) => unreachable!(),
+    }
+
+    let mut updated = crucible_stack;
+    updated.set_storage(storage);
+    mind.inventory.items[slot] = Some(updated);
+    true
+}
+
 /// Перенос стека между слотами станции и misc захваченного существа
 /// (команда `StationMoveItem`). Целевой слот занят тем же видом — доливает
 /// до предела стака, остаток возвращается в источник; другим предметом —
@@ -201,14 +492,49 @@ fn station_move_item(
         if !containers::can_put_into(kind, target_slot, moving.kind) {
             return false;
         }
-        // Знание проверяется в сетке крафта и при загрузке ингредиента в поварскую станцию.
-        if target_slot == containers::CAMPFIRE_INPUT
-            && let Some(crafter) = containers::cooking_crafter(kind)
+        // Знание проверяется в сетке крафта и при загрузке ингредиента в
+        // поварскую станцию (костёр или печь).
+        if [containers::CAMPFIRE_INPUT, containers::FURNACE_INPUT].contains(&target_slot)
+            && let Some(crafter) = containers::station_crafter(kind)
             && let Some(recipe) = book.cooking_recipe(crafter, moving.kind, moving.tag)
         {
             let known = mind_of(world, actor).map(|m| m.knowledge).unwrap_or_default();
             if !recipe.knowledge_satisfied(&known, &world.knowledge) {
                 return false;
+            }
+        }
+        if kind == ObjectKind::Building(BuildingKind::Foundry)
+            && matches!(
+                target_slot,
+                containers::FOUNDRY_CRUCIBLE | containers::FOUNDRY_MOLD
+            )
+        {
+            let Some(container) = containers::container_at(world, pos) else {
+                return false;
+            };
+            let crucible = if target_slot == containers::FOUNDRY_CRUCIBLE {
+                Some(moving)
+            } else {
+                container.get(containers::FOUNDRY_CRUCIBLE)
+            };
+            let mold = if target_slot == containers::FOUNDRY_MOLD {
+                Some(moving)
+            } else {
+                container.get(containers::FOUNDRY_MOLD)
+            };
+            if let (Some(crucible), Some(mold)) = (crucible, mold)
+                && let Some(recipe) =
+                    containers::foundry_recipe_for(book, &crucible, &mold)
+            {
+                let known = world
+                    .entities
+                    .get(actor)
+                    .and_then(|entity| entity.mind.as_ref())
+                    .map(|mind| mind.knowledge)
+                    .unwrap_or_default();
+                if !recipe.knowledge_satisfied(&known, &world.knowledge) {
+                    return false;
+                }
             }
         }
     } else if target_slot >= MISC_SLOTS {

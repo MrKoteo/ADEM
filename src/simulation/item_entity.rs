@@ -156,6 +156,7 @@ impl ItemEntities {
         if let Some(target) = self.items.iter_mut().find(|entity| {
             entity.stack.kind == stack.kind
                 && entity.stack.tag == stack.tag
+                && entity.stack.count + stack.count <= stack.kind.max_stack()
                 && entity.pos.dist_squared(pos) <= MERGE_RADIUS * MERGE_RADIUS
         }) {
             target.stack.count += stack.count;

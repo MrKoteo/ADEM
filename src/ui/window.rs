@@ -6,12 +6,13 @@
 //! Координаты Node задаются в логических единицах UI,
 //! ComputedNode хранит размеры в физических пикселях.
 
+use bevy::input::mouse::MouseButton;
 use bevy::picking::Pickable;
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::ui_widgets::Button;
 
-use crate::ui::{BlocksWorldInput, UiFont, style};
+use crate::ui::{BlocksWorldInput, UiFont, cursor_over_node, style};
 
 /// Нижняя граница диапазона слоёв плавающих окон.
 ///
@@ -61,7 +62,7 @@ pub(crate) struct WindowCloseButton {
 }
 
 /// Информация о текущем перемещении окна.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct WindowDrag {
     pub(crate) root: Entity,
 
@@ -325,4 +326,55 @@ pub(crate) fn clamp_floating_windows(
             set_node_position(node, clamped);
         }
     }
+}
+
+/// Перетаскивание плавающего окна за его заголовок. Возвращает `true`,
+/// если указатель занят окном (идёт перетаскивание или захват заголовка),
+/// чтобы перетаскивание предметов не реагировало на тот же клик.
+pub(crate) fn drag_window_with_pointer(
+    mouse: &ButtonInput<MouseButton>,
+    window: &Window,
+    ui_scale: &UiScale,
+    cursor_window: Vec2,
+    root: Entity,
+    drag: &mut Option<WindowDrag>,
+    handles: &Query<(&WindowDragHandle, &ComputedNode, &UiGlobalTransform)>,
+    root_nodes: &mut Query<(&mut Node, &ComputedNode), With<FloatingWindow>>,
+) -> bool {
+    if let Some(active) = *drag {
+        if active.root != root {
+            *drag = None;
+            return false;
+        }
+        if mouse.just_released(MouseButton::Left)
+            || mouse.just_released(MouseButton::Right)
+            || !mouse.pressed(MouseButton::Left)
+        {
+            *drag = None;
+            return true;
+        }
+        let cursor_ui = ui_cursor(window, ui_scale).unwrap_or(cursor_window);
+        let viewport = viewport_size(window, ui_scale);
+        if let Ok((node, computed)) = root_nodes.get_mut(active.root) {
+            let size = logical_node_size(computed, window, ui_scale);
+            let position = clamp_position(cursor_ui - active.offset, size, viewport);
+            set_node_position(node, position);
+        }
+        return true;
+    }
+    if !mouse.just_pressed(MouseButton::Left) {
+        return false;
+    }
+    let Some((handle, ..)) = handles.iter().find(|(handle, computed, transform)| {
+        handle.root == root && cursor_over_node(window, computed, transform, cursor_window)
+    }) else {
+        return false;
+    };
+    let cursor_ui = ui_cursor(window, ui_scale).unwrap_or(cursor_window);
+    let offset = root_nodes
+        .get(handle.root)
+        .map(|(node, _)| cursor_ui - node_position(node))
+        .unwrap_or(Vec2::ZERO);
+    *drag = Some(WindowDrag{root: handle.root, offset});
+    true
 }

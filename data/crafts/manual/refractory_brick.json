@@ -1,0 +1,9 @@
+{
+  "id": "refractory_brick",
+  "parent": "manual",
+  "shapeless": true,
+  "ingredients": [
+    {"item": "refractory_clay_ball", "count": 2}
+  ],
+  "result": { "item": "refractory_brick", "count": 1 }
+}
