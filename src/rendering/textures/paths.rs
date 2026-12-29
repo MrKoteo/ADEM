@@ -340,4 +340,7 @@ const ITEM_FILES: [&str; ITEM_KIND_COUNT] = [
     "textures/items/tools/scythe_copper.png",
     "textures/items/weapon/spear_copper.png",
     "textures/items/weapon/sword_copper.png",
+    "textures/items/apparel/snow_apparel.png",
+    "textures/items/apparel/optimal_apparel.png",
+    "textures/items/apparel/hot_weaver_apparel.png",
 ];

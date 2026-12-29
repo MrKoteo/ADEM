@@ -148,6 +148,9 @@
     { "id": "scythe_copper", "name": "Медная коса" },
     { "id": "spear_copper", "name": "Медное копьё" },
     { "id": "sword_copper", "name": "Медный меч" },
-    { "id": "sword_blade_copper", "name": "Медный клинок меча" }
+    { "id": "sword_blade_copper", "name": "Медный клинок меча" },
+    { "id": "snow_apparel", "name": "Зимняя одежда" },
+    { "id": "optimal_apparel", "name": "Оптимальная одежда" },
+    { "id": "hot_weaver_apparel", "name": "Жаростойкая одежда" }
   ]
 }

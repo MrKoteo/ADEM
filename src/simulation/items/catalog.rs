@@ -7,7 +7,7 @@ use crate::simulation::tile::ResourceKind;
 use super::{BodySlot, ItemClass, MAX_STACK};
 
 /// Число видов предметов (иконки UI, текстуры, массивы отображения).
-pub const ITEM_KIND_COUNT: usize = 149;
+pub const ITEM_KIND_COUNT: usize = 152;
 
 /// Вид предмета. Значения — стабильные идентификаторы (repr(u8));
 /// новые виды добавляются только в конец, чтобы не сдвигать существующие.
@@ -311,6 +311,12 @@ pub enum ItemKind {
     SpearCopper,
     /// Медный меч.
     SwordCopper,
+    /// Зимняя одежда.
+    SnowApparel,
+    /// Оптимальная одежда.
+    OptimalApparel,
+    /// Жаростойкая одежда.
+    HotWeaverApparel,
 }
 
 impl ItemKind {
@@ -465,6 +471,9 @@ impl ItemKind {
         ItemKind::ScytheCopper,
         ItemKind::SpearCopper,
         ItemKind::SwordCopper,
+        ItemKind::SnowApparel,
+        ItemKind::OptimalApparel,
+        ItemKind::HotWeaverApparel,
     ];
 
     /// Вид предмета по стабильному значению u8 (сохранения).
@@ -628,6 +637,9 @@ impl ItemKind {
             ItemKind::ScytheCopper => "scythe_copper",
             ItemKind::SpearCopper => "spear_copper",
             ItemKind::SwordCopper => "sword_copper",
+            ItemKind::SnowApparel => "snow_apparel",
+            ItemKind::OptimalApparel => "optimal_apparel",
+            ItemKind::HotWeaverApparel => "hot_weaver_apparel",
         }
     }
 
@@ -828,7 +840,10 @@ impl ItemKind {
             | ItemKind::KnifeCopper
             | ItemKind::ScytheCopper
             | ItemKind::SpearCopper
-            | ItemKind::SwordCopper => ItemClass::Misc,
+            | ItemKind::SwordCopper
+            | ItemKind::SnowApparel
+            | ItemKind::OptimalApparel
+            | ItemKind::HotWeaverApparel => ItemClass::Misc,
             ItemKind::HelmetChainmail => ItemClass::Armor(BodySlot::Head),
             ItemKind::ChestplateChainmail => ItemClass::Armor(BodySlot::Chest),
             ItemKind::LeggingsChainmail => ItemClass::Armor(BodySlot::Legs),
@@ -990,7 +1005,10 @@ impl ItemKind {
             | ItemKind::ShovelHeadCopper
             | ItemKind::SpearHeadCopper
             | ItemKind::UnfinishedLampCopper
-            | ItemKind::SwordBladeCopper => MAX_STACK,
+            | ItemKind::SwordBladeCopper
+            | ItemKind::SnowApparel
+            | ItemKind::OptimalApparel
+            | ItemKind::HotWeaverApparel => MAX_STACK,
         }
     }
 
