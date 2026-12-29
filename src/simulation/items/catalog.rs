@@ -7,7 +7,7 @@ use crate::simulation::tile::ResourceKind;
 use super::{BodySlot, ItemClass, MAX_STACK};
 
 /// Число видов предметов (иконки UI, текстуры, массивы отображения).
-pub const ITEM_KIND_COUNT: usize = 152;
+pub const ITEM_KIND_COUNT: usize = 161;
 
 /// Вид предмета. Значения — стабильные идентификаторы (repr(u8));
 /// новые виды добавляются только в конец, чтобы не сдвигать существующие.
@@ -311,12 +311,19 @@ pub enum ItemKind {
     SpearCopper,
     /// Медный меч.
     SwordCopper,
-    /// Зимняя одежда.
-    SnowApparel,
-    /// Оптимальная одежда.
-    OptimalApparel,
-    /// Жаростойкая одежда.
-    HotWeaverApparel,
+    /// Снежный головной убор.
+    HelmetSnow,
+    HelmetHutWeaver,
+    HelmetOptimal,
+    ChestplateSnow,
+    ChestplateHutWeaver,
+    ChestplateOptimal,
+    LeggingsSnow,
+    LeggingsHutWeaver,
+    LeggingsOptimal,
+    BootsSnow,
+    BootsHutWeaver,
+    BootsOptimal,
 }
 
 impl ItemKind {
@@ -471,9 +478,18 @@ impl ItemKind {
         ItemKind::ScytheCopper,
         ItemKind::SpearCopper,
         ItemKind::SwordCopper,
-        ItemKind::SnowApparel,
-        ItemKind::OptimalApparel,
-        ItemKind::HotWeaverApparel,
+        ItemKind::HelmetSnow,
+        ItemKind::HelmetHutWeaver,
+        ItemKind::HelmetOptimal,
+        ItemKind::ChestplateSnow,
+        ItemKind::ChestplateHutWeaver,
+        ItemKind::ChestplateOptimal,
+        ItemKind::LeggingsSnow,
+        ItemKind::LeggingsHutWeaver,
+        ItemKind::LeggingsOptimal,
+        ItemKind::BootsSnow,
+        ItemKind::BootsHutWeaver,
+        ItemKind::BootsOptimal,
     ];
 
     /// Вид предмета по стабильному значению u8 (сохранения).
@@ -637,9 +653,18 @@ impl ItemKind {
             ItemKind::ScytheCopper => "scythe_copper",
             ItemKind::SpearCopper => "spear_copper",
             ItemKind::SwordCopper => "sword_copper",
-            ItemKind::SnowApparel => "snow_apparel",
-            ItemKind::OptimalApparel => "optimal_apparel",
-            ItemKind::HotWeaverApparel => "hot_weaver_apparel",
+            ItemKind::HelmetSnow => "helmet_snow",
+            ItemKind::HelmetHutWeaver => "helmet_hut_weaver",
+            ItemKind::HelmetOptimal => "helmet_optimal",
+            ItemKind::ChestplateSnow => "chestplate_snow",
+            ItemKind::ChestplateHutWeaver => "chestplate_hut_weaver",
+            ItemKind::ChestplateOptimal => "chestplate_optimal",
+            ItemKind::LeggingsSnow => "leggings_snow",
+            ItemKind::LeggingsHutWeaver => "leggings_hut_weaver",
+            ItemKind::LeggingsOptimal => "leggings_optimal",
+            ItemKind::BootsSnow => "boots_snow",
+            ItemKind::BootsHutWeaver => "boots_hut_weaver",
+            ItemKind::BootsOptimal => "boots_optimal",
         }
     }
 
@@ -840,14 +865,23 @@ impl ItemKind {
             | ItemKind::KnifeCopper
             | ItemKind::ScytheCopper
             | ItemKind::SpearCopper
-            | ItemKind::SwordCopper
-            | ItemKind::SnowApparel
-            | ItemKind::OptimalApparel
-            | ItemKind::HotWeaverApparel => ItemClass::Misc,
+            | ItemKind::SwordCopper => ItemClass::Misc,
             ItemKind::HelmetChainmail => ItemClass::Armor(BodySlot::Head),
             ItemKind::ChestplateChainmail => ItemClass::Armor(BodySlot::Chest),
             ItemKind::LeggingsChainmail => ItemClass::Armor(BodySlot::Legs),
             ItemKind::BootsChainmail => ItemClass::Armor(BodySlot::Boots),
+            ItemKind::HelmetSnow => ItemClass::Clothes(BodySlot::Head),
+            ItemKind::HelmetHutWeaver => ItemClass::Clothes(BodySlot::Head),
+            ItemKind::HelmetOptimal => ItemClass::Clothes(BodySlot::Head),
+            ItemKind::ChestplateSnow => ItemClass::Clothes(BodySlot::Chest),
+            ItemKind::ChestplateHutWeaver => ItemClass::Clothes(BodySlot::Chest),
+            ItemKind::ChestplateOptimal => ItemClass::Clothes(BodySlot::Chest),
+            ItemKind::LeggingsSnow => ItemClass::Clothes(BodySlot::Legs),
+            ItemKind::LeggingsHutWeaver => ItemClass::Clothes(BodySlot::Legs),
+            ItemKind::LeggingsOptimal => ItemClass::Clothes(BodySlot::Legs),
+            ItemKind::BootsSnow => ItemClass::Clothes(BodySlot::Boots),
+            ItemKind::BootsHutWeaver => ItemClass::Clothes(BodySlot::Boots),
+            ItemKind::BootsOptimal => ItemClass::Clothes(BodySlot::Boots),
         }
     }
 
@@ -869,6 +903,18 @@ impl ItemKind {
             | ItemKind::ChestplateChainmail
             | ItemKind::LeggingsChainmail
             | ItemKind::BootsChainmail
+            | ItemKind::HelmetSnow
+            | ItemKind::HelmetHutWeaver
+            | ItemKind::HelmetOptimal
+            | ItemKind::ChestplateSnow
+            | ItemKind::ChestplateHutWeaver
+            | ItemKind::ChestplateOptimal
+            | ItemKind::LeggingsSnow
+            | ItemKind::LeggingsHutWeaver
+            | ItemKind::LeggingsOptimal
+            | ItemKind::BootsSnow
+            | ItemKind::BootsHutWeaver
+            | ItemKind::BootsOptimal
             | ItemKind::HammerStone
             | ItemKind::AxeCopper
             | ItemKind::HammerCopper
@@ -1005,10 +1051,7 @@ impl ItemKind {
             | ItemKind::ShovelHeadCopper
             | ItemKind::SpearHeadCopper
             | ItemKind::UnfinishedLampCopper
-            | ItemKind::SwordBladeCopper
-            | ItemKind::SnowApparel
-            | ItemKind::OptimalApparel
-            | ItemKind::HotWeaverApparel => MAX_STACK,
+            | ItemKind::SwordBladeCopper => MAX_STACK,
         }
     }
 
