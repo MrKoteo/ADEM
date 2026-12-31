@@ -148,6 +148,18 @@
     { "id": "scythe_copper", "name": "Медная коса" },
     { "id": "spear_copper", "name": "Медное копьё" },
     { "id": "sword_copper", "name": "Медный меч" },
-    { "id": "sword_blade_copper", "name": "Медный клинок меча" }
+    { "id": "sword_blade_copper", "name": "Медный клинок меча" },
+    { "id": "helmet_snow", "name": "Снежный головной убор" },
+    { "id": "helmet_hut_weaver", "name": "Жаростойкий головной убор" },
+    { "id": "helmet_optimal", "name": "Оптимальный головной убор" },
+    { "id": "chestplate_snow", "name": "Снежный нагрудник" },
+    { "id": "chestplate_hut_weaver", "name": "Жаростойкий нагрудник"},
+    { "id": "chestplate_optimal", "name": "Оптимальный нагрудник" },
+    { "id": "leggings_snow", "name": "Снежные штаны"},
+    { "id": "leggings_hut_weaver", "name": "Жаростойкие штаны"},
+    { "id": "leggings_optimal", "name": "Оптимальные штаны" },
+    { "id": "boots_snow", "name": "Снежные ботинки" },
+    { "id": "boots_hut_weaver", "name": "Жаростойкие ботинки"},
+    { "id": "boots_optimal", "name": "Оптимальные ботинки" }
   ]
 }
